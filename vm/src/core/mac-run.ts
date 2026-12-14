@@ -153,6 +153,7 @@ export function defaultRunMacRun(shell: readonly string[]): RunMacRun {
 }
 
 const quickCallTimeoutMs = 30_000;
+const statusTimeoutMs = 20_000;
 const submitTimeoutMs = 60_000;
 const cancelTimeoutMs = 40_000;
 const jobCallMarginMs = 15_000;
@@ -213,7 +214,7 @@ export function createMacRunClient(run: RunMacRun) {
     },
 
     status() {
-      return call<StatusResult>("status", [], quickCallTimeoutMs);
+      return call<StatusResult>("status", [], statusTimeoutMs);
     },
   };
 }

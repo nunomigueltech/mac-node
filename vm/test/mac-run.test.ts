@@ -85,7 +85,7 @@ test("resultsCancelAndStatusUseTheirTimeouts", async () => {
   assert.deepEqual(calls, [
     { words: ["results", "20260131-140309-a1b2c3"], timeoutMs: 30_000 },
     { words: ["cancel", "20260131-140309-a1b2c3"], timeoutMs: 40_000 },
-    { words: ["status"], timeoutMs: 30_000 },
+    { words: ["status"], timeoutMs: 20_000 },
   ]);
 });
 
