@@ -124,6 +124,11 @@ public struct SessionSimulator: Codable, Sendable, Equatable {
     }
 }
 
+public enum AppearanceMode: String, Codable, Sendable, CaseIterable {
+    case light
+    case dark
+}
+
 /// The contents of `state.json`.
 public struct SessionStatus: Codable, Sendable, Equatable {
     public var state: SessionState
@@ -139,6 +144,8 @@ public struct SessionStatus: Codable, Sendable, Equatable {
     public var simulator: SessionSimulator?
     /// The number of the app data directory `home-<n>` in use (macOS).
     public var homeGeneration: Int?
+    /// The appearance a `ui appearance` action chose for the macOS app; later launches keep it.
+    public var appearance: AppearanceMode?
 
     public init(
         state: SessionState,
@@ -151,7 +158,8 @@ public struct SessionStatus: Codable, Sendable, Equatable {
         resource: String? = nil,
         app: SessionApp,
         simulator: SessionSimulator? = nil,
-        homeGeneration: Int? = nil
+        homeGeneration: Int? = nil,
+        appearance: AppearanceMode? = nil
     ) {
         self.state = state
         self.message = message
@@ -164,6 +172,7 @@ public struct SessionStatus: Codable, Sendable, Equatable {
         self.app = app
         self.simulator = simulator
         self.homeGeneration = homeGeneration
+        self.appearance = appearance
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -178,5 +187,6 @@ public struct SessionStatus: Codable, Sendable, Equatable {
         case app
         case simulator
         case homeGeneration = "home_generation"
+        case appearance
     }
 }

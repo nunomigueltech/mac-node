@@ -107,6 +107,7 @@ struct MacRun {
         case .session(let query): return try encode(showSession(query))
         case .sessionEnd(let id): return try encode(endSession(id))
         case .runSession(let id): return .exitCode(try runSessionKeeper(id))
+        case .ui(let request): return try encode(performUI(request))
         }
     }
 

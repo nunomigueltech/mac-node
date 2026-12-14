@@ -51,6 +51,7 @@ enum Command: Equatable {
     case session(SessionQuery)
     case sessionEnd(SessionID)
     case runSession(SessionID)
+    case ui(UIRequest)
 }
 
 /// Pure translation of argv into a validated `Command`. Nothing here touches the disk.
@@ -88,6 +89,7 @@ enum CommandParser {
         case "session": return try parseSession(options)
         case "session-end": return .sessionEnd(try parseSessionID(options, subcommand: subcommand))
         case "run-session": return .runSession(try parseSessionID(options, subcommand: subcommand))
+        case "ui": return try parseUI(options)
         default: return try parseWithoutArguments(options, subcommand: subcommand, command: .status)
         }
     }
@@ -366,6 +368,7 @@ enum Usage {
         "workspace-init": workspaceInit, "submit": submit, "job": job, "results": results,
         "cancel": cancel, "status": status, "sims-setup": simsSetup, "run-job": runJob,
         "session-start": sessionStart, "session": session, "session-end": sessionEnd, "run-session": runSession,
+        "ui": ui,
     ]
 
     static let general = """
@@ -382,6 +385,7 @@ enum Usage {
           session-start   start an interactive UI session with the app of a finished job
           session         show a UI session's state, or wait for it to change
           session-end     end a UI session
+          ui              act on the app of a UI session and return a screenshot
 
         Each subcommand prints one JSON object on stdout. 'mac-run <subcommand> --help' shows its options.
         """

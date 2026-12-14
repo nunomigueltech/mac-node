@@ -48,7 +48,7 @@ extension CommandParser {
         return try parseSessionID(arguments.positional[0])
     }
 
-    private static func parseSessionID(_ text: String) throws -> SessionID {
+    static func parseSessionID(_ text: String) throws -> SessionID {
         guard let id = SessionID(validating: text) else {
             throw CommandLineError.invalidInput(
                 "Invalid session id \(text.debugDescription): expected YYYYMMDD-HHMMSS-xxxxxx as printed by 'mac-run session-start'"
