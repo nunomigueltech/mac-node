@@ -1,0 +1,103 @@
+# macui
+
+Contract of the `macui` command line. `mac-run ui` is its only client in production; this document is for whoever changes either of them.
+
+
+## Purpose
+
+`macui` launches one macOS app and acts on it for a UI session: screenshots, the accessibility tree, clicks, keys, text, scrolling, menus, window size. Its one rule is that it never acts on anything but that app. Every command except `launch`, `permissions` and `--version` is told the app (a pid, a bundle identifier and the path of the `.app`) and refuses (exit 77) when the process, the screen point or the accessibility element it would touch is not that app. `mac-run` takes the three values from the session's state, never from a client option.
+
+`macui` sits beside `mac-run` (see mac-run.md, Tools beside mac-run). Version: `macui --version` prints `{"version": "0.4.0"}`.
+
+## Output and errors
+
+- Success: one JSON object on one line on stdout, exit 0. Keys are snake_case and sorted; absent optional fields are omitted. `--help` prints usage (not JSON).
+- Errors: one line `macui: <message>` on stderr, nothing on stdout.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Success |
+| 64 | Usage error: unknown command or option, missing option or value, option given twice (unless repeatable), `press` without exactly one of `--id` or `--label`, `scroll` with only one of `--x` and `--y` |
+| 65 | Invalid input: a bad value, an element that was not found, or several elements that match |
+| 69 | A permission is missing: Accessibility or Screen Recording |
+| 70 | Internal failure |
+| 77 | Refused: the target is not the app under test |
+
+## Commands
+
+Free-form values (`--bundle-id`, `--id`, `--label`, `--item`) are rejected (65) when empty, starting with `-`, or containing NUL, `\n` or `\r`. Paths (`--app`, `--home`, `--output-log`, `--output`, `--text-file`, `--app-path`) must be absolute; `--app` and `--app-path` must end in `.app`. An option value is always the next argument.
+
+| Command | Output |
+| --- | --- |
+| `--version` | `{"version": "0.4.0"}` |
+| `permissions [--prompt]` | `{"accessibility": false, "screen_recording": false, "responsibility": "disclaimed"}` |
+| `launch --app <path.app> --home <dir> --output-log <file> [--arg A]...` | `{"bundle_id": "dev.example.app", "pid": 4242}` |
+
+`launch` starts a new instance of the app with `/usr/bin/open -n -a`, with its standard output and error appended to `--output-log`, `CFFIXED_USER_HOME` set to `--home` (created if missing) and `OS_ACTIVITY_DT_MODE=YES` (so `os_log` output reaches standard error), and the `--arg` values after `--args` (these may start with `-`, but not be empty or contain NUL or line breaks). The new instance is the running application with the app's bundle identifier, an executable inside the app, and a pid that did not exist before the launch; it is looked for up to 15 s, else exit 70. `launch` needs no permission and has nothing to guard: it starts exactly the `.app` it is given.
+
+Target-bound commands all take `--pid <2..2147483647> --bundle-id <id> --app-path <path.app>`:
+
+| Command | Options | Does | Output |
+| --- | --- | --- | --- |
+| `terminate` | | Asks the app to quit; forces it after 5 s (error 70 if it still runs 2 s later). A process that has exited fails the identity check (77) | `{"action": "terminate"}` |
+| `capture` | `--output <png>` | Writes the frontmost normal on-screen window of the app as a PNG (ScreenCaptureKit, one pixel per point, no cursor) | `{"action": "capture", "window": {x, y, width, height}}`, the window's frame in screen points |
+| `tree` | `[--max-depth 1..50]` (50) | Reads the app's accessibility tree | `{"action": "tree", "tree": [<root>]}` |
+| `press` | `--id I` or `--label L` | Presses one element | `{"action": "press", "method": "ax_press" or "click"}` |
+| `click` | `--x N --y N` | Left click at a point of the window | `{"action": "click"}` |
+| `type` | `--text-file <file>` | Types the file's UTF-8 text | `{"action": "type"}` |
+| `key` | `--key K [--modifier M]...` | Presses a key | `{"action": "key"}` |
+| `scroll` | `--direction up\|down\|left\|right [--amount 1..20] [--x N --y N]` | Scrolls (5 lines per amount, default 3) | `{"action": "scroll"}` |
+| `menu` | `--item A [--item B]...` (1 to 6) | Presses the item reached from the menu bar by these titles | `{"action": "menu"}` |
+| `resize` | `--width N --height N` (200 to 4000) | Sets the size of the app's focused, else main, window | `{"action": "resize"}` |
+
+- A tree node is `{role, subrole?, identifier?, label?, value?, frame: {x, y, width, height}, enabled, children}`. `label` is the accessibility description, else the title. Frames are in global screen points, origin at the top left of the main display. `--id` and `--label` match `identifier` and `label` exactly.
+- `--x`/`--y` of `click` and `scroll` are points relative to the window's top left corner (0 to 10000). A `scroll` without a point aims at the middle of the window.
+- `key` names: `return`, `escape`, `tab`, `space`, `delete`, `forward-delete`, `up`, `down`, `left`, `right`, `home`, `end`, `page-up`, `page-down`, `a` to `z`, `0` to `9` (US layout key codes); modifiers `cmd`, `shift`, `option`, `control`.
+- `type` posts the text in pieces of at most 20 UTF-16 units without splitting a character.
+- `press` uses the element's `AXPress` action. An element without one is clicked at the centre of its frame, after the point check below; `method` says which happened.
+
+## Order of checks
+
+Every target-bound command runs its checks in this order and stops at the first failure:
+
+1. Identity, on every call (also `type` and `key`; nothing is remembered between calls).
+2. Refusals that need no permission: the point check (`click`, `scroll`).
+3. Permission: Accessibility for `tree`, `press`, `click`, `type`, `key`, `scroll`, `menu`, `resize`; Screen Recording for `capture` (exit 69).
+4. The action. Its own refusals come here: the element's owner (`press`, `menu`, `resize`) and, for `capture`, the app having no window on screen.
+
+| Command | Checks |
+| --- | --- |
+| `terminate` | identity |
+| `capture` | identity, Screen Recording, then no window refused |
+| `click`, `scroll` | identity, point, Accessibility |
+| `tree`, `press`, `type`, `key`, `menu`, `resize` | identity, Accessibility, then element ownership where it applies |
+
+So a refusal for identity or for a point is observable on a Mac where nothing has been granted; a refusal for element ownership, and `capture` finding no window, are only reached with the permission.
+
+## Refusal rules
+
+- Identity: the process with the pid must be running, its bundle identifier must equal `--bundle-id`, and its executable (symlinks resolved) must be inside `--app-path` (symlinks resolved). A process that exited, or whose pid another program reused, fails the first or the second test. Messages: `Process N is not running`, `... has bundle id X, expected Y`, `... runs <path>, outside <app>`.
+- Point (`click`, `scroll`, and the click that `press` falls back to): the point is converted to screen coordinates from the app's frontmost normal on-screen window (an app with no window on screen is refused: `<app> has no window on screen`). The on-screen windows are then read front to back, without any permission. The first normal window (layer 0) that contains the point must belong to the pid, else `Point (x, y) lands on <owner>'s window, not on a window of <app>`. A window of another process at a higher layer (a menu, a panel, the Dock) that is in front of the point refuses it as covered. Windows of the app itself at other layers do not refuse. A point on no window is refused.
+- Element ownership: `press` searches only the accessibility tree of the pid; the match must be unique (0 or several matches: 65) and the element's own pid must equal the pid, else refused. `resize` checks the window's owner the same way.
+- Menu: `menu` walks only the menu bar of the target application (`AXMenuBar` of the pid), item by item by title; every item found must belong to the pid, else refused. A missing title is 65.
+- Keys and text: events are posted to the pid (`CGEvent.postToPid`), not to the system, so they cannot reach another app even if focus moves, and identity is checked again before each. Mouse events (`click`, `scroll`) go to the screen at a point that passed the point check.
+- Inputs are validated so no value can be read as an option, and `mac-run` always passes free text after the option that owns it.
+
+## Permissions and the responsibility disclaim
+
+Accessibility and Screen Recording are macOS privacy permissions (TCC). A process started over SSH is attributed to `sshd-keygen-wrapper`, so a grant to `macui` itself would not be consulted. To fix that, `macui` re-executes itself at startup, unless the environment has `MACUI_DISCLAIMED=1`, with `posix_spawn` and the private libsystem attribute `responsibility_spawnattrs_setdisclaim` (looked up with `dlsym`, so a system without it is not a link error); the copy has `MACUI_DISCLAIMED=1`, inherits stdin, stdout and stderr, and its exit status becomes the parent's. TCC then checks `macui`'s own grants.
+
+The disclaim is non-fatal. If the symbol is missing or the spawn fails, `macui` carries on in the same process and `permissions` reports `"responsibility": "inherited"`. It reports `"disclaimed"` when it runs as the re-executed copy. Check this field first when a grant seems to have no effect.
+
+`permissions` prints the state of both permissions without changing anything. `permissions --prompt` asks macOS to show its dialogs for what is missing. The dialogs appear on the Mac's console desktop and the owner of the Mac must answer them there, so it is meant to be run by a person (an installer or doctor check), not by a client. Grants are made to the `macui` executable in System Settings > Privacy & Security. Without them, commands that need them exit 69 with `Accessibility permission is missing for macui; ...` or `Screen Recording permission is missing for macui; ...`; `mac-run` reports that as exit 70.
+
+## What has been run
+
+On a real Mac, over SSH (a background session), measured:
+
+- Listing the windows (`CGWindowListCopyWindowInfo`) and the running apps works and shows the console user's windows and apps, with no permission.
+- Accessibility and screen capture do not work before `macui` is granted both: `AXIsProcessTrusted()` and `CGPreflightScreenCaptureAccess()` are false and an accessibility read fails.
+- `macui permissions` runs and reports `"responsibility": "disclaimed"`.
+- `/usr/bin/log show` is denied for the `builder` user, which is why `mac-run ui logs` returns the app's own captured output instead.
+
+Not yet run anywhere: anything that needs a permission (`capture`, `tree`, `press`, `click`, `type`, `key`, `scroll`, `menu`, `resize`), `launch`, `permissions --prompt`, and a TCC check actually honouring the disclaimed grant. The argument parsing, the identity, point and element-ownership rules, the check order, the key table, the text chunking and the screenshot geometry are unit tested without a desktop (`Tests/UICoreTests`); the code that calls ApplicationServices, ScreenCaptureKit and `open` is not.
