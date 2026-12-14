@@ -1,7 +1,7 @@
 #!/bin/sh
 # Downloads the AXe release pinned in Sources/MacRunCore/AXePin.swift into a new directory under
-# $HOME/mac-node-dev, checks its sha256 before unpacking, and signs it ad hoc.
-# Usage: scripts/fetch-axe.sh <dest-dir>      (for example ~/mac-node-dev/axe-v2.2.0)
+# $HOME/mac-node-dev or under this repository's dist/ folder, checks its sha256 before unpacking, and signs it ad hoc.
+# Usage: scripts/fetch-axe.sh <dest-dir>      (for example ~/mac-node-dev/axe-v2.2.0 or dist/axe-fetch)
 # It never touches /usr/local or Homebrew, and it never deletes anything: the temporary download
 # directory it prints may be removed by hand.
 set -eu
@@ -29,16 +29,25 @@ url=$(read_pin url)
 [ -n "$url" ] || fail "no url in $pin_file"
 case "$url" in https://*) ;; *) fail "the pinned url is not https: $url" ;; esac
 
-# The destination must be new, and its parent must really be inside $HOME/mac-node-dev.
-dev_root=$(cd "$HOME/mac-node-dev" 2>/dev/null && pwd -P) || fail "$HOME/mac-node-dev does not exist"
+# The destination must be new, and its parent must really be inside $HOME/mac-node-dev or this repository's dist/.
+# Both roots are optional; the destination only has to be inside one that exists.
+resolve_directory() {
+    (cd "$1" 2>/dev/null && pwd -P) || true
+}
+dev_root=$(resolve_directory "$HOME/mac-node-dev")
+dist_root=$(resolve_directory "$script_dir/../dist")
+[ -n "$dev_root" ] || [ -n "$dist_root" ] || fail "neither $HOME/mac-node-dev nor $script_dir/../dist exists"
 [ ! -e "$destination" ] && [ ! -L "$destination" ] || fail "$destination already exists; choose a new directory"
 destination_name=$(basename "$destination")
 case "$destination_name" in "" | . | ..) fail "$destination is not a usable directory name" ;; esac
 destination_parent=$(cd "$(dirname "$destination")" 2>/dev/null && pwd -P) || fail "the parent of $destination does not exist"
-case "$destination_parent" in
-    "$dev_root" | "$dev_root"/*) ;;
-    *) fail "$destination must be inside $dev_root (its parent is $destination_parent)" ;;
-esac
+is_inside() {
+    [ -n "$2" ] || return 1
+    case "$1" in "$2" | "$2"/*) return 0 ;; *) return 1 ;; esac
+}
+if ! is_inside "$destination_parent" "$dev_root" && ! is_inside "$destination_parent" "$dist_root"; then
+    fail "$destination must be inside $HOME/mac-node-dev or $script_dir/../dist (its parent is $destination_parent)"
+fi
 destination="$destination_parent/$destination_name"
 
 download_dir=$(mktemp -d)

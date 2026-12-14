@@ -1,0 +1,17 @@
+[Unit]
+Description=Weekly cleanup of the Mac build volume
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=paseo
+Group=paseo
+ExecStart=/usr/local/bin/mac-test gc --weekly
+Nice=10
+TimeoutStartSec=30min
+# Not ProtectHome or ProtectSystem=strict: mac-test runs ssh, which needs paseo's ~/.ssh
+# (keys, known_hosts, control socket) and its config, and listing every path it writes is brittle.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
