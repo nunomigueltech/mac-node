@@ -2,11 +2,15 @@ import Foundation
 
 /// JSON conventions of the on-disk contract shared with the TypeScript client.
 enum ContractJSON {
-    static func write<Value: Encodable>(_ value: Value, to file: URL) throws {
+    static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(value).write(to: file, options: .atomic)
+        return encoder
+    }
+
+    static func write<Value: Encodable>(_ value: Value, to file: URL) throws {
+        try makeEncoder().encode(value).write(to: file, options: .atomic)
     }
 
     static func read<Value: Decodable>(_ type: Value.Type, from file: URL) throws -> Value {

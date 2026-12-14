@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import DispatchCore
+@testable import MacRunCore
 
 struct ExecutableLocationTests {
     private func resolveSymlinks(_ path: String) -> String {

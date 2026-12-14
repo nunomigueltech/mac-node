@@ -1,5 +1,6 @@
 import DispatchCore
 import Foundation
+import MacRunCore
 
 func writeToStandardError(_ message: String) {
     FileHandle.standardError.write(Data((message + "\n").utf8))

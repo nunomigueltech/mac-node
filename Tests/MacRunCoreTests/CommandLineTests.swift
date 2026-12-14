@@ -1,0 +1,616 @@
+import Foundation
+import Testing
+
+@testable import MacRunCore
+
+private let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
+private let workspaceID = "0123456789abcdef"
+private let buildArguments = ["submit", "--workspace", workspaceID, "--action", "build", "--platform", "macos"]
+private let unsafeValues = ["", "-evil", "a\0b", "a\nb", "a\rb"]
+
+private func failureExitCode(_ arguments: [String]) -> Int32? {
+    do {
+        _ = try CommandParser.parse(arguments, now: fixedNow)
+        return nil
+    } catch {
+        return (error as? CommandLineError)?.exitCode
+    }
+}
+
+private func parseSubmit(_ extraArguments: [String]) throws -> JobRequest {
+    guard case .submit(_, let request) = try CommandParser.parse(buildArguments + extraArguments, now: fixedNow) else {
+        Issue.record("not a submit command")
+        throw CommandLineError.internalFailure("not a submit command")
+    }
+    return request
+}
+
+private func testArguments(kind: String, platform: String = "macos", _ extra: [String] = []) -> [String] {
+    ["submit", "--workspace", workspaceID, "--action", "test", "--platform", platform, "--kind", kind] + extra
+}
+
+private let malformedCommandLines: [[String]] = [
+    [], ["bogus"], ["status", "--verbose"], ["status", "extra"], ["job"],
+    ["workspace-init"], ["workspace-init", "--source-path"],
+    ["workspace-init", "--source-path", "/a", "--source-path", "/b"],
+    ["workspace-init", "--source-path", "/a", "--branch", "x", "--branch", "y"],
+    buildArguments + ["--include-performance", "--include-performance"],
+    buildArguments + ["--scheme"],
+    buildArguments + ["--client", "ci", "--client", "agent"],
+    ["submit", "--workspace", workspaceID, "--platform", "macos"],
+    ["job", "20260101-101010-abcdef", "--follow", "--wait-seconds", "1"],
+    Array(testArguments(kind: "unit").dropLast(2)),
+]
+
+private let invalidCommandLines: [[String]] = [
+    buildArguments + ["--kind", "unit"],
+    testArguments(kind: "package", platform: "ios-sim"),
+    testArguments(kind: "package", ["--workspace-file", "A.xcworkspace"]),
+    testArguments(kind: "package", ["--project", "A.xcodeproj"]),
+    testArguments(kind: "package", ["--scheme", "A"]),
+    testArguments(kind: "package", ["--only", "A"]),
+    testArguments(kind: "unit", ["--workspace-file", "A.xcworkspace", "--project", "A.xcodeproj"]),
+    testArguments(kind: "unit", ["--device", "iPhone 17"]),
+    buildArguments + ["--device", "iPhone 17"],
+    testArguments(kind: "weird"),
+    buildArguments.map { $0 == "macos" ? "tvos" : $0 },
+    buildArguments.map { $0 == "build" ? "archive" : $0 },
+    buildArguments + ["--client", "robot"],
+    buildArguments + ["--lock-wait-seconds", "7201"],
+    buildArguments + ["--lock-wait-seconds", "-1"],
+    buildArguments + ["--lock-wait-seconds", "soon"],
+    ["submit", "--workspace", "XYZ", "--action", "build", "--platform", "macos"],
+    ["job", "not-a-job"],
+    ["job", "20260101-101010-abcdef", "--wait-seconds", "61"],
+    ["job", "20260101-101010-abcdef", "--log-offset", "-1"],
+    ["job", "20260101-101010-abcdef", "--max-log-bytes", "0"],
+    ["job", "20260101-101010-abcdef", "--max-log-bytes", "1048577"],
+]
+
+// MARK: parsing
+
+struct CommandParsingTests {
+    @Test func parsesWorkspaceInit() throws {
+        let command = try CommandParser.parse(
+            ["workspace-init", "--source-path", "/home/agent/app", "--branch", "main"], now: fixedNow)
+
+        #expect(command == .workspaceInit(sourcePath: "/home/agent/app", branch: "main"))
+    }
+
+    @Test func parsesSubmitWithDefaults() throws {
+        let request = try parseSubmit([])
+
+        #expect(request.workspaceID == workspaceID)
+        #expect(request.action == .build)
+        #expect(request.platform == .macos)
+        #expect(request.kind == nil)
+        #expect(request.only.isEmpty)
+        #expect(!request.includePerformance)
+        #expect(request.client == .agent)
+        #expect(request.lockWaitSeconds == 1200)
+        #expect(request.submittedAt == fixedNow)
+    }
+
+    @Test func parsesSubmitWithEveryOption() throws {
+        let request = try CommandParser.parse(
+            testArguments(
+                kind: "ui", platform: "ios-sim",
+                [
+                    "--subdir", "App", "--project", "App.xcodeproj", "--scheme", "App", "--device", "iPhone 17",
+                    "--only", "AppUITests/Login", "--only", "AppUITests/Logout", "--include-performance",
+                    "--client", "ci", "--lock-wait-seconds", "30",
+                ]), now: fixedNow)
+
+        guard case .submit(_, let parsed) = request else {
+            Issue.record("not a submit command")
+            return
+        }
+        #expect(parsed.kind == .ui)
+        #expect(parsed.platform == .iosSimulator)
+        #expect(parsed.subdir == "App")
+        #expect(parsed.project == "App.xcodeproj")
+        #expect(parsed.scheme == "App")
+        #expect(parsed.device == "iPhone 17")
+        #expect(parsed.only == ["AppUITests/Login", "AppUITests/Logout"])
+        #expect(parsed.includePerformance)
+        #expect(parsed.client == .ci)
+        #expect(parsed.lockWaitSeconds == 30)
+    }
+
+    @Test func parsesJobWithDefaultsAndOptions() throws {
+        let id = try #require(JobID(validating: "20260101-101010-abcdef"))
+
+        let defaults = try CommandParser.parse(["job", id.rawValue], now: fixedNow)
+        let explicit = try CommandParser.parse(
+            ["job", id.rawValue, "--wait-seconds", "60", "--log-offset", "12", "--max-log-bytes", "1048576"],
+            now: fixedNow)
+
+        #expect(defaults == .job(JobQuery(id: id, waitSeconds: 0, logOffset: 0, maxLogBytes: 65536)))
+        #expect(explicit == .job(JobQuery(id: id, waitSeconds: 60, logOffset: 12, maxLogBytes: 1_048_576)))
+    }
+
+    @Test func parsesFollow() throws {
+        let id = try #require(JobID(validating: "20260101-101010-abcdef"))
+
+        let command = try CommandParser.parse(["job", id.rawValue, "--follow", "--log-offset", "5"], now: fixedNow)
+
+        #expect(command == .followJob(id, logOffset: 5))
+    }
+
+    @Test func parsesTheOtherSubcommands() throws {
+        let id = try #require(JobID(validating: "20260101-101010-abcdef"))
+
+        #expect(try CommandParser.parse(["results", id.rawValue], now: fixedNow) == .results(id))
+        #expect(try CommandParser.parse(["cancel", id.rawValue], now: fixedNow) == .cancel(id))
+        #expect(try CommandParser.parse(["run-job", id.rawValue], now: fixedNow) == .runJob(id))
+        #expect(try CommandParser.parse(["status"], now: fixedNow) == .status)
+    }
+
+    @Test func helpIsAvailableGloballyAndPerSubcommand() throws {
+        #expect(try CommandParser.parse(["--help"], now: fixedNow) == .help(Usage.general))
+        #expect(try CommandParser.parse(["submit", "--help"], now: fixedNow) == .help(Usage.submit))
+        #expect(try CommandParser.parse(["job", "--help"], now: fixedNow) == .help(Usage.job))
+    }
+
+    @Test(arguments: malformedCommandLines)
+    func rejectsMalformedCommandLinesAsUsageErrors(arguments: [String]) {
+        #expect(failureExitCode(arguments) == 64)
+    }
+
+    @Test func testActionWithoutKindIsAUsageError() {
+        #expect(failureExitCode(buildArguments.map { $0 == "build" ? "test" : $0 }) == 64)
+    }
+
+    @Test(arguments: invalidCommandLines)
+    func rejectsInvalidCombinationsAndValuesAsInvalidInput(arguments: [String]) {
+        #expect(failureExitCode(arguments) == 65)
+    }
+
+    @Test func acceptsTheRangeBoundaries() throws {
+        #expect(try parseSubmit(["--lock-wait-seconds", "0"]).lockWaitSeconds == 0)
+        #expect(try parseSubmit(["--lock-wait-seconds", "7200"]).lockWaitSeconds == 7200)
+    }
+
+    @Test func packageTestsAcceptOnlyPlatformFreeOptions() throws {
+        let command = try CommandParser.parse(testArguments(kind: "package", ["--subdir", "Packages/Core"]), now: fixedNow)
+
+        guard case .submit(_, let request) = command else {
+            Issue.record("not a submit command")
+            return
+        }
+        #expect(request.kind == .package)
+        #expect(request.subdir == "Packages/Core")
+    }
+}
+
+// MARK: free-form value validation
+
+struct FreeFormValueValidationTests {
+    @Test(arguments: unsafeValues)
+    func rejectsUnsafeBranch(value: String) {
+        #expect(failureExitCode(["workspace-init", "--source-path", "/a", "--branch", value]) == 65)
+    }
+
+    @Test(arguments: unsafeValues)
+    func rejectsUnsafeSourcePath(value: String) {
+        #expect(failureExitCode(["workspace-init", "--source-path", value]) == 65)
+    }
+
+    @Test(arguments: ["relative/path", "./here", "a b"])
+    func rejectsRelativeSourcePath(value: String) {
+        #expect(failureExitCode(["workspace-init", "--source-path", value]) == 65)
+    }
+
+    @Test(arguments: unsafeValues)
+    func rejectsUnsafeScheme(value: String) {
+        #expect(failureExitCode(buildArguments + ["--scheme", value]) == 65)
+    }
+
+    @Test(arguments: unsafeValues)
+    func rejectsUnsafeDevice(value: String) {
+        #expect(failureExitCode(buildArguments.map { $0 == "macos" ? "ios-sim" : $0 } + ["--device", value]) == 65)
+    }
+
+    @Test(arguments: unsafeValues)
+    func rejectsUnsafeOnlyEntry(value: String) {
+        #expect(failureExitCode(buildArguments + ["--only", "Good", "--only", value]) == 65)
+    }
+
+    @Test(arguments: unsafeValues)
+    func rejectsUnsafeWorkspaceFile(value: String) {
+        #expect(failureExitCode(buildArguments + ["--workspace-file", value]) == 65)
+    }
+
+    @Test(arguments: unsafeValues)
+    func rejectsUnsafeProject(value: String) {
+        #expect(failureExitCode(buildArguments + ["--project", value]) == 65)
+    }
+
+    @Test(arguments: unsafeValues)
+    func rejectsUnsafeSubdir(value: String) {
+        #expect(failureExitCode(buildArguments + ["--subdir", value]) == 65)
+    }
+
+    @Test(arguments: ["--subdir", "--workspace-file", "--project"], ["/abs/path", "../up", "a/../b", "a/.."])
+    func rejectsAbsoluteAndParentRelativePaths(option: String, value: String) {
+        #expect(failureExitCode(buildArguments + [option, value]) == 65)
+    }
+
+    @Test func errorNamesTheBadValueAndOption() {
+        let error = #expect(throws: CommandLineError.self) {
+            try CommandParser.parse(buildArguments + ["--scheme", "-evil"], now: fixedNow)
+        }
+
+        #expect(error?.description.contains("-evil") == true)
+        #expect(error?.description.contains("--scheme") == true)
+    }
+}
+
+// MARK: subcommand behaviour
+
+private struct Fixture {
+    let root: URL
+    let paths: MacTestPaths
+    let launchedJobs = LaunchRecorder()
+    var macRun: MacRun
+
+    init(launchError: Error? = nil) throws {
+        root = try makeTemporaryDirectory()
+        paths = MacTestPaths(root: root)
+        let recorder = launchedJobs
+        macRun = MacRun(
+            paths: paths,
+            clock: { fixedNow },
+            jobLaunching: JobLaunching(
+                launch: { id in
+                    if let launchError { throw launchError }
+                    recorder.record(id)
+                },
+                stop: { _ in }
+            )
+        )
+    }
+
+    func json(_ arguments: [String]) throws -> [String: Any] {
+        guard case .output(let text) = try macRun.run(arguments: arguments) else {
+            throw CommandLineError.internalFailure("command did not print JSON")
+        }
+        return try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    }
+
+    func failureExitCode(_ arguments: [String]) -> Int32? {
+        do {
+            _ = try macRun.run(arguments: arguments)
+            return nil
+        } catch {
+            return error.exitCode
+        }
+    }
+
+    func initializeWorkspace(sourcePath: String = "/home/agent/app") throws -> String {
+        try #require(json(["workspace-init", "--source-path", sourcePath])["workspace_id"] as? String)
+    }
+
+    func createJob(workspace: String = workspaceID, log: String = "") throws -> JobID {
+        let store = JobStore(paths: paths)
+        let request = JobRequest(
+            workspaceID: workspace, action: .test, platform: .macos, kind: .unit, subdir: nil,
+            workspaceFile: nil, project: nil, scheme: nil, device: nil, only: [], includePerformance: false,
+            client: .ci, lockWaitSeconds: 60, submittedAt: fixedNow)
+        let id = try store.create(request, now: fixedNow)
+        for line in log.split(separator: "\n") { try store.appendLog(String(line), to: id) }
+        return id
+    }
+}
+
+private final class LaunchRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: [JobID] = []
+
+    func record(_ id: JobID) {
+        lock.lock()
+        defer { lock.unlock() }
+        ids.append(id)
+    }
+
+    var recordedIDs: [JobID] {
+        lock.lock()
+        defer { lock.unlock() }
+        return ids
+    }
+}
+
+struct WorkspaceInitCommandTests {
+    @Test func printsWorkspaceIdRelativeSourcePathAndMeta() throws {
+        let fixture = try Fixture()
+
+        let output = try fixture.json(["workspace-init", "--source-path", "/home/agent/app", "--branch", "main"])
+
+        let id = try #require(output["workspace_id"] as? String)
+        #expect(id == WorkspaceID.forSourcePath("/home/agent/app").rawValue)
+        #expect(output["src_path"] as? String == "\(id)/src/")
+        let meta = try #require(output["meta"] as? [String: Any])
+        #expect(meta["source_path"] as? String == "/home/agent/app")
+        #expect(meta["branch"] as? String == "main")
+        #expect(meta["created_at"] as? String == "2023-11-14T22:13:20Z")
+    }
+}
+
+struct SubmitCommandTests {
+    @Test func queuesAJobAndLaunchesIt() throws {
+        let fixture = try Fixture()
+        let id = try fixture.initializeWorkspace()
+
+        let output = try fixture.json(["submit", "--workspace", id, "--action", "build", "--platform", "macos"])
+
+        let jobID = try #require(output["job_id"] as? String)
+        #expect(output["workspace_id"] as? String == id)
+        #expect(output["state"] as? String == "queued")
+        #expect(fixture.launchedJobs.recordedIDs.map(\.rawValue) == [jobID])
+        let request = try JobStore(paths: fixture.paths).readRequest(try #require(JobID(validating: jobID)))
+        #expect(request.workspaceID == id)
+    }
+
+    @Test func rejectsAnUnknownWorkspace() throws {
+        let fixture = try Fixture()
+
+        #expect(fixture.failureExitCode(buildArguments) == 65)
+        #expect(fixture.launchedJobs.recordedIDs.isEmpty)
+        #expect(try JobStore(paths: fixture.paths).listJobIDs().isEmpty)
+    }
+
+    @Test func rejectsASubdirSymlinkThatEscapesTheSource() throws {
+        let fixture = try Fixture()
+        let id = try fixture.initializeWorkspace()
+        let outside = try makeTemporaryDirectory()
+        let sourceDirectory = WorkspaceStore(paths: fixture.paths).layout(for: try #require(WorkspaceID(validating: id)))
+            .sourceDirectory
+        try FileManager.default.createSymbolicLink(
+            at: sourceDirectory.appending(path: "escape"), withDestinationURL: outside)
+
+        let exitCode = fixture.failureExitCode(
+            ["submit", "--workspace", id, "--action", "build", "--platform", "macos", "--subdir", "escape"])
+
+        #expect(exitCode == 65)
+        #expect(try JobStore(paths: fixture.paths).listJobIDs().isEmpty)
+    }
+
+    @Test func resolvesProjectRelativeToTheSourceRootNotTheSubdir() throws {
+        let fixture = try Fixture()
+        let id = try fixture.initializeWorkspace()
+        let outside = try makeTemporaryDirectory()
+        let sourceDirectory = WorkspaceStore(paths: fixture.paths).layout(for: try #require(WorkspaceID(validating: id)))
+            .sourceDirectory
+        try FileManager.default.createDirectory(
+            at: sourceDirectory.appending(path: "App"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: sourceDirectory.appending(path: "App.xcodeproj"), withDestinationURL: outside)
+
+        let exitCode = fixture.failureExitCode(
+            [
+                "submit", "--workspace", id, "--action", "build", "--platform", "macos",
+                "--subdir", "App", "--project", "App.xcodeproj",
+            ])
+
+        #expect(exitCode == 65)
+    }
+
+    @Test func acceptsASubdirThatIsNotSyncedYet() throws {
+        let fixture = try Fixture()
+        let id = try fixture.initializeWorkspace()
+
+        let output = try fixture.json(
+            ["submit", "--workspace", id, "--action", "build", "--platform", "macos", "--subdir", "App"])
+
+        #expect(output["state"] as? String == "queued")
+    }
+
+    @Test func recordsALaunchFailureAsAFailedJob() throws {
+        struct LaunchFailure: Error, CustomStringConvertible { let description = "launchctl bootstrap failed" }
+        let fixture = try Fixture(launchError: LaunchFailure())
+        let id = try fixture.initializeWorkspace()
+
+        let exitCode = fixture.failureExitCode(["submit", "--workspace", id, "--action", "build", "--platform", "macos"])
+
+        #expect(exitCode == 70)
+        let store = JobStore(paths: fixture.paths)
+        let jobID = try #require(store.listJobIDs().first)
+        let status = try store.readStatus(jobID, now: fixedNow)
+        #expect(status.state == .failed)
+        #expect(status.outcome == .error)
+        #expect(status.exitCode == 70)
+        #expect(status.message.contains("launchctl bootstrap failed"))
+    }
+}
+
+struct JobCommandTests {
+    @Test func printsStateAndLogFromAnOffset() throws {
+        let fixture = try Fixture()
+        let id = try fixture.createJob(log: "first\nsecond\nthird")
+
+        let output = try fixture.json(["job", id.rawValue, "--log-offset", "6"])
+
+        #expect(output["job_id"] as? String == id.rawValue)
+        #expect(output["state"] as? String == "queued")
+        #expect(output["message"] as? String == "Queued")
+        #expect(output["updated_at"] as? String == "2023-11-14T22:13:20Z")
+        #expect(output["outcome"] == nil)
+        #expect(output["log"] as? String == "second\nthird\n")
+        #expect(output["log_offset"] as? Int == 19)
+        #expect(output["log_truncated"] as? Bool == false)
+    }
+
+    @Test func truncatesToTheLastLinesWithinMaxLogBytes() throws {
+        let fixture = try Fixture()
+        let id = try fixture.createJob(log: "first\nsecond\nthird")
+
+        let output = try fixture.json(["job", id.rawValue, "--max-log-bytes", "10"])
+
+        #expect(output["log"] as? String == "third\n")
+        #expect(output["log_offset"] as? Int == 19)
+        #expect(output["log_truncated"] as? Bool == true)
+    }
+
+    @Test func reportsTerminalOutcomeAndExitCode() throws {
+        let fixture = try Fixture()
+        let id = try fixture.createJob()
+        try JobStore(paths: fixture.paths).writeStatus(
+            JobStatus(state: .finished, message: "Done", updatedAt: fixedNow, outcome: .testsFailed, exitCode: 1),
+            for: id)
+
+        let output = try fixture.json(["job", id.rawValue])
+
+        #expect(output["state"] as? String == "finished")
+        #expect(output["outcome"] as? String == "tests_failed")
+        #expect(output["exit_code"] as? Int == 1)
+    }
+
+    @Test func rejectsAnUnknownJob() throws {
+        let fixture = try Fixture()
+
+        #expect(fixture.failureExitCode(["job", "20260101-101010-abcdef"]) == 65)
+    }
+
+    @Test func followExitsWithTheJobsExitCodeOnceItIsTerminal() throws {
+        let fixture = try Fixture()
+        let id = try fixture.createJob(log: "done")
+        try JobStore(paths: fixture.paths).writeStatus(
+            JobStatus(state: .finished, message: "Done", updatedAt: fixedNow, outcome: .buildFailed, exitCode: 2),
+            for: id)
+
+        let result = try fixture.macRun.run(arguments: ["job", id.rawValue, "--follow"])
+
+        #expect(result == .exitCode(2))
+    }
+}
+
+struct ResultsCommandTests {
+    private func finishJob(_ fixture: Fixture, summary: String?) throws -> JobID {
+        let id = try fixture.createJob()
+        let resultsDirectory = fixture.root.appending(path: "results-\(id)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: resultsDirectory, withIntermediateDirectories: true)
+        if let summary {
+            try Data(summary.utf8).write(to: resultsDirectory.appending(path: "summary.json"))
+        }
+        let store = JobStore(paths: fixture.paths)
+        try store.writeResult(
+            JobResult(outcome: .testsFailed, exitCode: 1, resultsDirectory: resultsDirectory.path, finishedAt: fixedNow),
+            for: id)
+        try store.writeStatus(
+            JobStatus(state: .finished, message: "Done", updatedAt: fixedNow, outcome: .testsFailed, exitCode: 1),
+            for: id)
+        return id
+    }
+
+    @Test func embedsTheSummaryJSONUnchanged() throws {
+        let fixture = try Fixture()
+        let id = try finishJob(
+            fixture,
+            summary: #"{"counts":{"total":3,"passed":2,"failed":1,"skipped":0,"expected_failures":0},"failures":[{"test":"A/b","message":"boom","line":7}],"log_excerpt":[],"build_errors":[],"failure_screenshots":[]}"#
+        )
+
+        let output = try fixture.json(["results", id.rawValue])
+
+        #expect(output["state"] as? String == "finished")
+        #expect(output["outcome"] as? String == "tests_failed")
+        #expect(output["exit_code"] as? Int == 1)
+        #expect(output["results_directory"] as? String == fixture.root.appending(path: "results-\(id)").path)
+        let summary = try #require(output["summary"] as? [String: Any])
+        let counts = try #require(summary["counts"] as? [String: Int])
+        #expect(counts == ["total": 3, "passed": 2, "failed": 1, "skipped": 0, "expected_failures": 0])
+        let failures = try #require(summary["failures"] as? [[String: Any]])
+        #expect(failures.first?["line"] as? Int == 7)
+    }
+
+    @Test func printsNullSummaryWhenTheRunnerWroteNone() throws {
+        let fixture = try Fixture()
+        let id = try finishJob(fixture, summary: nil)
+
+        let output = try fixture.json(["results", id.rawValue])
+
+        #expect(output["summary"] is NSNull)
+        #expect(output["results_directory"] != nil)
+    }
+
+    @Test func printsNullSummaryForAJobThatIsStillRunning() throws {
+        let fixture = try Fixture()
+        let id = try fixture.createJob()
+
+        let output = try fixture.json(["results", id.rawValue])
+
+        #expect(output["state"] as? String == "queued")
+        #expect(output["summary"] is NSNull)
+        #expect(output["results_directory"] == nil)
+    }
+}
+
+struct CancelCommandTests {
+    @Test func cancelsAJobWhoseRunnerIsGone() throws {
+        let fixture = try Fixture()
+        let workspace = try fixture.initializeWorkspace()
+        let id = try fixture.createJob(workspace: workspace)
+
+        let output = try fixture.json(["cancel", id.rawValue])
+
+        #expect(output["state"] as? String == "cancelled")
+        #expect(output["outcome"] as? String == "cancelled")
+        let store = JobStore(paths: fixture.paths)
+        let status = try store.readStatus(id, now: fixedNow)
+        #expect(status.message == "Cancelled before the runner finished")
+        #expect(status.exitCode == 5)
+        #expect(store.isCancelRequested(id))
+        let result = try #require(try store.readResult(id))
+        #expect(result.outcome == .cancelled)
+        #expect(result.resultsDirectory.hasSuffix("\(workspace)/results/\(id)"))
+    }
+
+    @Test func leavesATerminalJobUnchanged() throws {
+        let fixture = try Fixture()
+        let id = try fixture.createJob()
+        try JobStore(paths: fixture.paths).writeStatus(
+            JobStatus(state: .finished, message: "Done", updatedAt: fixedNow, outcome: .passed, exitCode: 0),
+            for: id)
+
+        let output = try fixture.json(["cancel", id.rawValue])
+
+        #expect(output["state"] as? String == "finished")
+        #expect(output["outcome"] as? String == "passed")
+        #expect(!JobStore(paths: fixture.paths).isCancelRequested(id))
+    }
+}
+
+struct StatusCommandTests {
+    @Test func listsResourcesHoldersQueuedJobsAndDisk() throws {
+        let fixture = try Fixture()
+        let queuedID = try fixture.createJob()
+        let finishedID = try fixture.createJob()
+        try JobStore(paths: fixture.paths).writeStatus(
+            JobStatus(state: .finished, message: "Done", updatedAt: fixedNow, outcome: .passed, exitCode: 0),
+            for: finishedID)
+        let holder = LockHolder(jobID: "job-1", client: .ci, since: fixedNow)
+        let held = try #require(
+            try LockAcquisition.tryAcquire(LockTable(paths: fixture.paths).lock(for: .build), holder: holder))
+        defer { held.release() }
+
+        let output = try fixture.json(["status"])
+
+        let resources = try #require(output["resources"] as? [[String: Any]])
+        #expect(resources.map { $0["name"] as? String } == ["build", "mac-desktop", "sim-slot-1", "sim-slot-2"])
+        let buildHolder = try #require(resources[0]["holder"] as? [String: Any])
+        #expect(buildHolder["job_id"] as? String == "job-1")
+        #expect(buildHolder["client"] as? String == "ci")
+        #expect(buildHolder["since"] as? String == "2023-11-14T22:13:20Z")
+        #expect(resources[1]["holder"] is NSNull)
+        let jobs = try #require(output["jobs"] as? [[String: Any]])
+        #expect(jobs.map { $0["job_id"] as? String } == [queuedID.rawValue])
+        #expect(jobs[0]["state"] as? String == "queued")
+        #expect(jobs[0]["workspace_id"] as? String == workspaceID)
+        #expect(jobs[0]["action"] as? String == "test")
+        #expect(jobs[0]["platform"] as? String == "macos")
+        #expect(jobs[0]["kind"] as? String == "unit")
+        #expect(jobs[0]["client"] as? String == "ci")
+        #expect(jobs[0]["submitted_at"] as? String == "2023-11-14T22:13:20Z")
+        #expect((output["disk_free_bytes"] as? Int ?? 0) > 0)
+        #expect(output.keys.contains("xcode_version"))
+    }
+}

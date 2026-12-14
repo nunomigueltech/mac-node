@@ -1,4 +1,4 @@
 import Foundation
+import MacRunCore
 
-FileHandle.standardError.write(Data("mac-run: not implemented yet\n".utf8))
-exit(70)
+exit(MacRunMain.run(arguments: Array(CommandLine.arguments.dropFirst())))
