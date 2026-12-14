@@ -26,6 +26,7 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
     private var simulatorCopies: [FakeSimulatorCopy] = []
     private var nextCopyNumber = 1
     private var simctlSubcommandThatTimesOut: String?
+    private var failingSimctl: (subcommand: String, beforeFailing: () -> Void)?
 
     init(schemes: [String], simulatorDataDirectory: URL, appendBehavior: @escaping AppendBehavior) {
         self.schemes = schemes
@@ -40,6 +41,11 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
 
     func makeSimctlTimeOut(subcommand: String) {
         stateLock.withLock { simctlSubcommandThatTimesOut = subcommand }
+    }
+
+    /// Makes every call of `subcommand` exit with status 1 after running `beforeFailing`.
+    func makeSimctlFail(subcommand: String, beforeFailing: @escaping () -> Void) {
+        stateLock.withLock { failingSimctl = (subcommand, beforeFailing) }
     }
 
     var calls: [ToolCall] { stateLock.withLock { recordedCalls } }
@@ -60,6 +66,10 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
             if stateLock.withLock({ simctlSubcommandThatTimesOut }) == simctlArguments.first {
                 throw ProcessRunnerError.timedOut(
                     executablePath: executablePath, arguments: arguments, seconds: timeoutSeconds ?? 0)
+            }
+            if let failing = stateLock.withLock({ failingSimctl }), failing.subcommand == simctlArguments.first {
+                failing.beforeFailing()
+                return ProcessOutput(exitStatus: 1, standardOutput: Data(), standardError: Data("killed".utf8))
             }
             return ProcessOutput(
                 exitStatus: 0, standardOutput: Data(answerSimctl(simctlArguments).utf8), standardError: Data())
@@ -507,6 +517,21 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         #expect(status.outcome == .error)
         #expect(status.message.contains("The simulator service is not responding"))
         #expect(harness.tools.calls(startingWith: "test-without-building").isEmpty)
+    }
+
+    @Test func cancelDuringSimulatorCheckOutFinishesCancelledNotWithASimctlError() throws {
+        let harness = try makeTestHarness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, platform: .iosSimulator, kind: .unit)
+        harness.tools.makeSimctlFail(subcommand: "bootstatus") { try? harness.store.requestCancel(id) }
+
+        #expect(harness.runner.run(id) == 5)
+
+        let status = try harness.status(of: id)
+        #expect(status.state == .cancelled)
+        #expect(status.outcome == .cancelled)
+        #expect(harness.tools.calls(startingWith: "test-without-building").isEmpty)
+        #expect(harness.tools.remainingCopies.isEmpty)
     }
 
     @Test func waitingMessageNamesTheHolderOrJustTheLock() {

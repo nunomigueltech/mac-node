@@ -47,6 +47,8 @@ private final class FakeSimctl: ToolRunning, @unchecked Sendable {
     private let dataDirectory: URL
     var failingSubcommands: Set<String> = []
     var hangingSubcommands: Set<String> = []
+    /// `simctl delete` of these devices fails although they exist.
+    var undeletableUDIDs: Set<String> = []
 
     init(dataDirectory: URL) {
         self.dataDirectory = dataDirectory
@@ -117,6 +119,9 @@ private final class FakeSimctl: ToolRunning, @unchecked Sendable {
         case "bootstatus": return updateState(of: subcommand[1], to: "Booted")
         case "shutdown": return updateState(of: subcommand[1], to: "Shutdown")
         case "delete":
+            if undeletableUDIDs.contains(subcommand[1]) {
+                return ProcessOutput(exitStatus: 1, standardOutput: Data(), standardError: Data("in use".utf8))
+            }
             guard simulators.contains(where: { $0.udid == subcommand[1] }) else {
                 return ProcessOutput(exitStatus: 1, standardOutput: Data(), standardError: Data("Invalid device".utf8))
             }
@@ -416,6 +421,41 @@ private final class PoolHarness {
         #expect(!harness.simctl.subcommands.contains { $0.first == "delete" })
     }
 
+    @Test func checkOutSweepContinuesPastACopyThatCannotBeDeleted() throws {
+        let harness = try PoolHarness()
+        harness.addGoldens()
+        let firstDeadName = PoolCopyName.make(slot: .simSlot1, owner: .job(deadJob))
+        let secondDeadName = PoolCopyName.make(slot: .simSlot2, owner: .job(deadJob))
+        let stuckUDID = harness.simctl.add(name: firstDeadName)
+        harness.simctl.add(name: secondDeadName)
+        harness.simctl.undeletableUDIDs = [stuckUDID]
+
+        let copy = try harness.pool.checkOut(device: nil, slot: .simSlot1, owner: .job(aliveJob))
+
+        #expect(copy.name == copyName)
+        #expect(harness.names().contains(firstDeadName))
+        #expect(!harness.names().contains(secondDeadName))
+        #expect(
+            harness.logLines.contains {
+                $0.hasPrefix("Could not remove stale \(firstDeadName) (\(stuckUDID)): ")
+                    && $0.hasSuffix("; left for the next sweep")
+            })
+    }
+
+    @Test func checkOutSweepStillFailsWhenTheServiceTimesOutDuringDelete() throws {
+        let harness = try PoolHarness()
+        harness.addGoldens()
+        harness.simctl.add(name: PoolCopyName.make(slot: .simSlot2, owner: .job(deadJob)))
+        harness.simctl.hangingSubcommands = ["delete"]
+
+        do {
+            _ = try harness.pool.checkOut(device: nil, slot: .simSlot1, owner: .job(aliveJob))
+            Issue.record("checkOut succeeded against a hanging service")
+        } catch {
+            #expect(describeForUser(error).contains("The simulator service is not responding"))
+        }
+    }
+
     // MARK: Check in
 
     @Test func checkInShutsDownThenDeletes() throws {
@@ -499,6 +539,27 @@ private final class PoolHarness {
         #expect(linkedHarness.simctl.calls.isEmpty)
     }
 
+    @Test func refusesAllowedRootThatIsASymlinkWithoutCallingSimctl() throws {
+        let harness = try PoolHarness { allowedRoot in
+            let realRoot = allowedRoot.deletingLastPathComponent().appending(path: "real-sims", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(
+                at: realRoot.appending(path: "Devices"), withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: allowedRoot, withDestinationURL: realRoot)
+            return allowedRoot.appending(path: "Devices", directoryHint: .isDirectory)
+        }
+
+        do {
+            _ = try harness.pool.checkOut(device: nil, slot: .simSlot1, owner: .job(aliveJob))
+            Issue.record("A symlinked allowed root was accepted")
+        } catch {
+            let message = describeForUser(error)
+            #expect(message.contains("is a symlink to"))
+            #expect(message.contains("real-sims"))
+        }
+        #expect(throws: SimulatorPoolError.self) { try harness.pool.ensureGoldens() }
+        #expect(harness.simctl.calls.isEmpty)
+    }
+
     @Test func refusesMissingDeviceSetWithoutCallingSimctl() throws {
         let harness = try PoolHarness()
         try FileManager.default.removeItem(at: harness.setDirectory)
@@ -580,6 +641,34 @@ private final class PoolHarness {
 
         #expect(results.map(\.change) == [.unchanged, .unchanged])
         #expect(!harness.simctl.subcommands.contains { ["create", "delete", "bootstatus"].contains($0[0]) })
+    }
+
+    @Test func ensureGoldensShutsDownABootedCurrentGoldenAndReportsItUnchanged() throws {
+        let harness = try PoolHarness()
+        let bootedUDID = harness.simctl.add(name: "mac-node golden iPhone 17", state: "Booted")
+        harness.simctl.add(name: "mac-node golden iPad (A16)")
+
+        let results = try harness.pool.ensureGoldens()
+
+        #expect(results.map(\.change) == [.unchanged, .unchanged])
+        #expect(harness.simctl.devices.allSatisfy { $0.state == "Shutdown" })
+        #expect(harness.simctl.subcommands.filter { $0.first == "shutdown" } == [["shutdown", bootedUDID]])
+        #expect(harness.logLines.contains { $0.contains("shut it down") })
+    }
+
+    @Test func ensureGoldensRefusesToDeleteAnOutdatedGoldenWhoseDataIsOutsideTheDeviceSet() throws {
+        let harness = try PoolHarness()
+        harness.simctl.add(name: "mac-node golden iPhone 17", runtime: olderRuntime, dataPath: "/somewhere/else/data")
+        harness.simctl.add(name: "mac-node golden iPad (A16)")
+
+        do {
+            _ = try harness.pool.ensureGoldens()
+            Issue.record("An outdated golden outside the device set was deleted")
+        } catch {
+            #expect(describeForUser(error).contains("outside the device set"))
+        }
+        #expect(!harness.simctl.subcommands.contains { ["delete", "create"].contains($0[0]) })
+        #expect(harness.names().contains("mac-node golden iPhone 17"))
     }
 
     @Test func ensureGoldensReplacesGoldensOnOlderRuntimes() throws {

@@ -190,7 +190,14 @@ extension JobExecution {
             guard let slot = Resource.simSlots.first(where: { locks.lock(for: $0) == testLock.lock }) else {
                 preconditionFailure("\(testLock.lock.name) is not a simulator slot")
             }
-            let copy = try simulatorPool.checkOut(device: request.device, slot: slot, owner: .job(id))
+            let copy: PooledSimulator
+            do {
+                copy = try simulatorPool.checkOut(device: request.device, slot: slot, owner: .job(id))
+            } catch {
+                // A cancel or SIGTERM may have killed simctl; that is a cancellation, not a simulator failure.
+                try throwIfInterrupted()
+                throw error
+            }
             log("Using simulator \(copy.name) (\(copy.udid)), a copy of \(copy.modelName)")
             let argument = XcodebuildInvocation.destination(for: .iosSimulator, simulatorUDID: copy.udid)
             return TestDestination(argument: argument, simulatorCopy: copy)

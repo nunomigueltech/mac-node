@@ -370,7 +370,7 @@ iOS simulator tests never run on a long-lived device. After a job holds a sim sl
 
 ### Where devices live
 
-The pool only works in a device set whose real path (after resolving symlinks) is under `/Volumes/Build/sims`. Before any `simctl` call it checks that, and when the set is missing or elsewhere it refuses with a message saying so, so the job fails (outcome `error`, exit 70) without touching a simulator. Until the owner has moved the set, every iOS test job and `sims-setup` fail with that message.
+The pool only works in a device set whose real path (after resolving symlinks) is under `/Volumes/Build/sims`. Before any `simctl` call it checks that, and when the set is missing or elsewhere it refuses with a message saying so, so the job fails (outcome `error`, exit 70) without touching a simulator. Until the owner has moved the set, every iOS test job and `sims-setup` fail with that message. `/Volumes/Build/sims` itself must be a real directory: if it is a symlink the pool refuses to use it.
 
 Production uses builder's default device set, `~/Library/Developer/CoreSimulator/Devices`, without `--set`, because `xcodebuild` can only target devices of the default set. The owner relocates it to `/Volumes/Build/sims/Devices` (the default path becomes a symlink to it) and lets CoreSimulatorService access `/Volumes/Build`. The alternative is a custom set, `/Volumes/Build/sims` with `simctl --set` on every call; it would need an `xcodebuild` that can target a custom set.
 
@@ -383,7 +383,7 @@ A golden is a device that is only cloned, never booted by a job. There are two, 
 | iPhone 17 | `mac-node golden iPhone 17` | The default device (`iphone`). iPhone 17 is the current standard (non-Pro) iPhone in Xcode 27.2; there is no plain iPhone 18 device type |
 | iPad (A16) | `mac-node golden iPad (A16)` | `ipad`; the standard base iPad |
 
-`mac-run sims-setup` creates them, boots each once so the first-boot setup is done before any clone is made, and shuts them down. A golden is deleted only by `sims-setup`, and only when it is replaced because it is on an older runtime than the newest one. A job never creates, deletes or modifies a golden; a job whose golden is missing fails with a message pointing to `sims-setup`.
+`mac-run sims-setup` creates them, boots each once so the first-boot setup is done before any clone is made, and shuts them down. A golden is deleted only by `sims-setup`, and only when it is replaced because it is on an older runtime than the newest one. A golden left booted by an interrupted setup is shut down again by `sims-setup` and reported as unchanged. An outdated golden is only deleted when its data path is inside the device set; otherwise `sims-setup` stops with an error. A job never creates, deletes or modifies a golden; a job whose golden is missing fails with a message pointing to `sims-setup`.
 
 ### Copies
 
@@ -397,7 +397,7 @@ slot lock, sweep stale copies, clone (or create), boot, test, shutdown, delete, 
 
 ### Stale copies
 
-A copy is stale when the runner lock of the job in its name is not held, so its job is gone: the runner was killed (SIGKILL by `cancel`, a crash, a reboot). The sweep removes stale copies at the start of every checkout on either slot, so a copy left by a killed job disappears at the next iOS test job. `cancel` does not sweep, because a stuck simulator service would overrun its time limit. A scheduled cleanup (M5) will also remove stale copies.
+A copy is stale when the runner lock of the job in its name is not held, so its job is gone: the runner was killed (SIGKILL by `cancel`, a crash, a reboot). The sweep is best-effort: a stale copy that cannot be deleted is logged and left for the next sweep, and the checkout goes on (a timeout of the simulator service still fails it). The sweep removes stale copies at the start of every checkout on either slot, so a copy left by a killed job disappears at the next iOS test job. `cancel` does not sweep, because a stuck simulator service would overrun its time limit. A scheduled cleanup (M5) will also remove stale copies.
 
 ### Deletion safety
 

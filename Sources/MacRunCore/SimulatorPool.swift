@@ -101,6 +101,8 @@ struct GoldenSetupResult: Equatable {
 enum SimulatorPoolError: Error, CustomStringConvertible {
     case deviceSetMissing(directory: URL)
     case deviceSetOutsideAllowedRoot(directory: URL, realPath: String, allowedRoot: URL)
+    case allowedRootIsSymlink(allowedRoot: URL, realPath: String)
+    case goldenOutsideDeviceSet(deviceName: String, udid: String, realSetPath: String)
     case simulatorServiceNotResponding(subcommand: String, seconds: Int)
     case simctlFailed(subcommand: String, exitStatus: Int32, standardError: String)
     case unexpectedSimctlOutput(subcommand: String)
@@ -115,6 +117,11 @@ enum SimulatorPoolError: Error, CustomStringConvertible {
         case .deviceSetOutsideAllowedRoot(let directory, let realPath, let allowedRoot):
             "The simulator device set \(directory.path) resolves to \(realPath), which is not under "
                 + "\(allowedRoot.path). The pool will not create or delete devices there. \(Self.setupAdvice)"
+        case .allowedRootIsSymlink(let allowedRoot, let realPath):
+            "The allowed simulator root \(allowedRoot.path) is a symlink to \(realPath); the pool will not use it"
+        case .goldenOutsideDeviceSet(let deviceName, let udid, let realSetPath):
+            "The outdated golden \"\(deviceName)\" (\(udid)) has its data outside the device set \(realSetPath); "
+                + "the pool will not delete it. Remove it by hand, then run 'mac-run sims-setup' again."
         case .simulatorServiceNotResponding(let subcommand, let seconds):
             "The simulator service is not responding: simctl \(subcommand) did not finish within \(seconds) s. "
                 + "builder's CoreSimulatorService may be stuck; it must be restarted before iOS jobs can run."
@@ -224,11 +231,11 @@ struct SimulatorPool {
 
     /// The only operation that deletes a golden: one on a runtime older than the newest generic one.
     func ensureGoldens() throws -> [GoldenSetupResult] {
-        try requireDeviceSetInsideAllowedRoot()
+        let realSetPath = try requireDeviceSetInsideAllowedRoot()
         let runtime = try newestGenericRuntime()
         let devices = try listDevices()
         return try configuration.goldens.map { golden in
-            try ensureGolden(golden, among: devices, on: runtime)
+            try ensureGolden(golden, among: devices, on: runtime, realSetPath: realSetPath)
         }
     }
 
@@ -311,17 +318,25 @@ struct SimulatorPool {
     /// Returns the real path of the device set once it is known to be inside the allowed root.
     @discardableResult
     private func requireDeviceSetInsideAllowedRoot() throws -> String {
+        let realRootPath = configuration.allowedRoot.resolvingSymlinksInPath().path
+        guard realRootPath == configuration.allowedRoot.standardizedFileURL.path else {
+            throw SimulatorPoolError.allowedRootIsSymlink(allowedRoot: configuration.allowedRoot, realPath: realRootPath)
+        }
         let setDirectory = configuration.deviceSetDirectory
         guard FileManager.default.fileExists(atPath: setDirectory.path) else {
             throw SimulatorPoolError.deviceSetMissing(directory: setDirectory)
         }
         let realSetPath = setDirectory.resolvingSymlinksInPath().path
-        let realRootPath = configuration.allowedRoot.resolvingSymlinksInPath().path
         guard Self.isPath(realSetPath, insideOrEqualTo: realRootPath) else {
             throw SimulatorPoolError.deviceSetOutsideAllowedRoot(
                 directory: setDirectory, realPath: realSetPath, allowedRoot: configuration.allowedRoot)
         }
         return realSetPath
+    }
+
+    private static func isDataInside(realSetPath: String, dataPath: String?) -> Bool {
+        guard let dataPath else { return false }
+        return isPath(URL(filePath: dataPath).resolvingSymlinksInPath().path, insideOrEqualTo: realSetPath)
     }
 
     private static func isPath(_ path: String, insideOrEqualTo directoryPath: String) -> Bool {
@@ -411,7 +426,13 @@ struct SimulatorPool {
         }
         var removedNames: [String] = []
         for copy in staleCopies {
-            guard try deleteCopy(copy, realSetPath: realSetPath) else { continue }
+            do {
+                guard try deleteCopy(copy, realSetPath: realSetPath) else { continue }
+            } catch let failure as SimulatorPoolError {
+                guard case .simctlFailed = failure else { throw failure }
+                log("Could not remove stale \(copy.name) (\(copy.udid)): \(failure); left for the next sweep")
+                continue
+            }
             log("Removed stale \(copy.name) (\(copy.udid))")
             removedNames.append(copy.name)
         }
@@ -435,9 +456,7 @@ struct SimulatorPool {
             log("Refusing to delete \"\(copy.name)\" (\(copy.udid)): it is not a pool copy")
             return false
         }
-        guard let dataPath = copy.dataPath,
-            Self.isPath(URL(filePath: dataPath).resolvingSymlinksInPath().path, insideOrEqualTo: realSetPath)
-        else {
+        guard Self.isDataInside(realSetPath: realSetPath, dataPath: copy.dataPath) else {
             log("Refusing to delete \(copy.name) (\(copy.udid)): its data is not inside the device set \(realSetPath)")
             return false
         }
@@ -466,14 +485,22 @@ struct SimulatorPool {
     // MARK: Goldens
 
     private func ensureGolden(
-        _ golden: GoldenDevice, among devices: [ListedSimulator], on runtime: SimulatorRuntime
+        _ golden: GoldenDevice, among devices: [ListedSimulator], on runtime: SimulatorRuntime, realSetPath: String
     ) throws -> GoldenSetupResult {
         let namesakes = devices.filter { $0.name == golden.deviceName }
         if let current = namesakes.first(where: { $0.runtimeIdentifier == runtime.identifier }) {
+            if !current.isShutdown {
+                try simctl(["shutdown", current.udid])
+                log("\(golden.deviceName) (\(current.udid)) was booted by an interrupted setup; shut it down")
+            }
             log("\(golden.deviceName) is up to date (\(current.udid))")
             return goldenResult(golden, udid: current.udid, runtime: runtime, change: .unchanged)
         }
         for outdated in namesakes {
+            guard Self.isDataInside(realSetPath: realSetPath, dataPath: outdated.dataPath) else {
+                throw SimulatorPoolError.goldenOutsideDeviceSet(
+                    deviceName: outdated.name, udid: outdated.udid, realSetPath: realSetPath)
+            }
             try deleteDevice(outdated)
             log("Deleted \(outdated.name) (\(outdated.udid)) on \(outdated.runtimeIdentifier)")
         }
