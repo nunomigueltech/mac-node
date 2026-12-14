@@ -158,7 +158,7 @@ enum JobInterruption: Error {
     case terminatedBySignal
 }
 
-/// Remembers a SIGTERM and forwards it to the running child, so launchd's stop request ends the tool quickly.
+/// Remembers a SIGTERM and forwards it to the running child, so a cancel request ends the tool quickly.
 final class TerminationSignal: @unchecked Sendable {
     private let stateLock = NSLock()
     private var childProcessID: Int32?

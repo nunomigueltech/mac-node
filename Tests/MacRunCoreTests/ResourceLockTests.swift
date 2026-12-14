@@ -40,7 +40,10 @@ private func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
 
         first.release()
         first.release()
-        #expect(try LockAcquisition.tryAcquire(buildLock, holder: sampleHolder) != nil)
+        // Polls briefly: a test running in parallel may be forking a child process, which shares
+        // the descriptor until its exec closes it (O_CLOEXEC).
+        _ = try LockAcquisition.acquireFirst(
+            of: [buildLock], holder: sampleHolder, deadline: Date() + 2, pollInterval: 0.05, onWaiting: { _, _ in })
     }
 
     @Test func currentHolderReturnsTheHolderWrittenOnAcquire() throws {

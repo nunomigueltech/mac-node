@@ -1,18 +1,18 @@
 import Foundation
 
-/// How the subcommands start and stop a job's launchd job. Tests replace it so launchd is never touched.
+/// How the subcommands start and signal a job's runner process. Tests replace it so no process is spawned.
 struct JobLaunching: Sendable {
     var launch: @Sendable (JobID) throws -> Void
-    var stop: @Sendable (JobID) throws -> Void
+    var stop: @Sendable (JobID, Int32) throws -> Void
 
-    static func launchd(paths: MacTestPaths) -> JobLaunching {
+    static func detachedProcess(paths: MacTestPaths) -> JobLaunching {
         let launcher = JobLauncher(store: JobStore(paths: paths))
         return JobLaunching(
             launch: { id in
                 let executableDirectory = try ExecutableLocation.currentExecutableDirectory()
                 try launcher.launch(id, executablePath: executableDirectory.appending(path: "mac-run").path)
             },
-            stop: { id in try launcher.stop(id) }
+            stop: { id, signal in try launcher.stop(id, signal: signal) }
         )
     }
 }
@@ -28,6 +28,7 @@ struct MacRun {
     static let followPollSeconds: TimeInterval = 1
     static let jobPollSeconds: TimeInterval = 0.5
     static let cancelWaitSeconds: TimeInterval = 25
+    static let cancelKillAfterSeconds: TimeInterval = 20
 
     let paths: MacTestPaths
     let clock: @Sendable () -> Date
@@ -187,12 +188,18 @@ struct MacRun {
         }
 
         try jobStore.requestCancel(id)
-        try jobLaunching.stop(id)
+        try jobLaunching.stop(id, SIGTERM)
+        let termSentAt = Date()
+        var isKillSent = false
         var status = initialStatus
         _ = try poll(for: Self.cancelWaitSeconds, every: Self.jobPollSeconds) {
             status = try jobStore.readStatus(id, now: clock())
             if status.state.isTerminal { return true }
             let isRunnerAlive = LockAcquisition.isHeld(jobStore.runnerLock(for: id))
+            if isRunnerAlive, !isKillSent, Date().timeIntervalSince(termSentAt) >= Self.cancelKillAfterSeconds {
+                try jobLaunching.stop(id, SIGKILL)
+                isKillSent = true
+            }
             if !isRunnerAlive { status = try markCancelledWithoutRunner(id) }
             return !isRunnerAlive
         }
@@ -297,7 +304,7 @@ struct MacRun {
 public enum MacRunMain {
     public static func run(arguments: [String]) -> Int32 {
         let paths = MacTestPaths.production
-        let macRun = MacRun(paths: paths, clock: { Date() }, jobLaunching: .launchd(paths: paths))
+        let macRun = MacRun(paths: paths, clock: { Date() }, jobLaunching: .detachedProcess(paths: paths))
         do {
             switch try macRun.run(arguments: arguments) {
             case .output(let text):

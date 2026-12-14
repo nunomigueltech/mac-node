@@ -382,5 +382,5 @@ enum Usage {
     static let results = "usage: mac-run results <id>"
     static let cancel = "usage: mac-run cancel <id>"
     static let status = "usage: mac-run status"
-    static let runJob = "usage: mac-run run-job <id>   (internal; started by launchd)"
+    static let runJob = "usage: mac-run run-job <id>   (internal; started by submit)"
 }

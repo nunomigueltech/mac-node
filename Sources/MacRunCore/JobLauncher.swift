@@ -1,84 +1,127 @@
 import Foundation
 
 public enum JobLauncherError: Error, CustomStringConvertible {
-    case launchctlFailed(arguments: [String], exitStatus: Int32, standardError: String)
+    case homeDirectoryUnknown(userID: uid_t)
+    case spawnFailed(executablePath: String, errorCode: Int32)
 
     public var description: String {
         switch self {
-        case .launchctlFailed(let arguments, let exitStatus, let standardError):
-            "launchctl \(arguments.joined(separator: " ")) failed with exit status \(exitStatus): \(standardError)"
+        case .homeDirectoryUnknown(let userID):
+            "Cannot start the job runner: user \(userID) has no home directory"
+        case .spawnFailed(let executablePath, let errorCode):
+            "Cannot start the job runner \(executablePath): \(String(cString: strerror(errorCode)))"
         }
     }
 }
 
-/// Runs jobs as launchd jobs in the user's GUI (Aqua) domain so they outlive the submitting SSH session.
+/// Runs each job as a detached process: its own session leader, so it survives the SSH connection
+/// that submitted it. launchd is deliberately not used: jobs bootstrapped into the GUI domain are
+/// denied access to the external build volume by macOS privacy protection (TCC), while processes
+/// started from an SSH session keep it.
 public struct JobLauncher: Sendable {
-    private static let launchctlPath = "/bin/launchctl"
-    private static let launchctlNoSuchProcessStatus: Int32 = 3
-    private static let launchctlCouldNotFindServiceStatus: Int32 = 113
-    private static let secondsLaunchdWaitsBeforeKillingJob = 20
+    private static let runnerPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+    private static let nullDevicePath = "/dev/null"
+    private static let rootDirectoryPath = "/"
 
     private let store: JobStore
-    private let userID: uid_t
 
-    public init(store: JobStore, userID: uid_t = getuid()) {
+    public init(store: JobStore) {
         self.store = store
-        self.userID = userID
     }
 
-    public static func label(for id: JobID) -> String {
-        "dev.macnode.job.\(id)"
-    }
-
-    public func makePlist(for id: JobID, executablePath: String) throws -> Data {
-        let logPath = store.files(for: id).log.path
-        let plist: [String: Any] = [
-            "Label": Self.label(for: id),
-            "ProgramArguments": [executablePath, "run-job", id.rawValue],
-            "RunAtLoad": true,
-            "LaunchOnlyOnce": true,
-            "ExitTimeOut": Self.secondsLaunchdWaitsBeforeKillingJob,
-            // Builds must not be throttled as background work.
-            "ProcessType": "Interactive",
-            "EnvironmentVariables": ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"],
-            // Keeps the output of a crash that happens before the runner starts logging.
-            "StandardOutPath": logPath,
-            "StandardErrorPath": logPath,
-        ]
-        return try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
-    }
-
+    /// Starts `executablePath run-job <id>` and records its pid in `runner.pid`. Does not wait for it.
     public func launch(_ id: JobID, executablePath: String) throws {
-        let plistFile = store.files(for: id).launchdPlist
-        try makePlist(for: id, executablePath: executablePath).write(to: plistFile, options: .atomic)
-        let output = try runLaunchctl(["bootstrap", guiDomain, plistFile.path])
-        guard output.exitStatus == 0 else { throw failure(of: ["bootstrap", guiDomain, plistFile.path], output) }
-    }
-
-    /// Returns false when launchd had no such job, which is the normal case once a job has finished.
-    @discardableResult
-    public func stop(_ id: JobID) throws -> Bool {
-        let arguments = ["bootout", "\(guiDomain)/\(Self.label(for: id))"]
-        let output = try runLaunchctl(arguments)
-        switch output.exitStatus {
-        case 0: return true
-        case Self.launchctlNoSuchProcessStatus, Self.launchctlCouldNotFindServiceStatus: return false
-        default: throw failure(of: arguments, output)
-        }
-    }
-
-    private var guiDomain: String { "gui/\(userID)" }
-
-    private func runLaunchctl(_ arguments: [String]) throws -> ProcessOutput {
-        try ProcessRunner.run(Self.launchctlPath, arguments)
-    }
-
-    private func failure(of arguments: [String], _ output: ProcessOutput) -> JobLauncherError {
-        .launchctlFailed(
-            arguments: arguments,
-            exitStatus: output.exitStatus,
-            standardError: String(decoding: output.standardError, as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+        let files = store.files(for: id)
+        let environment = ["PATH=\(Self.runnerPath)", "HOME=\(try homeDirectoryPath())"]
+        let processID = try spawnDetached(
+            executablePath: executablePath,
+            arguments: [executablePath, "run-job", id.rawValue],
+            environment: environment,
+            logPath: files.log.path
         )
+        try Data(String(processID).utf8).write(to: files.runnerPID, options: .atomic)
+    }
+
+    /// Sends `signal` to the whole process group of the job's runner (runner, xcodebuild and children).
+    /// Returns whether a signal was sent. Only a runner that holds its runner lock is signalled, so a
+    /// pid that was reused after the runner exited is never hit.
+    @discardableResult
+    public func stop(_ id: JobID, signal: Int32 = SIGTERM) throws -> Bool {
+        guard let runnerProcessID = readRunnerProcessID(of: id),
+            LockAcquisition.isHeld(store.runnerLock(for: id))
+        else { return false }
+
+        if kill(-runnerProcessID, signal) == 0 { return true }
+        if errno == ESRCH { return false }
+        throw NSError(
+            domain: NSPOSIXErrorDomain,
+            code: Int(errno),
+            userInfo: [
+                NSLocalizedDescriptionKey:
+                    "Cannot signal runner process group \(runnerProcessID): \(String(cString: strerror(errno)))"
+            ]
+        )
+    }
+
+    private func readRunnerProcessID(of id: JobID) -> pid_t? {
+        guard let text = try? String(contentsOf: store.files(for: id).runnerPID, encoding: .utf8),
+            let processID = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+            processID > 1
+        else { return nil }
+        return processID
+    }
+
+    private func homeDirectoryPath() throws -> String {
+        let userID = getuid()
+        guard let entry = getpwuid(userID), let home = entry.pointee.pw_dir else {
+            throw JobLauncherError.homeDirectoryUnknown(userID: userID)
+        }
+        return String(cString: home)
+    }
+
+    private func spawnDetached(
+        executablePath: String,
+        arguments: [String],
+        environment: [String],
+        logPath: String
+    ) throws -> pid_t {
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        // CLOEXEC_DEFAULT keeps every descriptor of this process out of the runner except the three set below.
+        // The runner starts with default signal dispositions and an empty mask, whatever the caller had,
+        // so that cancelling it with SIGTERM always works.
+        var noBlockedSignals = sigset_t()
+        sigemptyset(&noBlockedSignals)
+        var allSignals = sigset_t()
+        sigfillset(&allSignals)
+        posix_spawnattr_setsigmask(&attributes, &noBlockedSignals)
+        posix_spawnattr_setsigdefault(&attributes, &allSignals)
+        let flags = POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF
+        posix_spawnattr_setflags(&attributes, Int16(flags))
+
+        var fileActions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&fileActions)
+        defer { posix_spawn_file_actions_destroy(&fileActions) }
+        posix_spawn_file_actions_addopen(&fileActions, STDIN_FILENO, Self.nullDevicePath, O_RDONLY, 0)
+        posix_spawn_file_actions_addopen(
+            &fileActions, STDOUT_FILENO, logPath, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+        posix_spawn_file_actions_adddup2(&fileActions, STDOUT_FILENO, STDERR_FILENO)
+        posix_spawn_file_actions_addchdir(&fileActions, Self.rootDirectoryPath)
+
+        let argumentPointers = arguments.map { strdup($0) } + [nil]
+        let environmentPointers = environment.map { strdup($0) } + [nil]
+        defer {
+            argumentPointers.forEach { free($0) }
+            environmentPointers.forEach { free($0) }
+        }
+
+        var processID: pid_t = 0
+        let spawnResult = posix_spawn(
+            &processID, executablePath, &fileActions, &attributes, argumentPointers, environmentPointers)
+        guard spawnResult == 0 else {
+            throw JobLauncherError.spawnFailed(executablePath: executablePath, errorCode: spawnResult)
+        }
+        return processID
     }
 }

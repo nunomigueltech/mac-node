@@ -5,7 +5,7 @@ enum ContractJSON {
     static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         return encoder
     }
 
@@ -252,7 +252,7 @@ public struct JobFiles: Sendable {
     public var status: URL { directory.appending(path: "status.json") }
     public var log: URL { directory.appending(path: "log.txt") }
     public var result: URL { directory.appending(path: "result.json") }
-    public var launchdPlist: URL { directory.appending(path: "launchd.plist") }
+    public var runnerPID: URL { directory.appending(path: "runner.pid") }
     public var runnerLock: URL { directory.appending(path: "runner.lock") }
     public var cancelRequested: URL { directory.appending(path: "cancel-requested") }
 }

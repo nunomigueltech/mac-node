@@ -266,7 +266,7 @@ private struct Fixture {
                     if let launchError { throw launchError }
                     recorder.record(id)
                 },
-                stop: { _ in }
+                stop: { _, _ in }
             )
         )
     }
@@ -406,7 +406,7 @@ struct SubmitCommandTests {
     }
 
     @Test func recordsALaunchFailureAsAFailedJob() throws {
-        struct LaunchFailure: Error, CustomStringConvertible { let description = "launchctl bootstrap failed" }
+        struct LaunchFailure: Error, CustomStringConvertible { let description = "spawn failed" }
         let fixture = try Fixture(launchError: LaunchFailure())
         let id = try fixture.initializeWorkspace()
 
@@ -419,7 +419,7 @@ struct SubmitCommandTests {
         #expect(status.state == .failed)
         #expect(status.outcome == .error)
         #expect(status.exitCode == 70)
-        #expect(status.message.contains("launchctl bootstrap failed"))
+        #expect(status.message.contains("spawn failed"))
     }
 }
 

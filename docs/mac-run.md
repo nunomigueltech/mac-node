@@ -14,7 +14,7 @@ Sections marked *(runner, from the design brief)* describe what the job runner w
 
 The root is `/Volumes/Build/mac-test`. Every path below is relative to it unless it starts with `/`.
 
-Jobs run detached from SSH as launchd jobs (`dev.macnode.job.<job-id>`, in the user's GUI domain) that call `mac-run run-job <id>`. Dropping the SSH connection never affects a job.
+Jobs run detached from SSH: submit spawns `mac-run run-job <id>` as a new session leader with its output appended to the job's `log.txt`, so dropping the SSH connection never affects a job. The runner's pid is stored in `runner.pid` in the job directory. launchd is not used because jobs started in its GUI domain cannot access the external build volume (macOS privacy protection), while processes started from an SSH session can.
 
 ### How clients reach it
 
@@ -38,7 +38,7 @@ Tools on the Mac: Xcode 27.2, Homebrew rsync 3.5.2.
 | 0 | Success |
 | 64 | Usage error: unknown subcommand or option, missing option or value, option given twice (unless repeatable), wrong number of positional arguments, missing `--kind` for a test |
 | 65 | Invalid or unknown input: a bad value (unsafe characters, wrong enum, number out of range), an inconsistent option combination, an unknown job or workspace |
-| 70 | Internal failure (disk errors, launchd refused the job, ...) |
+| 70 | Internal failure (disk errors, the runner could not be started, ...) |
 
 `job --follow` is the exception: it exits with the job's exit code (see Outcomes). Exit code 4 is reserved for the client's own "Mac unreachable"; `mac-run` never uses it. The `ssh` client itself exits 255 when the connection fails.
 
@@ -98,7 +98,7 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 
 `--kind package` runs `swift test` and requires `--platform macos` and none of `--workspace-file`, `--project`, `--scheme`, `--device`, `--only` (all 65).
 
-Submit validates, checks that the workspace exists, creates the job (`queued`), and starts its launchd job. If starting fails, the job is set to `failed` (outcome `error`, exit code 70, message containing the launchctl error) and submit exits 70. A drain flag (`<root>/drain`, see Reserved) will make submit refuse; not implemented yet.
+Submit validates, checks that the workspace exists, creates the job (`queued`), and starts the runner process. If starting fails, the job is set to `failed` (outcome `error`, exit code 70, message containing the spawn error) and submit exits 70. A drain flag (`<root>/drain`, see Reserved) will make submit refuse; not implemented yet.
 
 Output:
 
@@ -170,7 +170,7 @@ Output:
 
 ### `cancel <id>`
 
-A terminal job is returned unchanged and nothing else happens. Otherwise: create `cancel-requested`, stop the job's launchd job, then wait up to 25 s (polling 0.5 s) for a terminal state. If the runner is not alive (its `runner.lock` is not held) and the job is still not terminal, `mac-run` writes status `cancelled` (outcome `cancelled`, exit code 5, message "Cancelled before the runner finished") and a `result.json`.
+A terminal job is returned unchanged and nothing else happens. Otherwise: create `cancel-requested`, send SIGTERM to the runner's process group (only while its `runner.lock` is held), then wait up to 25 s (polling 0.5 s) for a terminal state. If the job is still not terminal after 20 s and the runner lock is still held, send SIGKILL to the process group once. If the runner is not alive (its `runner.lock` is not held) and the job is still not terminal, `mac-run` writes status `cancelled` (outcome `cancelled`, exit code 5, message "Cancelled before the runner finished") and a `result.json`.
 
 Output (the state when the command returns, which may still be non-terminal after 25 s):
 
@@ -211,7 +211,7 @@ Output:
 
 ### `run-job <id>` (internal)
 
-Called by launchd only; refused by dispatch. Runs the job and exits with its exit code.
+Started by submit only; refused by dispatch. Runs the job and exits with its exit code.
 
 ## Job states and outcomes
 
@@ -222,7 +222,7 @@ Called by launchd only; refused by dispatch. Runs the job and exits with its exi
 | `building` | no | `xcodebuild build` / `build-for-testing` or the `swift test` build/run is in progress |
 | `testing` | no | The test phase (after `build-for-testing`) is running |
 | `finished` | yes | The runner completed; outcome says how |
-| `failed` | yes | `mac-run` or the runner failed: outcome `error`, e.g. launchd refused the job or the runner died |
+| `failed` | yes | `mac-run` or the runner failed: outcome `error`, e.g. the runner could not be started or died |
 | `cancelled` | yes | Cancelled; outcome `cancelled` |
 
 | Outcome | Exit code | When |
@@ -242,7 +242,7 @@ Called by launchd only; refused by dispatch. Runs the job and exits with its exi
 <root>/
   jobs/<job-id>/
     request.json  status.json  log.txt  result.json
-    launchd.plist  runner.lock  cancel-requested
+    runner.pid  runner.lock  cancel-requested
   workspaces/<workspace-id>/
     src/  DerivedData/  results/<job-id>/  meta.json  .job.lock
   locks/
@@ -254,7 +254,7 @@ Called by launchd only; refused by dispatch. Runs the job and exits with its exi
 
 All files are written atomically as JSON with sorted keys and ISO 8601 dates. Clients should read through `mac-run`, not these files.
 
-- `request.json`, `status.json`, `log.txt` are created by submit; `result.json` when the job ends (by the runner, or by `cancel` when no runner is left); `launchd.plist` by submit; `runner.lock` is held (flock) by the live runner; `cancel-requested` is an empty marker.
+- `request.json`, `status.json`, `log.txt` are created by submit; `result.json` when the job ends (by the runner, or by `cancel` when no runner is left); `runner.pid` (the runner's process id) by submit; `runner.lock` is held (flock) by the live runner; `cancel-requested` is an empty marker.
 - `locks/*.lock` carry the holder JSON while held; lock files are never deleted.
 - `src/` is the rsync target. `DerivedData/` and `results/` are runner outputs. `.job.lock` is the workspace lock.
 
