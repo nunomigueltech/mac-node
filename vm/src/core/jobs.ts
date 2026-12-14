@@ -29,7 +29,6 @@ import {
   resultsRootFromEnvironment,
 } from "./sync.ts";
 
-const maxFailurePreviews = 4;
 const rsyncTimeoutMs = 30 * 60 * 1000;
 
 export interface MacNode {
@@ -77,7 +76,7 @@ export interface FetchedResults {
   localResultsDirectory?: string;
   /** Absolute local paths of the failure screenshots. */
   failureScreenshots: string[];
-  /** Absolute local paths of the failure preview JPEGs, at most four. */
+  /** Absolute local paths of the failure preview JPEGs. */
   failurePreviews: string[];
 }
 
@@ -188,7 +187,7 @@ export async function fetchResults(node: MacNode, jobId: string, options: CallOp
     results,
     localResultsDirectory: directory,
     failureScreenshots: resolveAll(results.summary?.failure_screenshots),
-    failurePreviews: resolveAll(results.summary?.failure_previews).slice(0, maxFailurePreviews),
+    failurePreviews: resolveAll(results.summary?.failure_previews),
   };
 }
 

@@ -58,8 +58,7 @@ function presentUiResult(output: { screenshot?: UiResult["screenshot"] }) {
     return toolSuccess(output);
   }
   const { data, ...imageDetails } = screenshot;
-  const result = toolSuccess({ ...rest, screenshot: imageDetails });
-  return { ...result, content: [{ type: "image" as const, data, mimeType: "image/jpeg" as const }, ...result.content] };
+  return toolSuccess({ ...rest, screenshot: imageDetails }, [{ type: "image", data, mimeType: "image/jpeg" }]);
 }
 
 export function registerUiTools(server: McpServer, node: MacNode): void {
@@ -201,7 +200,7 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
 
   addTool("device", `Presses a hardware button: home, lock or siri. ${iosOnly} ${screenshotNote} ${sessionRules}`,
     { action: z.enum(["home", "lock", "siri"]) },
-    ({ action }) => ({ action: "device", options: { deviceAction: action } }));
+    ({ action }) => ({ action: "device", options: { action } }));
 
   addTool("set_appearance", `Switches between light and dark appearance. macOS sessions relaunch the app. ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
     { mode: z.enum(["light", "dark"]) },

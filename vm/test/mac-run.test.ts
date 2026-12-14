@@ -143,3 +143,14 @@ test("uiPassesGivenOptionsAndRepeatsListOptions", async () => {
   ]);
   assert.equal(calls[0]?.timeoutMs, 50_000);
 });
+
+test("uiTurnsCamelCaseOptionsIntoKebabCaseFlags", async () => {
+  const { client, calls } = createRecordingClient('{"session_id":"s","action":"swipe"}');
+
+  await client.ui("swipe", "20260131-140309-a1b2c3", { fromX: 1, toX: 2, timeoutSeconds: 3, maxBytes: 4 });
+
+  assert.deepEqual(calls[0]?.words, [
+    "ui", "swipe", "--session", "20260131-140309-a1b2c3",
+    "--from-x", "1", "--to-x", "2", "--timeout-seconds", "3", "--max-bytes", "4",
+  ]);
+});

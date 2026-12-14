@@ -108,18 +108,24 @@ export async function startSession(node: MacNode, request: StartSessionRequest):
   }
 }
 
-async function startOnce(node: MacNode, request: StartSessionRequest) {
+/** Rethrows an unreachable Mac as `Mac unreachable <operation> (<reason>)<advice>`, so the agent knows what state to expect. */
+async function explainUnreachable<Result>(call: () => Promise<Result>, operation: string, advice: string): Promise<Result> {
   try {
-    return await node.macRun.sessionStart(request);
+    return await call();
   } catch (error) {
     if (error instanceof MacUnreachableError) {
-      throw new MacUnreachableError(
-        error.reason,
-        `Mac unreachable while starting the session (${error.reason}); a session may have started. ${idleReleaseAdvice} Check mac_status before starting again.`,
-      );
+      throw new MacUnreachableError(error.reason, `Mac unreachable ${operation} (${error.reason})${advice}`);
     }
     throw error;
   }
+}
+
+async function startOnce(node: MacNode, request: StartSessionRequest) {
+  return explainUnreachable(
+    () => node.macRun.sessionStart(request),
+    "while starting the session",
+    `; a session may have started. ${idleReleaseAdvice} Check mac_status before starting again.`,
+  );
 }
 
 async function waitUntilActiveOrEnded(node: MacNode, sessionId: string, deadlineMs: number): Promise<SessionStateResult> {
@@ -157,33 +163,19 @@ export async function callUi(node: MacNode, sessionId: string, action: UiAction,
   if (readActions.includes(action)) {
     return retryWhileMacUnreachable(node, { deadlineMs: node.now() + readBudgetMs }, attempt);
   }
-  try {
-    return await attempt();
-  } catch (error) {
-    if (error instanceof MacUnreachableError) {
-      throw new MacUnreachableError(
-        error.reason,
-        `Mac unreachable during ${action} (${error.reason}); the action may have happened. Take a screenshot to see the app's current state.`,
-      );
-    }
-    throw error;
-  }
+  return explainUnreachable(
+    attempt,
+    `during ${action}`,
+    "; the action may have happened. Take a screenshot to see the app's current state.",
+  );
 }
 
 /** Ending twice returns the ended state, so unlike actions this is retried. */
 export async function endSession(node: MacNode, sessionId: string): Promise<SessionStateResult> {
   requireSessionId(sessionId);
-  try {
-    return await retryWhileMacUnreachable(node, { deadlineMs: node.now() + endBudgetMs }, () =>
-      node.macRun.sessionEnd(sessionId),
-    );
-  } catch (error) {
-    if (error instanceof MacUnreachableError) {
-      throw new MacUnreachableError(
-        error.reason,
-        `Mac unreachable while ending the session (${error.reason}). ${idleReleaseAdvice}`,
-      );
-    }
-    throw error;
-  }
+  return explainUnreachable(
+    () => retryWhileMacUnreachable(node, { deadlineMs: node.now() + endBudgetMs }, () => node.macRun.sessionEnd(sessionId)),
+    "while ending the session",
+    `. ${idleReleaseAdvice}`,
+  );
 }

@@ -219,7 +219,7 @@ export interface UiOptions {
   longitude?: number;
   payload?: string;
   service?: string;
-  deviceAction?: string;
+  action?: string;
   mode?: string;
   args?: string[];
   maxDepth?: number;
@@ -270,34 +270,33 @@ const uiTimeoutMs = 50_000;
 /** How much longer than its remote wait a `job` call may take before it counts as unreachable. */
 export const jobCallMarginSeconds = 15;
 
-const scalarUiOptions = [
-  ["--id", "id"], ["--label", "label"], ["--x", "x"], ["--y", "y"], ["--text", "text"], ["--key", "key"],
-  ["--direction", "direction"], ["--amount", "amount"],
-  ["--from-x", "fromX"], ["--from-y", "fromY"], ["--to-x", "toX"], ["--to-y", "toY"],
-  ["--timeout-seconds", "timeoutSeconds"], ["--width", "width"], ["--height", "height"], ["--url", "url"],
-  ["--latitude", "latitude"], ["--longitude", "longitude"], ["--payload", "payload"], ["--service", "service"],
-  ["--action", "deviceAction"], ["--mode", "mode"], ["--max-depth", "maxDepth"], ["--max-bytes", "maxBytes"],
-] as const satisfies readonly (readonly [string, keyof UiOptions])[];
+/** The array fields repeat a singular flag; every other field is the kebab-case form of its name. */
+const repeatedUiFlags: Partial<Record<keyof UiOptions, string>> = {
+  modifiers: "--modifier",
+  items: "--item",
+  args: "--arg",
+};
 
-const repeatedUiOptions = [
-  ["--modifier", "modifiers"], ["--item", "items"], ["--arg", "args"],
-] as const satisfies readonly (readonly [string, keyof UiOptions])[];
+function toKebabFlag(field: string): string {
+  return `--${field.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
+}
 
 function buildUiArgs(action: UiAction, sessionId: string, options: UiOptions): string[] {
   const args: string[] = [action, "--session", sessionId];
-  for (const [flag, field] of scalarUiOptions) {
-    const value = options[field];
-    if (value !== undefined) {
-      args.push(flag, String(value));
+  for (const [field, value] of Object.entries(options)) {
+    const repeatedFlag = repeatedUiFlags[field as keyof UiOptions];
+    if (value === undefined) {
+      continue;
     }
-  }
-  for (const [flag, field] of repeatedUiOptions) {
-    for (const value of options[field] ?? []) {
-      args.push(flag, value);
+    if (repeatedFlag !== undefined) {
+      for (const item of value as string[]) {
+        args.push(repeatedFlag, item);
+      }
+    } else if (field === "gone") {
+      if (value === true) args.push("--gone");
+    } else {
+      args.push(toKebabFlag(field), String(value));
     }
-  }
-  if (options.gone === true) {
-    args.push("--gone");
   }
   return args;
 }

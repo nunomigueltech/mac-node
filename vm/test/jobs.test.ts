@@ -264,15 +264,15 @@ describe("fetchResults", () => {
     assert.equal(fake.rsyncArgvs[0]?.at(-1), `${directory}/`);
   });
 
-  it("mapsAtMostFourFailurePreviewsInsideTheDirectory", async () => {
-    const previews = ["1.jpg", "2.jpg", "3.jpg", "4.jpg", "5.jpg"].map((name) => `attachments/previews/${name}`);
+  it("mapsFailurePreviewsInsideTheDirectory", async () => {
+    const previews = ["1.jpg", "2.jpg"].map((name) => `attachments/previews/${name}`);
     const summary = { ...terminalResults.summary, failure_previews: ["../../etc/passwd", ...previews] };
     const fake = createFakeNode({ results: () => ({ ...terminalResults, summary }) });
 
     const fetched = await fetchResults(fake.node, jobId, deadlineIn(60));
 
     const directory = path.join(home, "results", workspaceId, jobId);
-    assert.deepEqual(fetched.failurePreviews, previews.slice(0, 4).map((preview) => path.join(directory, preview)));
+    assert.deepEqual(fetched.failurePreviews, previews.map((preview) => path.join(directory, preview)));
   });
 
   it("doesNotDownloadAJobThatIsStillRunning", async () => {

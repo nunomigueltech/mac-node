@@ -95,9 +95,9 @@ describe("mac-node-mcp server", () => {
     const { isError, output, content } = await callTool("screenshot", { session_id: sessionId });
 
     assert.equal(isError, false);
-    assert.deepEqual(content[0], { type: "image", data: jpegBase64, mimeType: "image/jpeg" });
-    assert.equal(content[1]?.type, "text");
-    assert.equal(content[1]?.text?.includes(jpegBase64), false);
+    assert.equal(content[0]?.type, "text");
+    assert.equal(content[0]?.text?.includes(jpegBase64), false);
+    assert.deepEqual(content[1], { type: "image", data: jpegBase64, mimeType: "image/jpeg" });
     assert.deepEqual(output.screenshot, { mime_type: "image/jpeg", width: 402, height: 874, scale: 1 });
     assert.equal(output.session_id, sessionId);
   });
