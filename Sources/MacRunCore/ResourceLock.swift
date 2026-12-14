@@ -197,6 +197,15 @@ public enum LockAcquisition {
         }
     }
 
+    /// Polls until `lock` is acquired; throws `LockError.timedOut` after `waitSeconds`.
+    static func acquire(
+        _ lock: NamedLock, holder: LockHolder, waitSeconds: TimeInterval, pollInterval: TimeInterval
+    ) throws -> HeldLock {
+        try acquireFirst(
+            of: [lock], holder: holder, deadline: Date().addingTimeInterval(waitSeconds),
+            pollInterval: pollInterval, onWaiting: { _, _ in })
+    }
+
     /// Nil if nobody holds the lock, or if the holder JSON is unreadable.
     public static func currentHolder(of lock: NamedLock) -> LockHolder? {
         guard isHeld(lock) else { return nil }

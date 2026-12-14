@@ -29,27 +29,24 @@ struct ActiveSession {
 /// Turns a session id into an `ActiveSession` for one action: waits for a starting session, refuses an
 /// ended one, serialises actions on `action.lock` and counts the call as activity.
 struct ActiveSessionResolver {
-    static let defaultStartWaitSeconds: TimeInterval = 20
-    static let defaultActionLockWaitSeconds: TimeInterval = 10
-    static let defaultPollSeconds: TimeInterval = 0.5
-
     let store: SessionStore
     let clock: @Sendable () -> Date
-    var startWaitSeconds = Self.defaultStartWaitSeconds
-    var actionLockWaitSeconds = Self.defaultActionLockWaitSeconds
-    var pollSeconds = Self.defaultPollSeconds
+    var startWaitSeconds: TimeInterval = 20
+    var actionLockWaitSeconds: TimeInterval = 10
+    var pollSeconds: TimeInterval = 0.5
 
     /// Throws `.busy` (exit 75) while the session is still starting after `startWaitSeconds`, or while another
     /// action holds `action.lock` past `actionLockWaitSeconds`; `.invalidInput` (exit 65) for an ended session.
     func resolve(_ id: SessionID) throws -> ActiveSession {
         try waitUntilActive(id)
-        let actionLock = try takeActionLock(for: id)
+        let request = try store.readRequest(id)
+        let actionLock = try takeActionLock(for: id, client: request.client)
         do {
             let status = try store.readStatus(id, now: clock())
             guard status.state == .active else { throw makeInactiveError(id, status) }
             try store.touchActivity(id, now: clock())
             return ActiveSession(
-                id: id, request: try store.readRequest(id), status: status, store: store, actionLock: actionLock)
+                id: id, request: request, status: status, store: store, actionLock: actionLock)
         } catch {
             actionLock.release()
             throw error
@@ -71,15 +68,13 @@ struct ActiveSessionResolver {
         }
     }
 
-    private func takeActionLock(for id: SessionID) throws -> HeldLock {
-        let client = try store.readRequest(id).client
+    private func takeActionLock(for id: SessionID, client: ClientKind) throws -> HeldLock {
         do {
-            return try LockAcquisition.acquireFirst(
-                of: [store.actionLock(for: id)],
+            return try LockAcquisition.acquire(
+                store.actionLock(for: id),
                 holder: LockHolder(sessionID: id.rawValue, client: client, since: clock()),
-                deadline: Date().addingTimeInterval(actionLockWaitSeconds),
-                pollInterval: pollSeconds,
-                onWaiting: { _, _ in })
+                waitSeconds: actionLockWaitSeconds,
+                pollInterval: pollSeconds)
         } catch LockError.timedOut {
             throw CommandLineError.busy("Another action is running in session \(id)")
         }

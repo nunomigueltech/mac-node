@@ -180,46 +180,26 @@ struct SessionStartOutput: Encodable {
 
 /// `state.json` plus the session's id and the time of its last activity.
 struct SessionOutput: Encodable {
-    let sessionID: String
-    let state: SessionState
-    let message: String
-    let updatedAt: Date
-    let startedAt: Date
-    let endsAt: Date?
-    let endReason: SessionEndReason?
-    let target: SessionTarget
-    let resource: String?
-    let app: SessionApp
-    let simulator: SessionSimulator?
-    let homeGeneration: Int?
+    let id: SessionID
+    let status: SessionStatus
     let lastActivityAt: Date
 
     init(id: SessionID, status: SessionStatus, lastActivityAt: Date?) {
-        sessionID = id.rawValue
-        state = status.state
-        message = status.message
-        updatedAt = status.updatedAt
-        startedAt = status.startedAt
-        endsAt = status.endsAt
-        endReason = status.endReason
-        target = status.target
-        resource = status.resource
-        app = status.app
-        simulator = status.simulator
-        homeGeneration = status.homeGeneration
+        self.id = id
+        self.status = status
         self.lastActivityAt = lastActivityAt ?? status.startedAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case sessionID = "session_id"
-        case state, message
-        case updatedAt = "updated_at"
-        case startedAt = "started_at"
-        case endsAt = "ends_at"
-        case endReason = "end_reason"
-        case target, resource, app, simulator
-        case homeGeneration = "home_generation"
         case lastActivityAt = "last_activity_at"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try status.encode(to: encoder)
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .sessionID)
+        try container.encode(lastActivityAt, forKey: .lastActivityAt)
     }
 }
 

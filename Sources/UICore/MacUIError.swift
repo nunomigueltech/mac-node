@@ -8,6 +8,13 @@ public enum MacUIError: Error, Equatable, CustomStringConvertible {
     case internalFailure(String)
     case refused(String)
 
+    public init(_ error: OptionError) {
+        switch error {
+        case .usage(let message): self = .usage(message)
+        case .invalidInput(let message): self = .invalidInput(message)
+        }
+    }
+
     public var exitCode: Int32 {
         switch self {
         case .usage: 64

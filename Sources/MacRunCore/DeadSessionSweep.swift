@@ -86,7 +86,7 @@ struct DeadSessionSweeper {
 
         if stored.target == .mac { terminateLeftoverApp(of: stored, id: id) }
         try store.writeStatus(derived, for: id)
-        try? store.appendLog("[mac-run] Swept: the keeper died without finishing", to: id)
+        try? store.appendLog("[mac-run] Swept: \(SessionEndReason.keeperDied.message)", to: id)
     }
 
     private func terminateLeftoverApp(of stored: SessionStatus, id: SessionID) {

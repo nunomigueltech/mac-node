@@ -15,23 +15,21 @@ enum DeviceButton: String, CaseIterable, Equatable {
     case home, lock, siri
 }
 
-enum UITarget: Equatable {
-    case element(ElementQuery)
-    /// Pixels of the latest screenshot.
-    case pixel(x: Int, y: Int)
+/// A pixel of the latest screenshot.
+struct PixelPoint: Equatable {
+    let x: Int
+    let y: Int
 }
 
-struct SwipeEnds: Equatable {
-    let fromX: Int
-    let fromY: Int
-    let toX: Int
-    let toY: Int
+enum UITarget: Equatable {
+    case element(ElementQuery)
+    case pixel(PixelPoint)
 }
 
 enum SwipeMotion: Equatable {
     /// The direction the finger moves.
     case direction(ScrollDirection)
-    case between(SwipeEnds)
+    case between(from: PixelPoint, to: PixelPoint)
 }
 
 /// One validated `ui` action with everything it needs.
@@ -45,7 +43,7 @@ enum UIOperation: Equatable {
     case tap(UITarget)
     case type(text: String)
     case key(Key, modifiers: [Modifier])
-    case scroll(ScrollDirection, amount: Int, atPixel: UITarget?)
+    case scroll(ScrollDirection, amount: Int, at: PixelPoint?)
     case swipe(SwipeMotion)
     case waitFor(ElementQuery, timeoutSeconds: Int, toBeGone: Bool)
     case menuSelect(items: [String])
@@ -57,28 +55,12 @@ enum UIOperation: Equatable {
     case device(DeviceButton)
     case appearance(AppearanceMode)
 
-    var action: UIAction {
+    /// Whether the app of a session on `target` can do this; the other actions work on one platform only.
+    func isSupported(on target: SessionTarget) -> Bool {
         switch self {
-        case .launch: .launch
-        case .terminate: .terminate
-        case .reset: .reset
-        case .screenshot: .screenshot
-        case .tree: .tree
-        case .logs: .logs
-        case .tap: .tap
-        case .type: .type
-        case .key: .key
-        case .scroll: .scroll
-        case .swipe: .swipe
-        case .waitFor: .waitFor
-        case .menuSelect: .menuSelect
-        case .windowResize: .windowResize
-        case .openURL: .openURL
-        case .setLocation: .setLocation
-        case .push: .push
-        case .grant: .grant
-        case .device: .device
-        case .appearance: .appearance
+        case .menuSelect, .windowResize: target == .mac
+        case .swipe, .openURL, .setLocation, .push, .grant, .device: target == .ios
+        default: true
         }
     }
 
@@ -93,6 +75,7 @@ enum UIOperation: Equatable {
 
 struct UIRequest: Equatable {
     let sessionID: SessionID
+    let action: UIAction
     let operation: UIOperation
 }
 
@@ -131,15 +114,9 @@ enum UIAction: String, CaseIterable {
 }
 
 extension CommandParser {
-    static let coordinateRange = 0...10000
-    static let uiTreeDepthRange = 1...50
     static let uiLogsMaxBytesRange = 1...262_144
-    static let uiScrollAmountRange = 1...20
-    static let defaultScrollAmount = 3
     static let waitTimeoutSecondsRange = 1...30
     static let defaultWaitTimeoutSeconds = 10
-    static let menuItemCountRange = 1...6
-    static let windowSizeRange = 200...4000
     static let maxURLLength = 2048
     static let maxPayloadBytes = 4096
 
@@ -153,18 +130,18 @@ extension CommandParser {
         }
         var spec = action.optionSpec
         spec.valued.insert("--session")
-        let arguments = try ParsedArguments(tokens.dropFirst(), spec: spec, subcommand: "ui", positionalCount: 0)
+        let arguments = try ParsedOptions(tokens.dropFirst(), spec: spec, subcommand: "ui", positionalCount: 0)
         let sessionID = try parseSessionID(try arguments.requiredValue("--session"))
-        return .ui(UIRequest(sessionID: sessionID, operation: try parseOperation(action, arguments)))
+        return .ui(UIRequest(sessionID: sessionID, action: action, operation: try parseOperation(action, arguments)))
     }
 
-    private static func parseOperation(_ action: UIAction, _ arguments: ParsedArguments) throws -> UIOperation {
+    private static func parseOperation(_ action: UIAction, _ arguments: ParsedOptions) throws -> UIOperation {
         switch action {
         case .launch: return .launch(arguments: try arguments.freeFormValues("--arg"))
         case .terminate: return .terminate
         case .reset: return .reset
         case .screenshot: return .screenshot
-        case .tree: return .tree(maxDepth: try arguments.integer("--max-depth", in: uiTreeDepthRange))
+        case .tree: return .tree(maxDepth: try arguments.integer("--max-depth", in: UIRules.treeDepthRange))
         case .logs:
             return .logs(
                 maxBytes: try arguments.integer("--max-bytes", in: uiLogsMaxBytesRange) ?? defaultMaxLogBytes)
@@ -176,16 +153,14 @@ extension CommandParser {
         case .waitFor: return try parseWaitFor(arguments)
         case .menuSelect:
             let items = try arguments.freeFormValues("--item")
-            guard menuItemCountRange.contains(items.count) else {
-                throw CommandLineError.usage(
-                    "menu-select needs \(menuItemCountRange.lowerBound) to \(menuItemCountRange.upperBound) --item values, got \(items.count)"
-                )
+            guard UIRules.menuItemCountRange.contains(items.count) else {
+                throw CommandLineError.usage(UIRules.menuItemCountMessage(command: "menu-select", count: items.count))
             }
             return .menuSelect(items: items)
         case .windowResize:
             return .windowResize(
-                width: try requiredInteger(arguments, "--width", in: windowSizeRange),
-                height: try requiredInteger(arguments, "--height", in: windowSizeRange))
+                width: try requiredInteger(arguments, "--width", in: UIRules.windowSizeRange),
+                height: try requiredInteger(arguments, "--height", in: UIRules.windowSizeRange))
         case .openURL: return .openURL(try parseURL(arguments))
         case .setLocation:
             return .setLocation(
@@ -200,31 +175,22 @@ extension CommandParser {
 
     // MARK: Targets
 
-    private static func parseRequiredTarget(_ arguments: ParsedArguments) throws -> UITarget {
-        let element = try parseElementQuery(arguments)
+    private static func parseRequiredTarget(_ arguments: ParsedOptions) throws -> UITarget {
+        let element = try arguments.elementQuery()
         let pixel = try parsePixel(arguments, xOption: "--x", yOption: "--y")
         switch (element, pixel) {
         case (let query?, nil): return .element(query)
-        case (nil, let pixel?): return .pixel(x: pixel.x, y: pixel.y)
+        case (nil, let point?): return .pixel(point)
         case (nil, nil): throw CommandLineError.usage("Missing target: pass --id, --label or --x with --y")
         default: throw CommandLineError.usage("Pass exactly one target: --id, --label or --x with --y")
         }
     }
 
-    private static func parseElementQuery(_ arguments: ParsedArguments) throws -> ElementQuery? {
-        switch (try arguments.freeFormValue("--id"), try arguments.freeFormValue("--label")) {
-        case (let identifier?, nil): return .identifier(identifier)
-        case (nil, let label?): return .label(label)
-        case (nil, nil): return nil
-        default: throw CommandLineError.usage("Pass exactly one of --id or --label")
-        }
-    }
-
     private static func parsePixel(
-        _ arguments: ParsedArguments, xOption: String, yOption: String
-    ) throws -> (x: Int, y: Int)? {
-        switch (try arguments.integer(xOption, in: coordinateRange), try arguments.integer(yOption, in: coordinateRange)) {
-        case (let x?, let y?): return (x, y)
+        _ arguments: ParsedOptions, xOption: String, yOption: String
+    ) throws -> PixelPoint? {
+        switch (try arguments.integer(xOption, in: UIRules.coordinateRange), try arguments.integer(yOption, in: UIRules.coordinateRange)) {
+        case (let x?, let y?): return PixelPoint(x: x, y: y)
         case (nil, nil): return nil
         default: throw CommandLineError.usage("\(xOption) and \(yOption) go together; pass both or neither")
         }
@@ -232,42 +198,36 @@ extension CommandParser {
 
     // MARK: Actions with several options
 
-    private static func parseKey(_ arguments: ParsedArguments) throws -> UIOperation {
-        let keyName = try arguments.requiredValue("--key")
-        guard let key = Key(name: keyName) else {
-            throw CommandLineError.invalidInput(
-                "Invalid value \(keyName.debugDescription) for --key: must be one of: \(Key.allNames.joined(separator: ", "))"
-            )
-        }
+    private static func parseKey(_ arguments: ParsedOptions) throws -> UIOperation {
+        let key = try UIRules.parseKey(arguments.requiredValue("--key"))
         let modifiers = try arguments.freeFormValues("--modifier").map {
             try OptionValue.enumCase(Modifier.self, $0, option: "--modifier")
         }
         return .key(key, modifiers: modifiers)
     }
 
-    private static func parseScroll(_ arguments: ParsedArguments) throws -> UIOperation {
-        let pixel = try parsePixel(arguments, xOption: "--x", yOption: "--y")
+    private static func parseScroll(_ arguments: ParsedOptions) throws -> UIOperation {
+        let point = try parsePixel(arguments, xOption: "--x", yOption: "--y")
         return .scroll(
             try arguments.requiredEnumCase(ScrollDirection.self, "--direction"),
-            amount: try arguments.integer("--amount", in: uiScrollAmountRange) ?? defaultScrollAmount,
-            atPixel: pixel.map { .pixel(x: $0.x, y: $0.y) })
+            amount: try arguments.integer("--amount", in: UIRules.scrollAmountRange) ?? UIRules.defaultScrollAmount,
+            at: point)
     }
 
-    private static func parseSwipeMotion(_ arguments: ParsedArguments) throws -> SwipeMotion {
+    private static func parseSwipeMotion(_ arguments: ParsedOptions) throws -> SwipeMotion {
         let direction = try arguments.enumCase(ScrollDirection.self, "--direction")
         let from = try parsePixel(arguments, xOption: "--from-x", yOption: "--from-y")
         let to = try parsePixel(arguments, xOption: "--to-x", yOption: "--to-y")
         switch (direction, from, to) {
         case (let direction?, nil, nil): return .direction(direction)
-        case (nil, let from?, let to?):
-            return .between(SwipeEnds(fromX: from.x, fromY: from.y, toX: to.x, toY: to.y))
+        case (nil, let from?, let to?): return .between(from: from, to: to)
         default:
             throw CommandLineError.usage("swipe needs --direction, or --from-x --from-y --to-x --to-y; not both")
         }
     }
 
-    private static func parseWaitFor(_ arguments: ParsedArguments) throws -> UIOperation {
-        guard let query = try parseElementQuery(arguments) else {
+    private static func parseWaitFor(_ arguments: ParsedOptions) throws -> UIOperation {
+        guard let query = try arguments.elementQuery() else {
             throw CommandLineError.usage("Missing target: pass --id or --label")
         }
         return .waitFor(
@@ -280,7 +240,7 @@ extension CommandParser {
     // MARK: Values
 
     /// Unlike the free-form values, the text may start with "-": it travels in a file, never as an argument.
-    private static func parseText(_ arguments: ParsedArguments) throws -> String {
+    private static func parseText(_ arguments: ParsedOptions) throws -> String {
         let text = try arguments.requiredValue("--text")
         if text.isEmpty { throw invalidValue(text, "--text", "must not be empty") }
         let forbiddenScalars: Set<Unicode.Scalar> = ["\0", "\n", "\r"]
@@ -291,7 +251,7 @@ extension CommandParser {
         return text
     }
 
-    private static func parseURL(_ arguments: ParsedArguments) throws -> String {
+    private static func parseURL(_ arguments: ParsedOptions) throws -> String {
         let text = try OptionValue.freeForm(try arguments.requiredValue("--url"), option: "--url")
         if text.count > maxURLLength {
             throw invalidValue(text, "--url", "must be at most \(maxURLLength) characters")
@@ -302,7 +262,7 @@ extension CommandParser {
         return text
     }
 
-    private static func parsePayload(_ arguments: ParsedArguments) throws -> String {
+    private static func parsePayload(_ arguments: ParsedOptions) throws -> String {
         let text = try arguments.requiredValue("--payload")
         if text.utf8.count > maxPayloadBytes {
             throw invalidValue(text, "--payload", "must be at most \(maxPayloadBytes) bytes")
@@ -313,7 +273,7 @@ extension CommandParser {
     }
 
     private static func requiredInteger(
-        _ arguments: ParsedArguments, _ option: String, in range: ClosedRange<Int>
+        _ arguments: ParsedOptions, _ option: String, in range: ClosedRange<Int>
     ) throws -> Int {
         guard let number = try arguments.integer(option, in: range) else {
             throw CommandLineError.usage("Missing required option \(option)")
@@ -322,7 +282,7 @@ extension CommandParser {
     }
 
     private static func requiredNumber(
-        _ arguments: ParsedArguments, _ option: String, in range: ClosedRange<Double>
+        _ arguments: ParsedOptions, _ option: String, in range: ClosedRange<Double>
     ) throws -> Double {
         let text = try arguments.requiredValue(option)
         guard let number = Double(text), number.isFinite, range.contains(number) else {
@@ -332,7 +292,7 @@ extension CommandParser {
     }
 
     private static func invalidValue(_ value: String, _ option: String, _ problem: String) -> CommandLineError {
-        .invalidInput("Invalid value \(String(value.prefix(80)).debugDescription) for \(option): \(problem)")
+        CommandLineError(OptionError.invalidValue(String(value.prefix(80)), option, problem))
     }
 }
 

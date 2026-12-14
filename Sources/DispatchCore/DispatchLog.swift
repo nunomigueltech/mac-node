@@ -68,22 +68,8 @@ public enum DispatchLog {
         }
     }
 
-    /// Replaces the value after `--text` and after `--payload` with `<redacted>`. A command that cannot be split
-    /// into words is cut right after its first secret option, because where the value ends is unknown.
+    /// Cuts the command right after its first secret option, because where the secret's value ends is unknown.
     static func redactingSecrets(_ command: String) -> String {
-        guard let words = try? CommandSplitter.splitWithRanges(command) else {
-            return redactingEverythingAfterFirstSecretOption(command)
-        }
-        var redacted = ""
-        var copiedUpTo = command.unicodeScalars.startIndex
-        for (index, word) in words.enumerated() where index > 0 && secretOptions.contains(words[index - 1].text) {
-            redacted += String(command.unicodeScalars[copiedUpTo..<word.range.lowerBound]) + redactionMarker
-            copiedUpTo = word.range.upperBound
-        }
-        return redacted + String(command.unicodeScalars[copiedUpTo...])
-    }
-
-    private static func redactingEverythingAfterFirstSecretOption(_ command: String) -> String {
         let firstOptionRange = secretOptions
             .compactMap { command.range(of: $0) }
             .min { $0.lowerBound < $1.lowerBound }

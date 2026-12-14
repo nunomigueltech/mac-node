@@ -29,7 +29,7 @@ struct MacUIDriver: UIDriver {
         case .key(let key, let modifiers):
             let modifierOptions = modifiers.flatMap { ["--modifier", $0.rawValue] }
             try runTargetCommand("key", ["--key", key.name] + modifierOptions)
-        case .scroll(let direction, let amount, let target): try scroll(direction, amount: amount, at: target)
+        case .scroll(let direction, let amount, let pixel): try scroll(direction, amount: amount, at: pixel)
         case .waitFor(let query, let timeoutSeconds, let toBeGone):
             try waitForElement(query, toBeGone: toBeGone, timeoutSeconds: timeoutSeconds) {
                 try readTree(maxDepth: nil).tree
@@ -41,10 +41,8 @@ struct MacUIDriver: UIDriver {
         case .appearance(let mode):
             status.appearance = mode
             try restartApp(arguments: [])
-        case .swipe:
-            throw CommandLineError.invalidInput("swipe is iOS only; use scroll")
-        case .openURL, .setLocation, .push, .grant, .device:
-            throw operation.unsupportedError(onlyOn: "iOS")
+        case .swipe, .openURL, .setLocation, .push, .grant, .device:
+            preconditionFailure("\(operation) is not supported on macOS and was refused before the driver")
         }
         return UIResult()
     }
@@ -97,20 +95,20 @@ struct MacUIDriver: UIDriver {
         switch target {
         case .element(.identifier(let identifier)): try runTargetCommand("press", ["--id", identifier])
         case .element(.label(let label)): try runTargetCommand("press", ["--label", label])
-        case .pixel(let x, let y): try click(atPixelX: x, pixelY: y)
+        case .pixel(let point): try click(at: point)
         }
     }
 
-    private func click(atPixelX x: Int, pixelY y: Int) throws {
-        let (pointX, pointY) = try windowPoint(pixelX: x, pixelY: y)
-        try runTargetCommand("click", ["--x", String(pointX), "--y", String(pointY)])
+    private func click(at pixel: PixelPoint) throws {
+        let point = try windowPoint(of: pixel)
+        try runTargetCommand("click", ["--x", String(point.x), "--y", String(point.y)])
     }
 
-    private func scroll(_ direction: ScrollDirection, amount: Int, at target: UITarget?) throws {
+    private func scroll(_ direction: ScrollDirection, amount: Int, at pixel: PixelPoint?) throws {
         var options = ["--direction", direction.rawValue, "--amount", String(amount)]
-        if case .pixel(let x, let y)? = target {
-            let (pointX, pointY) = try windowPoint(pixelX: x, pixelY: y)
-            options += ["--x", String(pointX), "--y", String(pointY)]
+        if let pixel {
+            let point = try windowPoint(of: pixel)
+            options += ["--x", String(point.x), "--y", String(point.y)]
         }
         try runTargetCommand("scroll", options)
     }
@@ -120,8 +118,8 @@ struct MacUIDriver: UIDriver {
     }
 
     /// Window-relative whole points, which is what macui's click and scroll take.
-    private func windowPoint(pixelX: Int, pixelY: Int) throws -> (x: Int, y: Int) {
-        let point = try convertToPoint(pixelX: pixelX, pixelY: pixelY, screenSize: try captureWindow())
+    private func windowPoint(of pixel: PixelPoint) throws -> (x: Int, y: Int) {
+        let point = try convertToPoint(pixel, screenSize: try captureWindow())
         return (Int(point.x.rounded()), Int(point.y.rounded()))
     }
 

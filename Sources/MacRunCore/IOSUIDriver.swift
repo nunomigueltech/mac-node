@@ -35,8 +35,8 @@ struct IOSUIDriver: UIDriver {
             try withTemporaryFile(files.typedText, containing: text) { try runAXe(AXeInvocation.type(fileAt: $0.path, udid: simulator.udid)) }
         case .key(let key, let modifiers):
             try runAXe(AXeInvocation.key(key, modifiers: modifiers, udid: simulator.udid))
-        case .scroll(let direction, let amount, let target):
-            guard target == nil else {
+        case .scroll(let direction, let amount, let point):
+            guard point == nil else {
                 throw CommandLineError.invalidInput("scroll on iOS acts on the whole screen; remove --x and --y")
             }
             try runAXe(AXeInvocation.scroll(direction, amount: amount, udid: simulator.udid))
@@ -50,7 +50,8 @@ struct IOSUIDriver: UIDriver {
         case .grant(let service): try simctl(["privacy", simulator.udid, "grant", service.rawValue, status.app.bundleID])
         case .device(let button): try runAXe(AXeInvocation.button(button, udid: simulator.udid))
         case .appearance(let mode): try simctl(["ui", simulator.udid, "appearance", mode.rawValue])
-        case .menuSelect, .windowResize: throw operation.unsupportedError(onlyOn: "macOS")
+        case .menuSelect, .windowResize:
+            preconditionFailure("\(operation) is not supported on iOS and was refused before the driver")
         }
         return UIResult()
     }
@@ -69,7 +70,7 @@ struct IOSUIDriver: UIDriver {
 
     /// Erasing shuts the simulator down, which ends the app, so it is not terminated first.
     private func resetApp() throws {
-        try appControl.simulatorPool.erase(simulator)
+        try appControl.eraseSimulator(simulator)
         try appControl.installIOSApp(status.app, on: simulator)
         try launchApp(arguments: [])
     }
@@ -85,8 +86,8 @@ struct IOSUIDriver: UIDriver {
     private func tap(_ target: UITarget) throws {
         switch target {
         case .element(let query): try runAXe(AXeInvocation.tap(query, udid: simulator.udid))
-        case .pixel(let x, let y):
-            let point = try convertToPoint(pixelX: x, pixelY: y, screenSize: try readScreenSize())
+        case .pixel(let pixel):
+            let point = try convertToPoint(pixel, screenSize: try readScreenSize())
             try runAXe(AXeInvocation.tap(x: point.x, y: point.y, udid: simulator.udid))
         }
     }
@@ -95,10 +96,10 @@ struct IOSUIDriver: UIDriver {
         switch motion {
         case .direction(let direction):
             try runAXe(AXeInvocation.swipe(direction, udid: simulator.udid))
-        case .between(let ends):
+        case .between(let from, let to):
             let screenSize = try readScreenSize()
-            let start = try convertToPoint(pixelX: ends.fromX, pixelY: ends.fromY, screenSize: screenSize)
-            let end = try convertToPoint(pixelX: ends.toX, pixelY: ends.toY, screenSize: screenSize)
+            let start = try convertToPoint(from, screenSize: screenSize)
+            let end = try convertToPoint(to, screenSize: screenSize)
             try runAXe(AXeInvocation.swipe(from: start, to: end, udid: simulator.udid))
         }
     }
@@ -107,13 +108,11 @@ struct IOSUIDriver: UIDriver {
 
     @discardableResult
     private func runAXe(_ arguments: [String]) throws -> Data? {
-        let output = try appControl.tools.run(
-            appControl.axePath, arguments, currentDirectory: nil, timeoutSeconds: Self.axeTimeoutSeconds)
-        return try AXeEnvelope.readResult(of: output)
+        try appControl.runAXe(arguments, timeoutSeconds: Self.axeTimeoutSeconds)
     }
 
     private func simctl(_ arguments: [String]) throws {
-        try appControl.simulatorPool.simctl(arguments)
+        try appControl.runSimctl(arguments)
     }
 
     private func describeUI() throws -> [AccessibilityNode] {

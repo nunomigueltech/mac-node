@@ -81,6 +81,7 @@ extension MacRun {
     func performUI(_ request: UIRequest) throws -> UIOutput {
         let session = try resolveActiveSession(request.sessionID)
         defer { session.release() }
+        try requireSupported(request, on: session.request.target)
         let appControl = try makeAppControl()
         switch session.request.target {
         case .mac:
@@ -92,6 +93,13 @@ extension MacRun {
         }
     }
 
+    private func requireSupported(_ request: UIRequest, on target: SessionTarget) throws {
+        guard !request.operation.isSupported(on: target) else { return }
+        let supportedPlatform = target == .mac ? "iOS" : "macOS"
+        let hint = request.action == .swipe ? "; use scroll" : ""
+        throw CommandLineError.invalidInput("\(request.action.rawValue) is \(supportedPlatform) only\(hint)")
+    }
+
     private func perform(
         _ request: UIRequest, with driver: inout some UIDriver, in session: ActiveSession
     ) throws -> UIOutput {
@@ -99,7 +107,7 @@ extension MacRun {
         try saveChangedStatus(driver.status, of: session)
         let result = try outcome.get()
 
-        var output = UIOutput(sessionID: session.id.rawValue, action: request.operation.action.rawValue)
+        var output = UIOutput(sessionID: session.id.rawValue, action: request.action.rawValue)
         output.tree = result.tree
         if result.tree != nil { output.coordinateSpace = "screenshot_pixels" }
         output.scale = result.treeScale
@@ -166,21 +174,15 @@ extension UIDriver {
     }
 }
 
-extension UIOperation {
-    func unsupportedError(onlyOn platform: String) -> CommandLineError {
-        .invalidInput("\(action.rawValue) is \(platform) only")
-    }
-}
-
 /// The pixel of a screenshot as a point of the screen it shows, refusing pixels outside the image.
-func convertToPoint(pixelX: Int, pixelY: Int, screenSize: Size) throws -> Point {
+func convertToPoint(_ pixel: PixelPoint, screenSize: Size) throws -> Point {
     let geometry = ScreenshotGeometry(pointSize: screenSize)
     let imageSize = geometry.imageSize
-    guard pixelX < imageSize.width, pixelY < imageSize.height else {
+    guard pixel.x < imageSize.width, pixel.y < imageSize.height else {
         throw CommandLineError.invalidInput(
-            "Coordinates (\(pixelX), \(pixelY)) are outside the \(imageSize.width)x\(imageSize.height) pixel screenshot")
+            "Coordinates (\(pixel.x), \(pixel.y)) are outside the \(imageSize.width)x\(imageSize.height) pixel screenshot")
     }
-    return geometry.point(forPixelX: Double(pixelX), pixelY: Double(pixelY))
+    return geometry.point(forPixelX: Double(pixel.x), pixelY: Double(pixel.y))
 }
 
 /// Polls `readTree` until the element appears (exactly one match) or, with `toBeGone`, has none.

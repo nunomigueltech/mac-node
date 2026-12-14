@@ -1,4 +1,5 @@
 import Foundation
+import UICore
 
 struct SessionStartRequest: Equatable {
     let target: SessionTarget
@@ -15,7 +16,7 @@ struct SessionQuery: Equatable {
 extension CommandParser {
     static func parseSessionStart(_ tokens: ArraySlice<String>) throws -> Command {
         let spec = OptionSpec(valued: ["--target", "--app-job", "--device", "--client"])
-        let arguments = try ParsedArguments(tokens, spec: spec, subcommand: "session-start", positionalCount: 0)
+        let arguments = try ParsedOptions(tokens, spec: spec, subcommand: "session-start", positionalCount: 0)
 
         let target = try arguments.requiredEnumCase(SessionTarget.self, "--target")
         let appJobText = try OptionValue.freeForm(arguments.requiredValue("--app-job"), option: "--app-job")
@@ -35,7 +36,7 @@ extension CommandParser {
     }
 
     static func parseSession(_ tokens: ArraySlice<String>) throws -> Command {
-        let arguments = try ParsedArguments(
+        let arguments = try ParsedOptions(
             tokens, spec: OptionSpec(valued: ["--wait-seconds"]), subcommand: "session", positionalCount: 1)
         return .session(
             SessionQuery(
@@ -44,7 +45,7 @@ extension CommandParser {
     }
 
     static func parseSessionID(_ tokens: ArraySlice<String>, subcommand: String) throws -> SessionID {
-        let arguments = try ParsedArguments(tokens, spec: OptionSpec(), subcommand: subcommand, positionalCount: 1)
+        let arguments = try ParsedOptions(tokens, spec: OptionSpec(), subcommand: subcommand, positionalCount: 1)
         return try parseSessionID(arguments.positional[0])
     }
 

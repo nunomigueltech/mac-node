@@ -48,39 +48,24 @@ struct SessionKeeper {
     private func acquireSessionLock(of id: SessionID, client: ClientKind) -> HeldLock? {
         let holder = LockHolder(sessionID: id.rawValue, client: client, since: now())
         // A status reader may probe the lock for a moment, so a short wait is not a sign of another keeper.
-        let deadline = Date().addingTimeInterval(Self.sessionLockWaitSeconds)
-        return try? LockAcquisition.acquireFirst(
-            of: [store.sessionLock(for: id)], holder: holder, deadline: deadline, pollInterval: 1,
-            onWaiting: { _, _ in })
+        return try? LockAcquisition.acquire(
+            store.sessionLock(for: id), holder: holder, waitSeconds: Self.sessionLockWaitSeconds, pollInterval: 1)
     }
 
     /// Runs the session to its end and records it. Returns whether the final state was written.
     private func finish(_ session: RunningSession) -> Bool {
         let reason: SessionEndReason
-        let message: String
         do {
             if store.isEndRequested(session.id) || isTerminationRequested() {
                 reason = .endedByClient
-                message = Self.endMessage(for: reason)
             } else {
                 try start(session)
                 reason = superviseUntilEnd(of: session)
-                message = Self.endMessage(for: reason)
             }
         } catch {
             return tearDown(session, reason: .startFailed, message: describeForUser(error))
         }
-        return tearDown(session, reason: reason, message: message)
-    }
-
-    static func endMessage(for reason: SessionEndReason) -> String {
-        switch reason {
-        case .endedByClient: "Ended by the client"
-        case .idle: "No activity for \(Int(SessionLimits.idleSeconds)) s"
-        case .timeLimit: "Reached the \(Int(SessionLimits.durationSeconds / 60)) minute limit"
-        case .startFailed: "The session could not start"
-        case .keeperDied: "Session keeper exited without finishing"
-        }
+        return tearDown(session, reason: reason, message: reason.message)
     }
 
     // MARK: Starting
@@ -191,10 +176,9 @@ struct SessionKeeper {
     private func acquireActionLockForTeardown(of session: RunningSession) -> HeldLock? {
         let holder = LockHolder(sessionID: session.id.rawValue, client: session.request.client, since: now())
         do {
-            return try LockAcquisition.acquireFirst(
-                of: [store.actionLock(for: session.id)], holder: holder,
-                deadline: Date().addingTimeInterval(actionLockWaitSeconds), pollInterval: 0.5,
-                onWaiting: { _, _ in })
+            return try LockAcquisition.acquire(
+                store.actionLock(for: session.id), holder: holder, waitSeconds: actionLockWaitSeconds,
+                pollInterval: 0.5)
         } catch {
             log("An action still runs after \(Int(actionLockWaitSeconds)) s; ending the session anyway", session)
             return nil

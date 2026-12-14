@@ -33,7 +33,7 @@ Clients use SSH with a forced command, `mac-node-dispatch`. It allows exactly th
 
 `mac-run` is always the executable beside `mac-node-dispatch`; its path is never taken from argv or PATH.
 
-Every command is appended to the dispatch log, `~/Library/Logs/mac-node/dispatch.log` of the dispatching user, as one JSON line with the verdict. The value after `--text` (typed text) and after `--payload` (a push payload) is replaced with `<redacted>` before the command is shortened to 1024 characters. A command that cannot be split into words is cut right after its first `--text` or `--payload`, because where the value ends is unknown.
+Every command is appended to the dispatch log, `~/Library/Logs/mac-node/dispatch.log` of the dispatching user, as one JSON line with the verdict. A command containing `--text` (typed text) or `--payload` (a push payload) is cut right after the first of them and `<redacted>` is appended, so the secret and every option after it stay out of the log; the command is then shortened to 1024 characters.
 
 Tools on the Mac: Xcode 27.2, Homebrew rsync 3.5.2, and for UI sessions `macui` and AXe (see Tools beside mac-run).
 
@@ -303,7 +303,7 @@ Output:
 - `end_reason`: only when `ended`: `ended_by_client`, `idle`, `time_limit`, `start_failed` or `keeper_died`.
 - `started_at`: the time the session was created while `starting`, then the time it became `active`. `ends_at`: `started_at` plus 20 minutes, only once active.
 - `resource`: `mac-desktop` or `sim-slot-<n>`, once taken. `app.pid`: macOS only, while the app runs. `app.path` is a real path (symlinks resolved).
-- `simulator`: iOS only, once the copy exists. `home_generation`: macOS only, the `n` of the app data directory `home-<n>` in use.
+- `simulator`: iOS only, once the copy exists. `home_generation`: macOS only, the `n` of the app data directory `home-<n>` in use. `appearance`: `light` or `dark`, macOS only, once a `ui appearance` action chose it.
 - `last_activity_at`: the time of the last activity; `started_at` when there was none yet.
 
 ### `session-end <id>`

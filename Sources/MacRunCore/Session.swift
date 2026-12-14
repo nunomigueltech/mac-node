@@ -1,15 +1,15 @@
 import Foundation
 
 /// Same syntax and generator as `JobID`, but a different kind of thing, so the two never mix.
-public struct SessionID: Hashable, Sendable, Codable, CustomStringConvertible, Comparable {
-    public let rawValue: String
+struct SessionID: Hashable, Sendable, Codable, CustomStringConvertible, Comparable {
+    let rawValue: String
 
-    public init?(validating rawValue: String) {
+    init?(validating rawValue: String) {
         guard let jobSyntax = JobID(validating: rawValue) else { return nil }
         self.rawValue = jobSyntax.rawValue
     }
 
-    public init(from decoder: Decoder) throws {
+    init(from decoder: Decoder) throws {
         let rawValue = try decoder.singleValueContainer().decode(String.self)
         guard let id = SessionID(validating: rawValue) else {
             throw DecodingError.dataCorrupted(
@@ -19,18 +19,18 @@ public struct SessionID: Hashable, Sendable, Codable, CustomStringConvertible, C
         self = id
     }
 
-    public func encode(to encoder: Encoder) throws {
+    func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
         try container.encode(rawValue)
     }
 
-    public static func generate(now: Date) -> SessionID {
+    static func generate(now: Date) -> SessionID {
         SessionID(rawValue: JobID.generate(now: now).rawValue)
     }
 
-    public var description: String { rawValue }
+    var description: String { rawValue }
 
-    public static func < (lhs: SessionID, rhs: SessionID) -> Bool {
+    static func < (lhs: SessionID, rhs: SessionID) -> Bool {
         lhs.rawValue < rhs.rawValue
     }
 
@@ -39,7 +39,7 @@ public struct SessionID: Hashable, Sendable, Codable, CustomStringConvertible, C
     }
 }
 
-public enum SessionTarget: String, Codable, Sendable, CaseIterable {
+enum SessionTarget: String, Codable, Sendable, CaseIterable {
     case mac
     case ios
 
@@ -51,35 +51,38 @@ public enum SessionTarget: String, Codable, Sendable, CaseIterable {
     }
 }
 
-public enum SessionState: String, Codable, Sendable {
+enum SessionState: String, Codable, Sendable {
     case starting
     case active
     case ending
     case ended
 }
 
-public enum SessionEndReason: String, Codable, Sendable {
+enum SessionEndReason: String, Codable, Sendable {
     case endedByClient = "ended_by_client"
     case idle
     case timeLimit = "time_limit"
     case startFailed = "start_failed"
     case keeperDied = "keeper_died"
+
+    /// The human-readable `message` recorded when a session ends for this reason.
+    var message: String {
+        switch self {
+        case .endedByClient: "Ended by the client"
+        case .idle: "No activity for \(Int(SessionLimits.idleSeconds)) s"
+        case .timeLimit: "Reached the \(Int(SessionLimits.durationSeconds / 60)) minute limit"
+        case .startFailed: "The session could not start"
+        case .keeperDied: "Session keeper exited without finishing"
+        }
+    }
 }
 
-public struct SessionRequest: Codable, Sendable, Equatable {
-    public var target: SessionTarget
-    public var appJobID: String
-    public var device: String?
-    public var client: ClientKind
-    public var submittedAt: Date
-
-    public init(target: SessionTarget, appJobID: String, device: String?, client: ClientKind, submittedAt: Date) {
-        self.target = target
-        self.appJobID = appJobID
-        self.device = device
-        self.client = client
-        self.submittedAt = submittedAt
-    }
+struct SessionRequest: Codable, Sendable, Equatable {
+    var target: SessionTarget
+    var appJobID: String
+    var device: String?
+    var client: ClientKind
+    var submittedAt: Date
 
     private enum CodingKeys: String, CodingKey {
         case target
@@ -91,18 +94,11 @@ public struct SessionRequest: Codable, Sendable, Equatable {
 }
 
 /// The app under test. `pid` is set once the app runs on macOS.
-public struct SessionApp: Codable, Sendable, Equatable {
-    public var path: String
-    public var bundleID: String
-    public var executableName: String
-    public var pid: Int32?
-
-    public init(path: String, bundleID: String, executableName: String, pid: Int32? = nil) {
-        self.path = path
-        self.bundleID = bundleID
-        self.executableName = executableName
-        self.pid = pid
-    }
+struct SessionApp: Codable, Sendable, Equatable {
+    var path: String
+    var bundleID: String
+    var executableName: String
+    var pid: Int32?
 
     private enum CodingKeys: String, CodingKey {
         case path
@@ -112,68 +108,34 @@ public struct SessionApp: Codable, Sendable, Equatable {
     }
 }
 
-public struct SessionSimulator: Codable, Sendable, Equatable {
-    public var udid: String
-    public var name: String
-    public var model: String
-
-    public init(udid: String, name: String, model: String) {
-        self.udid = udid
-        self.name = name
-        self.model = model
-    }
+struct SessionSimulator: Codable, Sendable, Equatable {
+    var udid: String
+    var name: String
+    var model: String
 }
 
-public enum AppearanceMode: String, Codable, Sendable, CaseIterable {
+enum AppearanceMode: String, Codable, Sendable, CaseIterable {
     case light
     case dark
 }
 
 /// The contents of `state.json`.
-public struct SessionStatus: Codable, Sendable, Equatable {
-    public var state: SessionState
-    public var message: String
-    public var updatedAt: Date
-    public var startedAt: Date
-    public var endsAt: Date?
-    public var endReason: SessionEndReason?
-    public var target: SessionTarget
+struct SessionStatus: Codable, Sendable, Equatable {
+    var state: SessionState
+    var message: String
+    var updatedAt: Date
+    var startedAt: Date
+    var endsAt: Date?
+    var endReason: SessionEndReason?
+    var target: SessionTarget
     /// The resource lock the keeper holds: `mac-desktop` or a `sim-slot-<n>`.
-    public var resource: String?
-    public var app: SessionApp
-    public var simulator: SessionSimulator?
+    var resource: String?
+    var app: SessionApp
+    var simulator: SessionSimulator?
     /// The number of the app data directory `home-<n>` in use (macOS).
-    public var homeGeneration: Int?
+    var homeGeneration: Int?
     /// The appearance a `ui appearance` action chose for the macOS app; later launches keep it.
-    public var appearance: AppearanceMode?
-
-    public init(
-        state: SessionState,
-        message: String,
-        updatedAt: Date,
-        startedAt: Date,
-        endsAt: Date? = nil,
-        endReason: SessionEndReason? = nil,
-        target: SessionTarget,
-        resource: String? = nil,
-        app: SessionApp,
-        simulator: SessionSimulator? = nil,
-        homeGeneration: Int? = nil,
-        appearance: AppearanceMode? = nil
-    ) {
-        self.state = state
-        self.message = message
-        self.updatedAt = updatedAt
-        self.startedAt = startedAt
-        self.endsAt = endsAt
-        self.endReason = endReason
-        self.target = target
-        self.resource = resource
-        self.app = app
-        self.simulator = simulator
-        self.homeGeneration = homeGeneration
-        self.appearance = appearance
-    }
+    var appearance: AppearanceMode?
 
     private enum CodingKeys: String, CodingKey {
         case state

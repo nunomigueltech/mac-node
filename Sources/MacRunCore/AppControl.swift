@@ -9,12 +9,18 @@ struct AppControl {
     static let axeVersionTimeoutSeconds: TimeInterval = 20
     private static let standardErrorTailLength = 500
 
-    let tools: any ToolRunning
-    let executableDirectory: URL
-    let simulatorPool: SimulatorPool
+    private let tools: any ToolRunning
+    private let executableDirectory: URL
+    private let simulatorPool: SimulatorPool
 
-    var macUIPath: String { executableDirectory.appending(path: "macui").path }
-    var axePath: String { executableDirectory.appending(path: "AXe/axe").path }
+    init(tools: any ToolRunning, executableDirectory: URL, simulatorPool: SimulatorPool) {
+        self.tools = tools
+        self.executableDirectory = executableDirectory
+        self.simulatorPool = simulatorPool
+    }
+
+    private var macUIPath: String { executableDirectory.appending(path: "macui").path }
+    private var axePath: String { executableDirectory.appending(path: "AXe/axe").path }
 
     // MARK: macOS
 
@@ -98,6 +104,22 @@ struct AppControl {
                 "AXe at \(axePath) printed \"\(String(printed.prefix(Self.standardErrorTailLength)))\" "
                     + "(exit status \(output.exitStatus)), expected version \(AXePin.version)")
         }
+    }
+
+    /// Runs AXe and returns the `result` of its JSON envelope, nil when it has none.
+    @discardableResult
+    func runAXe(_ arguments: [String], timeoutSeconds: TimeInterval) throws -> Data? {
+        let output = try tools.run(axePath, arguments, currentDirectory: nil, timeoutSeconds: timeoutSeconds)
+        return try AXeEnvelope.readResult(of: output)
+    }
+
+    func runSimctl(_ arguments: [String]) throws {
+        try simulatorPool.simctl(arguments)
+    }
+
+    /// Wipes the simulator copy's data; see `SimulatorPool.erase`.
+    func eraseSimulator(_ simulator: PooledSimulator) throws {
+        try simulatorPool.erase(simulator)
     }
 
     func installIOSApp(_ app: SessionApp, on simulator: PooledSimulator) throws {

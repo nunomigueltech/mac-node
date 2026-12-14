@@ -33,7 +33,7 @@ struct UICommandLineTests {
         let command = try CommandParser.parse(["ui", "screenshot", "--session", sessionText], now: now)
 
         let id = try #require(SessionID(validating: sessionText))
-        #expect(command == .ui(UIRequest(sessionID: id, operation: .screenshot)))
+        #expect(command == .ui(UIRequest(sessionID: id, action: .screenshot, operation: .screenshot)))
     }
 
     @Test func showsTheUsageForHelp() throws {
@@ -79,7 +79,7 @@ struct UICommandLineTests {
     @Test func parsesEachKindOfTarget() throws {
         #expect(try parse("tap", ["--id", "save"]) == .tap(.element(.identifier("save"))))
         #expect(try parse("tap", ["--label", "Save"]) == .tap(.element(.label("Save"))))
-        #expect(try parse("tap", ["--x", "10", "--y", "20"]) == .tap(.pixel(x: 10, y: 20)))
+        #expect(try parse("tap", ["--x", "10", "--y", "20"]) == .tap(.pixel(PixelPoint(x: 10, y: 20))))
     }
 
     @Test func requiresExactlyOneTarget() {
@@ -138,7 +138,7 @@ struct UICommandLineTests {
         #expect(try parse("logs") == .logs(maxBytes: 65536))
         #expect(exitCode("logs", ["--max-bytes", "0"]) == 65)
         #expect(exitCode("logs", ["--max-bytes", "262145"]) == 65)
-        #expect(try parse("scroll", ["--direction", "down"]) == .scroll(.down, amount: 3, atPixel: nil))
+        #expect(try parse("scroll", ["--direction", "down"]) == .scroll(.down, amount: 3, at: nil))
         #expect(exitCode("scroll", ["--direction", "down", "--amount", "21"]) == 65)
         #expect(exitCode("scroll", ["--direction", "sideways"]) == 65)
         #expect(exitCode("scroll", ["--direction", "down", "--x", "5"]) == 64)
@@ -198,7 +198,7 @@ struct UICommandLineTests {
     @Test func parsesBothFormsOfSwipe() throws {
         #expect(try parse("swipe", ["--direction", "left"]) == .swipe(.direction(.left)))
         #expect(try parse("swipe", ["--from-x", "1", "--from-y", "2", "--to-x", "3", "--to-y", "4"])
-            == .swipe(.between(SwipeEnds(fromX: 1, fromY: 2, toX: 3, toY: 4))))
+            == .swipe(.between(from: PixelPoint(x: 1, y: 2), to: PixelPoint(x: 3, y: 4))))
         #expect(exitCode("swipe") == 64)
         #expect(exitCode("swipe", ["--direction", "left", "--from-x", "1", "--from-y", "2", "--to-x", "3", "--to-y", "4"]) == 64)
         #expect(exitCode("swipe", ["--from-x", "1", "--from-y", "2", "--to-x", "3"]) == 64)
