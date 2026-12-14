@@ -1,0 +1,588 @@
+import Foundation
+
+public enum DoctorStatus: String, Encodable, Sendable {
+    case pass
+    case warn
+    case fail
+    case skip
+}
+
+public struct DoctorCheck: Encodable, Equatable, Sendable {
+    public let name: String
+    public let status: DoctorStatus
+    public let detail: String
+    /// Empty unless the check found something to fix.
+    public let fix: String
+
+    init(name: String, status: DoctorStatus, detail: String, fix: String) {
+        self.name = name
+        self.status = status
+        self.detail = detail
+        self.fix = fix
+    }
+
+    /// Passes when there are no problems; otherwise fails if any problem fails, else warns.
+    init(name: String, passDetail: String, problems: [DoctorProblem]) {
+        let status: DoctorStatus =
+            problems.isEmpty ? .pass : (problems.contains { $0.status == .fail } ? .fail : .warn)
+        self.init(
+            name: name, status: status,
+            detail: problems.isEmpty ? passDetail : problems.map(\.detail).joined(separator: "; "),
+            fix: Self.uniqueFixes(of: problems).joined(separator: " "))
+    }
+
+    /// Several problems often share one fix; it is printed once, in first-seen order.
+    private static func uniqueFixes(of problems: [DoctorProblem]) -> [String] {
+        var seenFixes: Set<String> = []
+        return problems.map(\.fix).filter { !$0.isEmpty && seenFixes.insert($0).inserted }
+    }
+
+    static func skipped(name: String, detail: String) -> DoctorCheck {
+        DoctorCheck(name: name, status: .skip, detail: detail, fix: "")
+    }
+}
+
+struct DoctorProblem: Equatable {
+    let status: DoctorStatus
+    let detail: String
+    let fix: String
+
+    static func warn(_ detail: String, fix: String) -> DoctorProblem {
+        DoctorProblem(status: .warn, detail: detail, fix: fix)
+    }
+
+    static func fail(_ detail: String, fix: String) -> DoctorProblem {
+        DoctorProblem(status: .fail, detail: detail, fix: fix)
+    }
+
+    static func unreadable(_ error: Error) -> DoctorProblem {
+        .warn("could not check: \(error)", fix: "")
+    }
+}
+
+/// The JSON of `mac-run doctor`: `{"checks": [{"name", "status", "detail", "fix"}]}`.
+public struct DoctorReport: Encodable, Equatable, Sendable {
+    public let checks: [DoctorCheck]
+}
+
+/// The Mac half of `doctor`. Probes read the system, `DoctorEvaluation` judges what they found.
+public struct Doctor: Sendable {
+    let paths: MacTestPaths
+    let homeDirectory: URL
+    let isInteractive: Bool
+
+    /// With `isInteractive`, the `macui-permissions` check asks macOS to show its permission dialogs.
+    public init(
+        paths: MacTestPaths = .production,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        isInteractive: Bool = false
+    ) {
+        self.paths = paths
+        self.homeDirectory = homeDirectory
+        self.isInteractive = isInteractive
+    }
+
+    public func run() -> DoctorReport {
+        DoctorReport(checks: [
+            checkMacIP(), checkBuildVolume(), checkFolders(), checkConsoleUser(), checkScreenAwake(),
+            checkDisplay(), checkAutomationMode(), checkWifi(), checkXcode(), checkIOSRuntime(),
+            checkSimulators(), checkInstalledTools(), checkMacUIPermissions(), checkAuthorizedKey(),
+            checkSSDTemperature(), checkMemoryPressure(), checkFreeDisk(), checkLastCleanup(), checkDrain(),
+        ])
+    }
+
+    static let buildVolumePath = "/Volumes/Build"
+    private static let simulatorsPath = "/Volumes/Build/sims"
+    private static let simulatorDevicesPath = "/Volumes/Build/sims/Devices"
+    private static let installedBinPath = "/usr/local/bin"
+    private static let installedLibexecPath = "/usr/local/libexec/mac-node"
+    private static let smartctlPath = "/opt/homebrew/bin/smartctl"
+    private static let probeFileName = ".doctor-probe"
+    private static let wifiPortName = "Wi-Fi"
+
+    private func gathering(_ body: () throws -> [DoctorProblem]) -> [DoctorProblem] {
+        do { return try body() } catch { return [.unreadable(error)] }
+    }
+
+    private func checkMacIP() -> DoctorCheck {
+        let problems = gathering {
+            let wifiDevice = try DoctorProbe.readHardwarePorts().first { $0.name == Self.wifiPortName }?.device
+            let interfaces = ["en0"] + (wifiDevice.map { [$0] } ?? [])
+            let addresses = try interfaces.map { (interface: $0, address: try DoctorProbe.readIPv4Address(of: $0)) }
+            return DoctorEvaluation.evaluateMacIP(addresses: addresses)
+        }
+        return DoctorCheck(name: "mac-ip", passDetail: "The Mac is at \(DoctorEvaluation.expectedMacIP)", problems: problems)
+    }
+
+    private func checkBuildVolume() -> DoctorCheck {
+        let problems = gathering {
+            let mount = try DoctorProbe.readMount(of: Self.buildVolumePath)
+            let probeFile = paths.root.appending(path: Self.probeFileName)
+            var probeFailure: String?
+            do { try DoctorProbe.verifyCanCreateAndRemove(probeFile) } catch { probeFailure = "\(error)" }
+            let mdutilText = try DoctorProbe.readText("/usr/bin/mdutil", ["-s", Self.buildVolumePath])
+            return DoctorEvaluation.evaluateBuildVolume(
+                mount: mount, probeFailure: probeFailure,
+                spotlight: DoctorProbe.parseSpotlightIndexing(mdutilText))
+        }
+        return DoctorCheck(
+            name: "build-volume", passDetail: "\(Self.buildVolumePath) is mounted, writable, owned and not indexed",
+            problems: problems)
+    }
+
+    private func checkFolders() -> DoctorCheck {
+        let folderNames = ["workspaces", "locks", "ci", "jobs", "sessions", "packages"]
+        let folderPaths = folderNames.map { paths.root.appending(path: $0).path } + [Self.simulatorsPath]
+        let entries = folderPaths.map { (path: $0, facts: DoctorProbe.readFileFacts(at: $0)) }
+        let problems = DoctorEvaluation.evaluateOwnedFolders(entries, currentUserID: getuid())
+        return DoctorCheck(name: "folders", passDetail: "All folders exist and are owned by \(NSUserName())", problems: problems)
+    }
+
+    private func checkConsoleUser() -> DoctorCheck {
+        let problems = gathering {
+            DoctorEvaluation.evaluateConsoleOwner(try DoctorProbe.readConsoleOwnerName(), expected: NSUserName())
+        }
+        return DoctorCheck(name: "console-user", passDetail: "\(NSUserName()) owns the console", problems: problems)
+    }
+
+    private func checkScreenAwake() -> DoctorCheck {
+        let problems = gathering {
+            let ioreg = try DoctorProbe.run("/usr/sbin/ioreg", ["-n", "Root", "-d1", "-a"])
+            let session = try DoctorProbe.parseConsoleSession(ioregPlist: ioreg.standardOutput)
+            let pmset = try DoctorProbe.readText("/usr/bin/pmset", ["-g"])
+            return DoctorEvaluation.evaluateScreenAwake(
+                consoleSession: session, powerSettings: DoctorProbe.parsePmsetSettings(pmset))
+        }
+        return DoctorCheck(name: "screen-awake", passDetail: "The screen is unlocked and neither display nor system sleeps", problems: problems)
+    }
+
+    private func checkDisplay() -> DoctorCheck {
+        let problems = gathering {
+            let profiler = try DoctorProbe.run("/usr/sbin/system_profiler", ["SPDisplaysDataType", "-json"])
+            return DoctorEvaluation.evaluateDisplays(
+                resolutions: try DoctorProbe.parseDisplayResolutions(systemProfilerJSON: profiler.standardOutput))
+        }
+        return DoctorCheck(name: "display", passDetail: "A display runs at 1920 x 1080", problems: problems)
+    }
+
+    private func checkAutomationMode() -> DoctorCheck {
+        let problems = gathering {
+            let output = try DoctorProbe.readText("/usr/bin/automationmodetool", [])
+            return DoctorEvaluation.evaluateAutomationMode(DoctorProbe.parseAutomationMode(output))
+        }
+        return DoctorCheck(name: "automation-mode", passDetail: "Automation Mode needs no authentication", problems: problems)
+    }
+
+    private func checkWifi() -> DoctorCheck {
+        let wifiStatus = WifiStatus.readFromCoreWLAN()
+        let problems = gathering {
+            let wifiPort = try DoctorProbe.readHardwarePorts().first { $0.name == Self.wifiPortName }
+            let currentAddress = try wifiPort.flatMap {
+                DoctorProbe.parseEtherAddress(try DoctorProbe.readText("/sbin/ifconfig", [$0.device]))
+            }
+            return DoctorEvaluation.evaluateWifi(
+                status: wifiStatus, hardwareAddress: wifiPort?.hardwareAddress,
+                currentAddress: currentAddress)
+        }
+        return DoctorCheck(name: "wifi", passDetail: DoctorEvaluation.wifiPassDetail(wifiStatus), problems: problems)
+    }
+
+    private func checkXcode() -> DoctorCheck {
+        let problems = gathering {
+            let selectedPath = try DoctorProbe.readText("/usr/bin/xcode-select", ["-p"])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let license = try DoctorProbe.run("/usr/bin/xcodebuild", ["-license", "check"])
+            return DoctorEvaluation.evaluateXcode(selectedPath: selectedPath, licenseCheckExitStatus: license.exitStatus)
+        }
+        return DoctorCheck(name: "xcode", passDetail: "Xcode is selected and its license is accepted", problems: problems)
+    }
+
+    private func checkIOSRuntime() -> DoctorCheck {
+        let majorVersions = DoctorProbe.listSimulatorRuntimeBundleNames().compactMap(DoctorProbe.parseIOSRuntimeMajorVersion)
+        let problems = DoctorEvaluation.evaluateIOSRuntimes(majorVersions: majorVersions)
+        return DoctorCheck(name: "ios-runtime", passDetail: "iOS \(majorVersions.max() ?? 0) runtime is installed", problems: problems)
+    }
+
+    private func checkSimulators() -> DoctorCheck {
+        let deviceSet = homeDirectory.appending(path: "Library/Developer/CoreSimulator/Devices")
+        let problems = gathering {
+            DoctorEvaluation.evaluateSimulators(
+                resolvedDeviceSet: DoctorProbe.resolveSymlinks(deviceSet.path),
+                isDeviceSetSymlink: (try? FileManager.default.destinationOfSymbolicLink(atPath: deviceSet.path)) != nil,
+                deviceNames: try DoctorProbe.readDeviceNames(inDeviceSet: deviceSet),
+                goldenNames: SimulatorPoolConfiguration.production.goldens.map(\.deviceName))
+        }
+        return DoctorCheck(name: "simulators", passDetail: "The device set is on \(Self.buildVolumePath) and has both golden devices", problems: problems)
+    }
+
+    private func checkInstalledTools() -> DoctorCheck {
+        let tools = ["mac-run", "mac-node-dispatch", "macui"].map { "\(Self.installedBinPath)/\($0)" }
+        let resolvedTools = tools.map { (linkPath: $0, resolvedPath: DoctorProbe.resolveSymlinks($0)) }
+        let ownedPaths = resolvedTools.map(\.resolvedPath)
+            + ["rrsync", "AXe"].map { "\(Self.installedLibexecPath)/\($0)" }
+        var problems = DoctorEvaluation.evaluateInstalledLinks(resolvedTools, libexecPath: Self.installedLibexecPath)
+        problems += DoctorEvaluation.evaluateRootOwnership(
+            ownedPaths.map { (path: $0, facts: DoctorProbe.readFileFacts(at: $0)) })
+        problems += gathering {
+            let axe = try DoctorProbe.readText("\(Self.installedLibexecPath)/AXe/axe", ["--version"])
+            return DoctorEvaluation.evaluateAXeVersion(axe)
+        }
+        problems += gathering {
+            let rrsync = try DoctorProbe.readTextFile(at: URL(filePath: "\(Self.installedLibexecPath)/rrsync"))
+            return DoctorEvaluation.evaluateRrsync(source: rrsync)
+        }
+        return DoctorCheck(name: "installed-tools", passDetail: "The tools are installed under \(Self.installedLibexecPath), root-owned, with AXe \(AXePin.version)", problems: problems)
+    }
+
+    private func checkMacUIPermissions() -> DoctorCheck {
+        let problems = gathering {
+            DoctorEvaluation.evaluateMacUIPermissions(try DoctorProbe.readMacUIPermissions(prompting: isInteractive))
+        }
+        return DoctorCheck(name: "macui-permissions", passDetail: "macui has Accessibility and Screen Recording and is its own responsible process", problems: problems)
+    }
+
+    private func checkAuthorizedKey() -> DoctorCheck {
+        let problems = gathering {
+            let keys = try DoctorProbe.readTextFile(at: homeDirectory.appending(path: ".ssh/authorized_keys"))
+            return DoctorEvaluation.evaluateAuthorizedKeys(lines: keys.components(separatedBy: "\n"))
+        }
+        return DoctorCheck(
+            name: "authorized-key",
+            passDetail: "The key from \(DoctorEvaluation.unraidHostIP) is forced to mac-node-dispatch. \(DoctorEvaluation.authorizedKeysEditableNote)",
+            problems: problems)
+    }
+
+    private func checkSSDTemperature() -> DoctorCheck {
+        let name = "ssd-temperature"
+        guard FileManager.default.isExecutableFile(atPath: Self.smartctlPath) else {
+            return .skipped(name: name, detail: "smartctl is not installed (Homebrew smartmontools)")
+        }
+        let problems = gathering {
+            let mount = try DoctorProbe.readMount(of: Self.buildVolumePath)
+            guard let disk = DoctorProbe.wholeDiskDevice(ofMountDevice: mount.device) else {
+                throw DoctorProbeError("\(mount.device) is not a disk device")
+            }
+            let smartctl = try DoctorProbe.run(Self.smartctlPath, ["-A", disk])
+            let output = String(decoding: smartctl.standardOutput, as: UTF8.self)
+            return DoctorEvaluation.evaluateSSDTemperature(
+                celsius: DoctorProbe.parseSmartctlTemperatureCelsius(output),
+                smartctlExitStatus: smartctl.exitStatus, disk: disk,
+                smartctlMessage: DoctorProbe.firstLine(of: smartctl.standardError))
+        }
+        return DoctorCheck(name: name, passDetail: "The SSD is below \(DoctorEvaluation.ssdWarningCelsius) C", problems: problems)
+    }
+
+    private func checkMemoryPressure() -> DoctorCheck {
+        let pressure = MemoryPressure.readFromKernel()
+        return DoctorCheck(
+            name: "memory-pressure", passDetail: "Memory pressure is normal",
+            problems: DoctorEvaluation.evaluateMemoryPressure(pressure))
+    }
+
+    private func checkFreeDisk() -> DoctorCheck {
+        let problems = gathering {
+            DoctorEvaluation.evaluateFreeDisk(freeBytes: try DoctorProbe.readMount(of: paths.root.path).freeBytes)
+        }
+        return DoctorCheck(name: "free-disk", passDetail: "At least 150 GB are free", problems: problems)
+    }
+
+    private func checkLastCleanup() -> DoctorCheck {
+        let gcLog = paths.root.appending(path: "gc.log")
+        let problems = gathering {
+            guard FileManager.default.fileExists(atPath: gcLog.path) else {
+                return DoctorEvaluation.evaluateLastCleanup(lastNightlyRun: nil, now: Date())
+            }
+            let lastRun = DoctorProbe.parseLastNightlyCleanup(gcLog: try DoctorProbe.readTextFile(at: gcLog))
+            return DoctorEvaluation.evaluateLastCleanup(lastNightlyRun: lastRun, now: Date())
+        }
+        return DoctorCheck(name: "last-cleanup", passDetail: "The nightly cleanup ran in the last 26 hours", problems: problems)
+    }
+
+    private func checkDrain() -> DoctorCheck {
+        let isDraining = FileManager.default.fileExists(atPath: paths.root.appending(path: "drain").path)
+        return DoctorCheck(
+            name: "drain", passDetail: "The Mac is not draining",
+            problems: DoctorEvaluation.evaluateDrain(isDraining: isDraining))
+    }
+}
+
+/// Judges facts the probes read. No I/O.
+enum DoctorEvaluation {
+    static let expectedMacIP = "192.168.1.210"
+    static let unraidHostIP = "192.168.1.172"
+    static let expectedDisplayResolution = "1920 x 1080"
+    static let minimumIOSMajorVersion = 26
+    static let weakWifiRSSIDbm = -65
+    static let ssdWarningCelsius = 70
+    static let minimumFreeBytes: UInt64 = 150_000_000_000
+    static let nightlyCleanupMaximumAge: TimeInterval = 26 * 3600
+    static let authorizedKeysEditableNote = "Warning: builder can edit this file, so builder can remove the forced command."
+
+    private static let forcedCommandOption = "command=\"/usr/local/bin/mac-node-dispatch\""
+    private static let rrsyncLine = "RSYNC = '/opt/homebrew/bin/rsync'"
+    private static let installFix = "Run 'sudo install/mac.sh' from the admin clone."
+    private static let modeWritableByGroupOrOthers = 0o022
+
+    static func evaluateMacIP(addresses: [(interface: String, address: String?)]) -> [DoctorProblem] {
+        guard !addresses.contains(where: { $0.address == expectedMacIP }) else { return [] }
+        let found = addresses.map { "\($0.interface): \($0.address ?? "no address")" }.joined(separator: ", ")
+        return [
+            .fail(
+                "no interface has \(expectedMacIP) (\(found))",
+                fix: "Set Static DHCP leases for .210 (Mac) and .172 (Unraid host) in the Fios router.")
+        ]
+    }
+
+    static func evaluateBuildVolume(mount: MountFacts, probeFailure: String?, spotlight: SpotlightIndexing?) -> [DoctorProblem] {
+        var problems: [DoctorProblem] = []
+        if mount.mountPoint != Doctor.buildVolumePath {
+            problems.append(.fail("\(Doctor.buildVolumePath) is not a mount point (it is on \(mount.mountPoint))", fix: "Mount the SSD."))
+        }
+        if let probeFailure {
+            problems.append(
+                .fail(
+                    probeFailure,
+                    fix: "In System Settings > General > Sharing > Remote Login enable \"Allow full disk access for remote users\"."))
+        }
+        if mount.isOwnershipIgnored {
+            problems.append(.fail("ownership is disabled on \(Doctor.buildVolumePath)", fix: "Run 'sudo diskutil enableOwnership \(Doctor.buildVolumePath)'."))
+        }
+        switch spotlight {
+        case .disabled: break
+        case .enabled:
+            problems.append(.fail("Spotlight indexes \(Doctor.buildVolumePath)", fix: "Run 'sudo mdutil -i off \(Doctor.buildVolumePath)'."))
+        case nil:
+            problems.append(.warn("mdutil -s printed neither 'Indexing disabled' nor 'Indexing enabled'", fix: "Run 'sudo mdutil -i off \(Doctor.buildVolumePath)'."))
+        }
+        return problems
+    }
+
+    static func evaluateOwnedFolders(_ entries: [(path: String, facts: FileFacts?)], currentUserID: UInt32) -> [DoctorProblem] {
+        let fix = installFix
+        return entries.compactMap { entry in
+            guard let facts = entry.facts else { return .fail("\(entry.path) does not exist", fix: fix) }
+            return facts.ownerID == currentUserID ? nil : .fail("\(entry.path) is owned by uid \(facts.ownerID), not uid \(currentUserID)", fix: fix)
+        }
+    }
+
+    static func evaluateConsoleOwner(_ ownerName: String, expected: String) -> [DoctorProblem] {
+        guard ownerName != expected else { return [] }
+        return [
+            .fail(
+                "/dev/console is owned by \(ownerName), not \(expected)",
+                fix: "Log the \(ownerName) account out and enable automatic login for \(expected).")
+        ]
+    }
+
+    static func evaluateScreenAwake(consoleSession: ConsoleSession?, powerSettings: [String: Int]) -> [DoctorProblem] {
+        var problems: [DoctorProblem] = []
+        let unlockFix = "Unlock over Screen Sharing and turn off the lock screen."
+        if let consoleSession {
+            if consoleSession.isScreenLocked {
+                problems.append(.fail("the screen of \(consoleSession.userName) is locked", fix: unlockFix))
+            }
+        } else {
+            problems.append(.fail("no user is logged in on the console", fix: unlockFix))
+        }
+        for setting in ["displaysleep", "sleep"] {
+            guard let minutes = powerSettings[setting] else {
+                problems.append(.warn("pmset -g does not show \(setting)", fix: "Run 'sudo pmset -a displaysleep 0 sleep 0'."))
+                continue
+            }
+            if minutes != 0 {
+                problems.append(.fail("\(setting) is \(minutes) minutes, not 0", fix: "Run 'sudo pmset -a displaysleep 0 sleep 0'."))
+            }
+        }
+        return problems
+    }
+
+    static func evaluateDisplays(resolutions: [String]) -> [DoctorProblem] {
+        let fix = "Fit the HDMI dummy plug and set 1920×1080."
+        guard !resolutions.isEmpty else {
+            return [.warn("this session sees no display", fix: fix)]
+        }
+        guard resolutions.contains(where: { $0.contains(expectedDisplayResolution) }) else {
+            return [.fail("no display is at \(expectedDisplayResolution) (\(resolutions.joined(separator: ", ")))", fix: fix)]
+        }
+        return []
+    }
+
+    static func evaluateAutomationMode(_ mode: AutomationMode?) -> [DoctorProblem] {
+        let fix = "Run 'sudo automationmodetool enable-automationmode-without-authentication'."
+        switch mode {
+        case .withoutAuthentication: return []
+        case .requiresAuthentication: return [.fail("Automation Mode requires authentication", fix: fix)]
+        case nil: return [.warn("automationmodetool printed an unknown status", fix: fix)]
+        }
+    }
+
+    static func wifiPassDetail(_ status: WifiStatus?) -> String {
+        guard let status else { return "Wi-Fi is not associated" }
+        return "RSSI \(status.rssiDbm) dBm, transmit rate \(Int(status.transmitRateMbps)) Mbps, Private Wi-Fi Address off"
+    }
+
+    /// What `ifconfig` prints instead of the real address when macOS withholds it from the calling process,
+    /// as seen when mac-run runs it over SSH while the same command in the login shell shows the real one.
+    static let redactedWifiAddress = "02:00:00:00:00:00"
+
+    static func evaluateWifi(status: WifiStatus?, hardwareAddress: String?, currentAddress: String?) -> [DoctorProblem] {
+        var problems: [DoctorProblem] = []
+        if let status {
+            if status.rssiDbm < weakWifiRSSIDbm {
+                problems.append(
+                    .warn(
+                        "RSSI is \(status.rssiDbm) dBm (worse than \(weakWifiRSSIDbm)), transmit rate \(Int(status.transmitRateMbps)) Mbps",
+                        fix: "Move the Mac or the access point."))
+            }
+        } else {
+            problems.append(.warn("Wi-Fi is not associated, so RSSI and transmit rate are unknown", fix: ""))
+        }
+        let privateAddressFix = "Turn off Private Wi-Fi Address for the network."
+        guard let hardwareAddress, let currentAddress else {
+            problems.append(.warn("the Wi-Fi hardware address or the current address could not be read", fix: privateAddressFix))
+            return problems
+        }
+        if currentAddress == redactedWifiAddress {
+            problems.append(
+                .warn(
+                    "macOS hides the current Wi-Fi address from this process (\(redactedWifiAddress)); check Private Wi-Fi Address by hand",
+                    fix: privateAddressFix))
+            return problems
+        }
+        if hardwareAddress.lowercased() != currentAddress.lowercased() {
+            problems.append(.fail("Private Wi-Fi Address is on (current \(currentAddress), hardware \(hardwareAddress))", fix: privateAddressFix))
+        }
+        return problems
+    }
+
+    static func evaluateXcode(selectedPath: String, licenseCheckExitStatus: Int32) -> [DoctorProblem] {
+        var problems: [DoctorProblem] = []
+        let isInsideXcodeApp = selectedPath.split(separator: "/").contains { $0.hasPrefix("Xcode") && $0.hasSuffix(".app") }
+        if !isInsideXcodeApp {
+            problems.append(.fail("xcode-select points to \(selectedPath), not an Xcode app", fix: "Run 'sudo xcode-select -s /Applications/Xcode.app'."))
+        }
+        if licenseCheckExitStatus != 0 {
+            problems.append(.fail("xcodebuild -license check exited \(licenseCheckExitStatus)", fix: "Run 'sudo xcodebuild -license accept'."))
+        }
+        return problems
+    }
+
+    static func evaluateIOSRuntimes(majorVersions: [Int]) -> [DoctorProblem] {
+        guard let newest = majorVersions.max() else {
+            return [.fail("no iOS simulator runtime is installed", fix: "Run 'xcodebuild -downloadPlatform iOS'.")]
+        }
+        guard newest >= minimumIOSMajorVersion else {
+            return [.fail("the newest iOS runtime is \(newest), need \(minimumIOSMajorVersion) or newer", fix: "Run 'xcodebuild -downloadPlatform iOS'.")]
+        }
+        return []
+    }
+
+    static func evaluateSimulators(resolvedDeviceSet: String, isDeviceSetSymlink: Bool, deviceNames: [String], goldenNames: [String]) -> [DoctorProblem] {
+        let fix = "Move the device set as docs/mac-run.md \"Where devices live\" says, then run 'mac-run sims-setup' as builder."
+        var problems: [DoctorProblem] = []
+        if !isDeviceSetSymlink || resolvedDeviceSet != "/Volumes/Build/sims/Devices" {
+            problems.append(.fail("the device set resolves to \(resolvedDeviceSet), not a symlink to /Volumes/Build/sims/Devices", fix: fix))
+        }
+        let missingGoldens = goldenNames.filter { !deviceNames.contains($0) }
+        if !missingGoldens.isEmpty {
+            problems.append(.fail("missing golden devices: \(missingGoldens.joined(separator: ", "))", fix: fix))
+        }
+        return problems
+    }
+
+    static func evaluateInstalledLinks(_ tools: [(linkPath: String, resolvedPath: String)], libexecPath: String) -> [DoctorProblem] {
+        tools.compactMap { tool in
+            tool.resolvedPath.hasPrefix(libexecPath + "/")
+                ? nil : .fail("\(tool.linkPath) resolves to \(tool.resolvedPath), not into \(libexecPath)", fix: installFix)
+        }
+    }
+
+    static func evaluateRootOwnership(_ entries: [(path: String, facts: FileFacts?)]) -> [DoctorProblem] {
+        entries.compactMap { entry in
+            guard let facts = entry.facts else { return .fail("\(entry.path) is missing", fix: installFix) }
+            if facts.ownerID != 0 { return .fail("\(entry.path) is owned by uid \(facts.ownerID), not root", fix: installFix) }
+            if facts.permissions & modeWritableByGroupOrOthers != 0 {
+                return .fail("\(entry.path) is writable by group or others (mode \(String(facts.permissions, radix: 8)))", fix: installFix)
+            }
+            return nil
+        }
+    }
+
+    static func evaluateAXeVersion(_ versionOutput: String) -> [DoctorProblem] {
+        versionOutput.contains(AXePin.version)
+            ? [] : [.fail("axe --version does not name the pinned \(AXePin.version)", fix: installFix)]
+    }
+
+    static func evaluateRrsync(source: String) -> [DoctorProblem] {
+        source.components(separatedBy: "\n").contains(rrsyncLine)
+            ? [] : [.fail("the installed rrsync lacks the line \(rrsyncLine)", fix: installFix)]
+    }
+
+    static func evaluateMacUIPermissions(_ permissions: MacUIPermissions) -> [DoctorProblem] {
+        let fix = "Run 'mac-test doctor --interactive' and approve both prompts over Screen Sharing; approve again after every reinstall."
+        var problems: [DoctorProblem] = []
+        if !permissions.accessibility { problems.append(.fail("macui has no Accessibility permission", fix: fix)) }
+        if !permissions.screenRecording { problems.append(.fail("macui has no Screen Recording permission", fix: fix)) }
+        if permissions.responsibility != "disclaimed" {
+            problems.append(.warn("macui responsibility is \(permissions.responsibility), not disclaimed, so grants may not apply", fix: fix))
+        }
+        return problems
+    }
+
+    /// Never puts key material into a detail: only the options before the key type.
+    static func evaluateAuthorizedKeys(lines: [String]) -> [DoctorProblem] {
+        let fix = "Run 'sudo install/mac.sh authorize-key'."
+        let editableNote = DoctorProblem.warn(authorizedKeysEditableNote, fix: "")
+        guard let line = lines.first(where: { $0.contains("from=\"\(unraidHostIP)\"") }) else {
+            return [.fail("no authorized key is restricted to from=\"\(unraidHostIP)\"", fix: fix), editableNote]
+        }
+        let options = DoctorProbe.authorizedKeyOptions(of: line)
+        var problems: [DoctorProblem] = []
+        if !line.hasPrefix(forcedCommandOption) {
+            problems.append(.fail("the key from \(unraidHostIP) does not start with \(forcedCommandOption) (options: \(options))", fix: fix))
+        }
+        if !options.split(separator: ",").contains("restrict") {
+            problems.append(.fail("the key from \(unraidHostIP) lacks the restrict option (options: \(options))", fix: fix))
+        }
+        return problems.isEmpty ? [] : problems + [editableNote]
+    }
+
+    static func evaluateSSDTemperature(celsius: Int?, smartctlExitStatus: Int32, disk: String, smartctlMessage: String) -> [DoctorProblem] {
+        let fix = "Improve airflow around the enclosure."
+        guard let celsius else {
+            return [.warn("smartctl -A \(disk) exited \(smartctlExitStatus) and showed no temperature (\(smartctlMessage)); it may need -d flags", fix: "")]
+        }
+        guard celsius >= ssdWarningCelsius else { return [] }
+        return [.warn("the SSD is at \(celsius) C (warning from \(ssdWarningCelsius) C)", fix: fix)]
+    }
+
+    static func evaluateMemoryPressure(_ pressure: MemoryPressure?) -> [DoctorProblem] {
+        switch pressure {
+        case .normal: return []
+        case .some(let level):
+            return [.warn("memory pressure is \(level.rawValue)", fix: "Drop to one simulator slot.")]
+        case nil: return [.warn("the kernel memory pressure level could not be read", fix: "")]
+        }
+    }
+
+    static func evaluateFreeDisk(freeBytes: UInt64) -> [DoctorProblem] {
+        guard freeBytes < minimumFreeBytes else { return [] }
+        return [.warn("\(freeBytes / 1_000_000_000) GB free, below \(minimumFreeBytes / 1_000_000_000) GB", fix: "Run 'mac-test gc'.")]
+    }
+
+    static func evaluateLastCleanup(lastNightlyRun: Date?, now: Date) -> [DoctorProblem] {
+        let fix = "Check the VM's mac-node timers with systemctl list-timers 'mac-node-*'."
+        guard let lastNightlyRun else {
+            return [.warn("gc.log has no finished nightly cleanup (schedule=nightly dry_run=false)", fix: fix)]
+        }
+        let hoursAgo = Int(now.timeIntervalSince(lastNightlyRun) / 3600)
+        guard now.timeIntervalSince(lastNightlyRun) <= nightlyCleanupMaximumAge else {
+            return [.warn("the last nightly cleanup was \(hoursAgo) hours ago", fix: fix)]
+        }
+        return []
+    }
+
+    static func evaluateDrain(isDraining: Bool) -> [DoctorProblem] {
+        isDraining ? [.warn("the Mac is draining: new jobs and sessions are refused", fix: "Run 'mac-test drain --resume'.")] : []
+    }
+}

@@ -1,0 +1,372 @@
+import Foundation
+import Testing
+
+@testable import MacRunCore
+
+@Suite struct DoctorParserTests {
+    @Test func parsesIPv4AddressAndNoAddress() {
+        #expect(DoctorProbe.parseIPv4Address("192.168.1.210\n") == "192.168.1.210")
+        #expect(DoctorProbe.parseIPv4Address("\n") == nil)
+    }
+
+    @Test func parsesSpotlightIndexing() {
+        let disabled = "/System/Volumes/Data/Volumes/Build:\n\tIndexing disabled.\n"
+        #expect(DoctorProbe.parseSpotlightIndexing(disabled) == .disabled)
+        #expect(DoctorProbe.parseSpotlightIndexing("/Volumes/Build:\n\tIndexing enabled. \n") == .enabled)
+        #expect(DoctorProbe.parseSpotlightIndexing("mdutil: error") == nil)
+    }
+
+    @Test func parsesPmsetSettings() {
+        let output = """
+            System-wide power settings:
+            Currently in use:
+             standby              0
+             sleep                0 (sleep prevented by powerd)
+             displaysleep         10
+             womp                 1
+            """
+        let settings = DoctorProbe.parsePmsetSettings(output)
+        #expect(settings["sleep"] == 0)
+        #expect(settings["displaysleep"] == 10)
+        #expect(settings["Currently"] == nil)
+    }
+
+    @Test func parsesTheConsoleSessionAndItsLock() throws {
+        let plist = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <plist version="1.0"><dict><key>IOConsoleUsers</key><array>
+            <dict><key>kCGSSessionOnConsoleKey</key><false/><key>kCGSSessionUserNameKey</key><string>rhif</string></dict>
+            <dict><key>CGSSessionScreenIsLocked</key><true/><key>kCGSSessionOnConsoleKey</key><true/>
+            <key>kCGSSessionUserNameKey</key><string>builder</string></dict>
+            </array></dict></plist>
+            """
+        let session = try DoctorProbe.parseConsoleSession(ioregPlist: Data(plist.utf8))
+        #expect(session == ConsoleSession(userName: "builder", isScreenLocked: true))
+    }
+
+    @Test func treatsAMissingLockKeyAsUnlockedAndNobodyOnConsoleAsNil() throws {
+        let unlocked = """
+            <plist version="1.0"><dict><key>IOConsoleUsers</key><array>
+            <dict><key>kCGSSessionOnConsoleKey</key><true/><key>kCGSSessionUserNameKey</key><string>builder</string></dict>
+            </array></dict></plist>
+            """
+        #expect(try DoctorProbe.parseConsoleSession(ioregPlist: Data(unlocked.utf8))?.isScreenLocked == false)
+        let nobody = "<plist version=\"1.0\"><dict><key>IOConsoleUsers</key><array/></dict></plist>"
+        #expect(try DoctorProbe.parseConsoleSession(ioregPlist: Data(nobody.utf8)) == nil)
+    }
+
+    @Test func rejectsIoregOutputThatIsNotAPlist() {
+        #expect(throws: DoctorProbeError.self) { try DoctorProbe.parseConsoleSession(ioregPlist: Data("oops".utf8)) }
+    }
+
+    @Test func parsesDisplayResolutions() throws {
+        let json = """
+            {"SPDisplaysDataType":[{"_name":"Apple M6","spdisplays_ndrvs":[
+            {"_name":"Dummy","_spdisplays_resolution":"1920 x 1080 @ 60.00Hz","_spdisplays_pixels":"1920 x 1080"}]}]}
+            """
+        #expect(try DoctorProbe.parseDisplayResolutions(systemProfilerJSON: Data(json.utf8)) == ["1920 x 1080 @ 60.00Hz / 1920 x 1080"])
+    }
+
+    @Test func parsesNoDisplaysFromAnSSHSession() throws {
+        let json = #"{"SPDisplaysDataType":[{"_name":"Apple M6","sppci_cores":"12"}]}"#
+        #expect(try DoctorProbe.parseDisplayResolutions(systemProfilerJSON: Data(json.utf8)).isEmpty)
+    }
+
+    @Test func parsesAutomationMode() {
+        let withoutAuthentication = """
+            Automation Mode is disabled.
+            This device DOES NOT REQUIRE user authentication to enable Automation Mode.
+            """
+        #expect(DoctorProbe.parseAutomationMode(withoutAuthentication) == .withoutAuthentication)
+        #expect(DoctorProbe.parseAutomationMode("This device REQUIRES user authentication to enable Automation Mode.") == .requiresAuthentication)
+        #expect(DoctorProbe.parseAutomationMode("???") == nil)
+    }
+
+    @Test func parsesHardwarePortsAndEtherAddress() {
+        let ports = """
+
+            Hardware Port: Ethernet
+            Device: en0
+            Ethernet Address: c8:80:6d:58:f6:93
+
+            Hardware Port: Wi-Fi
+            Device: en1
+            Ethernet Address: c8:80:6d:50:ad:74
+
+            VLAN Configurations
+            ===================
+            """
+        #expect(DoctorProbe.parseHardwarePorts(ports).last == HardwarePort(name: "Wi-Fi", device: "en1", hardwareAddress: "c8:80:6d:50:ad:74"))
+        #expect(DoctorProbe.parseHardwarePorts(ports).count == 2)
+        #expect(DoctorProbe.parseEtherAddress("en1: flags=8863<UP>\n\tether c8:80:6d:50:ad:74\n\tinet 192.168.1.210") == "c8:80:6d:50:ad:74")
+        #expect(DoctorProbe.parseEtherAddress("lo0: flags=8049<UP>") == nil)
+    }
+
+    @Test func parsesIOSRuntimeMajorVersionsFromBundleNames() {
+        #expect(DoctorProbe.parseIOSRuntimeMajorVersion(bundleName: "iOS 27.2.simruntime") == 27)
+        #expect(DoctorProbe.parseIOSRuntimeMajorVersion(bundleName: "iOS 18.simruntime") == 18)
+        #expect(DoctorProbe.parseIOSRuntimeMajorVersion(bundleName: "tvOS 27.2.simruntime") == nil)
+        #expect(DoctorProbe.parseIOSRuntimeMajorVersion(bundleName: "iOS 27.2") == nil)
+    }
+
+    @Test func parsesDeviceNameFromDevicePlist() {
+        let plist = "<plist version=\"1.0\"><dict><key>name</key><string>mac-node golden iPhone 17</string></dict></plist>"
+        #expect(DoctorProbe.parseDeviceName(devicePlist: Data(plist.utf8)) == "mac-node golden iPhone 17")
+        #expect(DoctorProbe.parseDeviceName(devicePlist: Data("junk".utf8)) == nil)
+    }
+
+    @Test func parsesMacUIPermissions() throws {
+        let output = #"{"accessibility":true,"responsibility":"disclaimed","screen_recording":false}"#
+        #expect(try DoctorProbe.parseMacUIPermissions(output) == MacUIPermissions(accessibility: true, screenRecording: false, responsibility: "disclaimed"))
+        #expect(throws: DoctorProbeError.self) { try DoctorProbe.parseMacUIPermissions("not json") }
+    }
+
+    @Test func findsTheWholeDiskOfAMountDevice() {
+        #expect(DoctorProbe.wholeDiskDevice(ofMountDevice: "/dev/disk5s1") == "/dev/disk5")
+        #expect(DoctorProbe.wholeDiskDevice(ofMountDevice: "/dev/disk12s3s1") == "/dev/disk12")
+        #expect(DoctorProbe.wholeDiskDevice(ofMountDevice: "//user@host/share") == nil)
+    }
+
+    @Test func parsesNVMeAndSATATemperatures() {
+        let nvme = "Critical Warning:                   0x00\nTemperature:                        37 Celsius\nAvailable Spare:   100%\n"
+        #expect(DoctorProbe.parseSmartctlTemperatureCelsius(nvme) == 37)
+        let sata = "194 Temperature_Celsius     0x0022   066   049   000    Old_age   Always       -       34 (Min/Max 20/49)\n"
+        #expect(DoctorProbe.parseSmartctlTemperatureCelsius(sata) == 34)
+        #expect(DoctorProbe.parseSmartctlTemperatureCelsius("Smartctl open device: failed") == nil)
+    }
+
+    @Test func findsTheNewestFinishedNightlyCleanup() throws {
+        let log = """
+            2026-12-12T03:00:00Z gc finished schedule=nightly dry_run=false deleted=2 skipped=0 freed_bytes=10
+            2026-12-13T03:00:05Z gc finished schedule=nightly dry_run=false deleted=0 skipped=0 freed_bytes=0
+            2026-12-13T09:00:00Z gc finished schedule=regular dry_run=false deleted=1 skipped=0 freed_bytes=5
+            2026-12-14T03:00:00Z gc finished schedule=nightly dry_run=true deleted=0 skipped=0 freed_bytes=0
+            """
+        let expected = try #require(ISO8601DateFormatter().date(from: "2026-12-13T03:00:05Z"))
+        #expect(DoctorProbe.parseLastNightlyCleanup(gcLog: log) == expected)
+        #expect(DoctorProbe.parseLastNightlyCleanup(gcLog: "") == nil)
+    }
+
+    @Test func readsAuthorizedKeyOptionsWithoutTheKey() {
+        let line = #"command="/usr/local/bin/mac-node-dispatch",from="192.168.1.172",restrict ssh-ed25519 AAAASECRET"#
+        #expect(DoctorProbe.authorizedKeyOptions(of: line) == #"command="/usr/local/bin/mac-node-dispatch",from="192.168.1.172",restrict"#)
+    }
+
+    @Test func treatsOwnershipFlagAsIgnoredOnlyWhenSet() {
+        let ignored = MountFacts(mountPoint: "/Volumes/Build", device: "/dev/disk5s1", flags: UInt32(MNT_IGNORE_OWNERSHIP), freeBytes: 0)
+        let owned = MountFacts(mountPoint: "/Volumes/Build", device: "/dev/disk5s1", flags: UInt32(MNT_LOCAL), freeBytes: 0)
+        #expect(ignored.isOwnershipIgnored)
+        #expect(!owned.isOwnershipIgnored)
+    }
+}
+
+@Suite struct DoctorEvaluationTests {
+    private func details(_ problems: [DoctorProblem]) -> String { problems.map(\.detail).joined(separator: "; ") }
+
+    @Test func buildsAPassingCheckWithEmptyFix() {
+        let check = DoctorCheck(name: "x", passDetail: "fine", problems: [])
+        #expect(check == DoctorCheck(name: "x", status: .pass, detail: "fine", fix: ""))
+    }
+
+    @Test func aFailingProblemOutranksWarningsAndJoinsDetailsAndFixes() {
+        let check = DoctorCheck(
+            name: "x", passDetail: "fine",
+            problems: [.warn("a", fix: "fix a"), .fail("b", fix: ""), .fail("c", fix: "fix c")])
+        #expect(check == DoctorCheck(name: "x", status: .fail, detail: "a; b; c", fix: "fix a fix c"))
+        #expect(DoctorCheck(name: "x", passDetail: "", problems: [.warn("a", fix: "f")]).status == .warn)
+    }
+
+    @Test func encodesTheReportAsDoctorJSON() throws {
+        let report = DoctorReport(checks: [.skipped(name: "ssd-temperature", detail: "no smartctl")])
+        let json = try #require(String(data: JSONEncoder().encode(report), encoding: .utf8))
+        #expect(json.contains(#""status":"skip""#))
+        #expect(json.contains(#""checks":[{"#))
+    }
+
+    @Test func macIPPassesOnAnyInterfaceWithTheExpectedAddress() {
+        #expect(DoctorEvaluation.evaluateMacIP(addresses: [("en0", nil), ("en1", "192.168.1.210")]).isEmpty)
+        let problems = DoctorEvaluation.evaluateMacIP(addresses: [("en0", "192.168.1.209")])
+        #expect(problems.first?.status == .fail)
+        #expect(details(problems).contains("en0: 192.168.1.209"))
+    }
+
+    @Test func buildVolumeReportsEveryProblem() {
+        let good = MountFacts(mountPoint: "/Volumes/Build", device: "/dev/disk5s1", flags: 0, freeBytes: 0)
+        #expect(DoctorEvaluation.evaluateBuildVolume(mount: good, probeFailure: nil, spotlight: .disabled).isEmpty)
+        let bad = MountFacts(mountPoint: "/", device: "/dev/disk3s1", flags: UInt32(MNT_IGNORE_OWNERSHIP), freeBytes: 0)
+        let problems = DoctorEvaluation.evaluateBuildVolume(mount: bad, probeFailure: "cannot create x", spotlight: .enabled)
+        #expect(problems.count == 4)
+        #expect(problems.contains { $0.fix.contains("diskutil enableOwnership") })
+        #expect(problems.contains { $0.fix.contains("mdutil -i off") })
+    }
+
+    @Test func foldersMustExistAndBeOwnedByTheCurrentUser() {
+        let entries: [(path: String, facts: FileFacts?)] = [
+            ("/r/jobs", FileFacts(path: "/r/jobs", ownerID: 502, permissions: 0o755)),
+            ("/r/locks", FileFacts(path: "/r/locks", ownerID: 0, permissions: 0o755)),
+            ("/r/ci", nil),
+        ]
+        let problems = DoctorEvaluation.evaluateOwnedFolders(entries, currentUserID: 502)
+        #expect(problems.count == 2)
+        #expect(problems.allSatisfy { $0.fix == "Run 'sudo install/mac.sh' from the admin clone." })
+    }
+
+    @Test func consoleMustBelongToTheCurrentUser() {
+        #expect(DoctorEvaluation.evaluateConsoleOwner("builder", expected: "builder").isEmpty)
+        #expect(DoctorEvaluation.evaluateConsoleOwner("rhif", expected: "builder").first?.status == .fail)
+    }
+
+    @Test func screenAwakeNeedsAnUnlockedConsoleAndNoSleep() {
+        let unlocked = ConsoleSession(userName: "builder", isScreenLocked: false)
+        #expect(DoctorEvaluation.evaluateScreenAwake(consoleSession: unlocked, powerSettings: ["sleep": 0, "displaysleep": 0]).isEmpty)
+        let locked = ConsoleSession(userName: "builder", isScreenLocked: true)
+        #expect(DoctorEvaluation.evaluateScreenAwake(consoleSession: locked, powerSettings: ["sleep": 0, "displaysleep": 10]).count == 2)
+        #expect(DoctorEvaluation.evaluateScreenAwake(consoleSession: nil, powerSettings: ["sleep": 0, "displaysleep": 0]).count == 1)
+        #expect(DoctorEvaluation.evaluateScreenAwake(consoleSession: unlocked, powerSettings: [:]).allSatisfy { $0.status == .warn })
+    }
+
+    @Test func displayWarnsWhenNoneIsVisibleAndFailsOnTheWrongResolution() {
+        #expect(DoctorEvaluation.evaluateDisplays(resolutions: ["1920 x 1080 @ 60.00Hz"]).isEmpty)
+        #expect(DoctorEvaluation.evaluateDisplays(resolutions: []).first?.status == .warn)
+        #expect(DoctorEvaluation.evaluateDisplays(resolutions: ["1024 x 768"]).first?.status == .fail)
+    }
+
+    @Test func automationModeMustNotNeedAuthentication() {
+        #expect(DoctorEvaluation.evaluateAutomationMode(.withoutAuthentication).isEmpty)
+        #expect(DoctorEvaluation.evaluateAutomationMode(.requiresAuthentication).first?.status == .fail)
+        #expect(DoctorEvaluation.evaluateAutomationMode(nil).first?.status == .warn)
+    }
+
+    @Test func wifiWarnsBelowMinus65AndFailsOnPrivateAddress() {
+        let strong = WifiStatus(rssiDbm: -55, noiseDbm: -90, transmitRateMbps: 866)
+        let weak = WifiStatus(rssiDbm: -70, noiseDbm: -90, transmitRateMbps: 100)
+        #expect(DoctorEvaluation.evaluateWifi(status: strong, hardwareAddress: "C8:80:6D:50:AD:74", currentAddress: "c8:80:6d:50:ad:74").isEmpty)
+        #expect(DoctorEvaluation.evaluateWifi(status: weak, hardwareAddress: "a", currentAddress: "a").first?.status == .warn)
+        #expect(DoctorEvaluation.evaluateWifi(status: strong, hardwareAddress: "a", currentAddress: "b").first?.status == .fail)
+        #expect(DoctorEvaluation.evaluateWifi(status: strong, hardwareAddress: nil, currentAddress: nil).first?.status == .warn)
+        #expect(DoctorEvaluation.evaluateWifi(status: nil, hardwareAddress: "a", currentAddress: "a").first?.status == .warn)
+        #expect(
+            DoctorEvaluation.evaluateWifi(
+                status: strong, hardwareAddress: "c8:80:6d:50:ad:74", currentAddress: "02:00:00:00:00:00"
+            ).map(\.status) == [.warn])
+    }
+
+    @Test func xcodeMustBeAnAppAndLicensed() {
+        let path = "/Applications/Xcode.app/Contents/Developer"
+        #expect(DoctorEvaluation.evaluateXcode(selectedPath: path, licenseCheckExitStatus: 0).isEmpty)
+        #expect(DoctorEvaluation.evaluateXcode(selectedPath: "/Applications/Xcode-beta.app/Contents/Developer", licenseCheckExitStatus: 0).isEmpty)
+        #expect(DoctorEvaluation.evaluateXcode(selectedPath: "/Library/Developer/CommandLineTools", licenseCheckExitStatus: 69).count == 2)
+    }
+
+    @Test func iosRuntimeMustBe26OrNewer() {
+        #expect(DoctorEvaluation.evaluateIOSRuntimes(majorVersions: [18, 27]).isEmpty)
+        #expect(DoctorEvaluation.evaluateIOSRuntimes(majorVersions: [18]).first?.status == .fail)
+        #expect(DoctorEvaluation.evaluateIOSRuntimes(majorVersions: []).first?.status == .fail)
+    }
+
+    @Test func simulatorsNeedTheRelocatedSetAndBothGoldens() {
+        let goldens = ["mac-node golden iPhone 17", "mac-node golden iPad (A16)"]
+        let set = "/Volumes/Build/sims/Devices"
+        #expect(DoctorEvaluation.evaluateSimulators(resolvedDeviceSet: set, isDeviceSetSymlink: true, deviceNames: goldens, goldenNames: goldens).isEmpty)
+        let notMoved = DoctorEvaluation.evaluateSimulators(resolvedDeviceSet: "/Users/builder/Library/Developer/CoreSimulator/Devices", isDeviceSetSymlink: false, deviceNames: [goldens[0]], goldenNames: goldens)
+        #expect(notMoved.count == 2)
+        #expect(details(notMoved).contains("mac-node golden iPad (A16)"))
+    }
+
+    @Test func installedLinksMustResolveIntoLibexec() {
+        let libexec = "/usr/local/libexec/mac-node"
+        let tools = [("/usr/local/bin/mac-run", libexec + "/mac-run"), ("/usr/local/bin/macui", "/tmp/macui")]
+        #expect(DoctorEvaluation.evaluateInstalledLinks(tools, libexecPath: libexec).count == 1)
+    }
+
+    @Test func installedFilesMustBeRootOwnedAndNotWritableByOthers() {
+        func facts(_ path: String, owner: UInt32, mode: Int) -> (path: String, facts: FileFacts?) {
+            (path, FileFacts(path: path, ownerID: owner, permissions: mode))
+        }
+        let problems = DoctorEvaluation.evaluateRootOwnership([
+            facts("/a", owner: 0, mode: 0o755), facts("/b", owner: 502, mode: 0o755),
+            facts("/c", owner: 0, mode: 0o775), facts("/d", owner: 0, mode: 0o757), ("/e", nil),
+        ])
+        #expect(problems.count == 4)
+    }
+
+    @Test func axeVersionMustNameThePin() {
+        #expect(DoctorEvaluation.evaluateAXeVersion("axe \(AXePin.version)").isEmpty)
+        #expect(DoctorEvaluation.evaluateAXeVersion("axe 0.0.1").count == 1)
+    }
+
+    @Test func rrsyncMustUseHomebrewRsync() {
+        #expect(DoctorEvaluation.evaluateRrsync(source: "import os\nRSYNC = '/opt/homebrew/bin/rsync'\n").isEmpty)
+        #expect(DoctorEvaluation.evaluateRrsync(source: "RSYNC = '/usr/bin/rsync'\n").count == 1)
+    }
+
+    @Test func macuiPermissionsNeedBothGrantsAndDisclaim() {
+        #expect(DoctorEvaluation.evaluateMacUIPermissions(MacUIPermissions(accessibility: true, screenRecording: true, responsibility: "disclaimed")).isEmpty)
+        let none = DoctorEvaluation.evaluateMacUIPermissions(MacUIPermissions(accessibility: false, screenRecording: false, responsibility: "inherited"))
+        #expect(none.map(\.status) == [.fail, .fail, .warn])
+    }
+
+    @Test func authorizedKeyMustBeForcedAndRestricted() {
+        let good = #"command="/usr/local/bin/mac-node-dispatch",from="192.168.1.172",restrict ssh-ed25519 AAAASECRET"#
+        #expect(DoctorEvaluation.evaluateAuthorizedKeys(lines: ["ssh-rsa other", good]).isEmpty)
+        let unforced = #"from="192.168.1.172",restrict ssh-ed25519 AAAASECRET"#
+        let problems = DoctorEvaluation.evaluateAuthorizedKeys(lines: [unforced])
+        #expect(problems.first?.status == .fail)
+        #expect(problems.last?.detail == DoctorEvaluation.authorizedKeysEditableNote)
+        #expect(!details(problems).contains("AAAASECRET"))
+        #expect(DoctorEvaluation.evaluateAuthorizedKeys(lines: []).first?.status == .fail)
+        let unrestricted = #"command="/usr/local/bin/mac-node-dispatch",from="192.168.1.172" ssh-ed25519 AAAASECRET"#
+        #expect(DoctorEvaluation.evaluateAuthorizedKeys(lines: [unrestricted]).first?.detail.contains("restrict") == true)
+    }
+
+    @Test func ssdTemperatureWarnsFrom70() {
+        func evaluate(_ celsius: Int?) -> [DoctorProblem] {
+            DoctorEvaluation.evaluateSSDTemperature(celsius: celsius, smartctlExitStatus: 0, disk: "/dev/disk5", smartctlMessage: "")
+        }
+        #expect(evaluate(69).isEmpty)
+        #expect(evaluate(70).first?.status == .warn)
+        #expect(evaluate(nil).first?.status == .warn)
+    }
+
+    @Test func memoryPressureWarnsOnWarningAndCritical() {
+        #expect(DoctorEvaluation.evaluateMemoryPressure(.normal).isEmpty)
+        #expect(DoctorEvaluation.evaluateMemoryPressure(.warning).first?.fix == "Drop to one simulator slot.")
+        #expect(DoctorEvaluation.evaluateMemoryPressure(.critical).first?.status == .warn)
+        #expect(DoctorEvaluation.evaluateMemoryPressure(nil).first?.status == .warn)
+    }
+
+    @Test func freeDiskWarnsBelow150GB() {
+        #expect(DoctorEvaluation.evaluateFreeDisk(freeBytes: 150_000_000_000).isEmpty)
+        #expect(DoctorEvaluation.evaluateFreeDisk(freeBytes: 149_999_999_999).first?.status == .warn)
+    }
+
+    @Test func lastCleanupWarnsAfter26HoursOrWhenMissing() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(DoctorEvaluation.evaluateLastCleanup(lastNightlyRun: now.addingTimeInterval(-25 * 3600), now: now).isEmpty)
+        #expect(DoctorEvaluation.evaluateLastCleanup(lastNightlyRun: now.addingTimeInterval(-27 * 3600), now: now).first?.status == .warn)
+        #expect(DoctorEvaluation.evaluateLastCleanup(lastNightlyRun: nil, now: now).first?.status == .warn)
+    }
+
+    @Test func drainWarnsWhileTheFlagExists() {
+        #expect(DoctorEvaluation.evaluateDrain(isDraining: false).isEmpty)
+        #expect(DoctorEvaluation.evaluateDrain(isDraining: true).first?.fix == "Run 'mac-test drain --resume'.")
+    }
+}
+
+@Suite struct DoctorRunTests {
+    @Test func reportsEveryCheckInOrderWithoutCrashingOnAnEmptyHome() throws {
+        let temporary = FileManager.default.temporaryDirectory.appending(path: "doctor-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+
+        let report = Doctor(paths: MacTestPaths(root: temporary), homeDirectory: temporary).run()
+
+        #expect(report.checks.map(\.name) == [
+            "mac-ip", "build-volume", "folders", "console-user", "screen-awake", "display", "automation-mode",
+            "wifi", "xcode", "ios-runtime", "simulators", "installed-tools", "macui-permissions",
+            "authorized-key", "ssd-temperature", "memory-pressure", "free-disk", "last-cleanup", "drain",
+        ])
+        #expect(report.checks.filter { $0.status == .pass }.allSatisfy { $0.fix.isEmpty })
+        #expect(report.checks.first { $0.name == "authorized-key" }?.status == .warn)
+    }
+}

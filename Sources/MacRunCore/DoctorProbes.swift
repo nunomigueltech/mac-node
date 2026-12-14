@@ -1,0 +1,332 @@
+import Foundation
+
+struct DoctorProbeError: Error, CustomStringConvertible {
+    let description: String
+
+    init(_ description: String) {
+        self.description = description
+    }
+}
+
+struct MountFacts: Equatable {
+    let mountPoint: String
+    let device: String
+    let isOwnershipIgnored: Bool
+    let freeBytes: UInt64
+
+    init(mountPoint: String, device: String, flags: UInt32, freeBytes: UInt64) {
+        self.mountPoint = mountPoint
+        self.device = device
+        self.isOwnershipIgnored = flags & UInt32(MNT_IGNORE_OWNERSHIP) != 0
+        self.freeBytes = freeBytes
+    }
+}
+
+enum SpotlightIndexing: Equatable {
+    case enabled
+    case disabled
+}
+
+struct ConsoleSession: Equatable {
+    let userName: String
+    let isScreenLocked: Bool
+}
+
+enum AutomationMode: Equatable {
+    case withoutAuthentication
+    case requiresAuthentication
+}
+
+struct HardwarePort: Equatable {
+    let name: String
+    let device: String
+    let hardwareAddress: String
+}
+
+struct FileFacts: Equatable {
+    let path: String
+    let ownerID: UInt32
+    let permissions: Int
+}
+
+struct MacUIPermissions: Decodable, Equatable {
+    let accessibility: Bool
+    let screenRecording: Bool
+    let responsibility: String
+}
+
+/// Everything that reads the system: subprocesses, files and `statfs`, and the pure parsers of their output.
+enum DoctorProbe {
+    static let toolTimeoutSeconds: TimeInterval = 20
+
+    // MARK: Subprocesses and files
+
+    static func run(_ executablePath: String, _ arguments: [String]) throws -> ProcessOutput {
+        guard FileManager.default.isExecutableFile(atPath: executablePath) else {
+            throw DoctorProbeError("\(executablePath) is not installed or not executable")
+        }
+        do {
+            return try ProcessRunner.run(executablePath, arguments, timeoutSeconds: toolTimeoutSeconds)
+        } catch {
+            throw DoctorProbeError("\(executablePath) could not be run: \(error.localizedDescription)")
+        }
+    }
+
+    /// Standard output of a command that must exit 0.
+    static func readText(_ executablePath: String, _ arguments: [String]) throws -> String {
+        let output = try run(executablePath, arguments)
+        guard output.exitStatus == 0 else {
+            throw DoctorProbeError(
+                "\(executablePath) exited \(output.exitStatus): \(firstLine(of: output.standardError))")
+        }
+        return String(decoding: output.standardOutput, as: UTF8.self)
+    }
+
+    static func readIPv4Address(of interface: String) throws -> String? {
+        // ipconfig exits 1 and prints nothing when the interface has no address.
+        parseIPv4Address(String(decoding: try run("/usr/sbin/ipconfig", ["getifaddr", interface]).standardOutput, as: UTF8.self))
+    }
+
+    static func readHardwarePorts() throws -> [HardwarePort] {
+        parseHardwarePorts(try readText("/usr/sbin/networksetup", ["-listallhardwareports"]))
+    }
+
+    static func readMount(of path: String) throws -> MountFacts {
+        var info = statfs()
+        guard statfs(path, &info) == 0 else {
+            throw DoctorProbeError("cannot statfs \(path): \(String(cString: strerror(errno)))")
+        }
+        let mountPoint = withUnsafeBytes(of: &info.f_mntonname) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        let device = withUnsafeBytes(of: &info.f_mntfromname) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        return MountFacts(
+            mountPoint: mountPoint, device: device, flags: info.f_flags,
+            freeBytes: UInt64(info.f_bavail) * UInt64(info.f_bsize))
+    }
+
+    /// Creates and removes exactly `probeFile`.
+    static func verifyCanCreateAndRemove(_ probeFile: URL) throws {
+        guard FileManager.default.createFile(atPath: probeFile.path, contents: Data()) else {
+            throw DoctorProbeError("cannot create \(probeFile.path)")
+        }
+        try FileManager.default.removeItem(at: probeFile)
+    }
+
+    /// `nil` when the path does not exist.
+    static func readFileFacts(at path: String) -> FileFacts? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+            let ownerID = attributes[.ownerAccountID] as? NSNumber,
+            let permissions = attributes[.posixPermissions] as? NSNumber
+        else { return nil }
+        return FileFacts(path: path, ownerID: ownerID.uint32Value, permissions: permissions.intValue)
+    }
+
+    static func resolveSymlinks(_ path: String) -> String {
+        URL(filePath: path).resolvingSymlinksInPath().path
+    }
+
+    static func readTextFile(at url: URL) throws -> String {
+        do {
+            return try String(contentsOf: url, encoding: .utf8)
+        } catch {
+            throw DoctorProbeError("cannot read \(url.path): \(error.localizedDescription)")
+        }
+    }
+
+    static func readConsoleOwnerName() throws -> String {
+        let attributes = try FileManager.default.attributesOfItem(atPath: "/dev/console")
+        guard let ownerName = attributes[.ownerAccountName] as? String else {
+            throw DoctorProbeError("cannot read the owner of /dev/console")
+        }
+        return ownerName
+    }
+
+    static func readDeviceNames(inDeviceSet deviceSet: URL) throws -> [String] {
+        let deviceDirectories: [URL]
+        do {
+            deviceDirectories = try FileManager.default.contentsOfDirectory(
+                at: deviceSet, includingPropertiesForKeys: nil)
+        } catch {
+            throw DoctorProbeError("cannot list \(deviceSet.path): \(error.localizedDescription)")
+        }
+        return deviceDirectories.compactMap { deviceDirectory in
+            guard let data = try? Data(contentsOf: deviceDirectory.appending(path: "device.plist")) else { return nil }
+            return parseDeviceName(devicePlist: data)
+        }
+    }
+
+    /// Bundle names such as `iOS 27.2.simruntime` found on disk, without asking CoreSimulator.
+    static func listSimulatorRuntimeBundleNames() -> [String] {
+        let runtimesSubpath = "Library/Developer/CoreSimulator/Profiles/Runtimes"
+        let volumeParents = [
+            "/Library/Developer/CoreSimulator/Volumes",
+            "/private/var/run/com.apple.security.cryptexd/mnt",
+        ]
+        let mountedRuntimeDirectories = volumeParents.flatMap { parent in
+            listDirectory(parent).map { "\(parent)/\($0)/\(runtimesSubpath)" }
+        }
+        let runtimeDirectories = ["/Library/Developer/CoreSimulator/Profiles/Runtimes"] + mountedRuntimeDirectories
+        return runtimeDirectories.flatMap(listDirectory).filter { $0.hasSuffix(".simruntime") }
+    }
+
+    private static func listDirectory(_ path: String) -> [String] {
+        (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []
+    }
+
+    static func readMacUIPermissions(prompting: Bool) throws -> MacUIPermissions {
+        let macui = try ExecutableLocation.currentExecutableDirectory().appending(path: "macui").path
+        if prompting {
+            _ = try run(macui, ["permissions", "--prompt"])
+        }
+        return try parseMacUIPermissions(try readText(macui, ["permissions"]))
+    }
+
+    // MARK: Pure parsers
+
+    static func firstLine(of data: Data) -> String {
+        String(decoding: data, as: UTF8.self).split(separator: "\n").first.map(String.init) ?? "no message"
+    }
+
+    /// The address printed by `ipconfig getifaddr`, `nil` when the interface has none.
+    static func parseIPv4Address(_ ipconfigOutput: String) -> String? {
+        let address = ipconfigOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        return address.isEmpty ? nil : address
+    }
+
+    static func parseSpotlightIndexing(_ mdutilOutput: String) -> SpotlightIndexing? {
+        if mdutilOutput.contains("Indexing disabled") { return .disabled }
+        if mdutilOutput.contains("Indexing enabled") { return .enabled }
+        return nil
+    }
+
+    /// Integer settings of `pmset -g`, for example `["sleep": 0, "displaysleep": 0]`.
+    static func parsePmsetSettings(_ pmsetOutput: String) -> [String: Int] {
+        var settings: [String: Int] = [:]
+        for line in pmsetOutput.split(separator: "\n") {
+            let words = line.split(separator: " ", omittingEmptySubsequences: true)
+            if words.count >= 2, let value = Int(words[1]) {
+                settings[String(words[0])] = value
+            }
+        }
+        return settings
+    }
+
+    /// The session on the console in the plist of `ioreg -n Root -d1 -a`; `nil` when nobody is on the console.
+    static func parseConsoleSession(ioregPlist: Data) throws -> ConsoleSession? {
+        guard let root = try? PropertyListSerialization.propertyList(from: ioregPlist, format: nil) as? [String: Any]
+        else { throw DoctorProbeError("ioreg did not print a property list") }
+        let sessions = root["IOConsoleUsers"] as? [[String: Any]] ?? []
+        guard let onConsole = sessions.first(where: { $0["kCGSSessionOnConsoleKey"] as? Bool == true }) else {
+            return nil
+        }
+        return ConsoleSession(
+            userName: onConsole["kCGSSessionUserNameKey"] as? String ?? "unknown",
+            isScreenLocked: onConsole["CGSSessionScreenIsLocked"] as? Bool ?? false)
+    }
+
+    /// Resolution strings of every connected display in `system_profiler SPDisplaysDataType -json`.
+    static func parseDisplayResolutions(systemProfilerJSON: Data) throws -> [String] {
+        let resolutionKeys = ["_spdisplays_resolution", "_spdisplays_pixels", "spdisplays_pixelresolution"]
+        guard let root = try? JSONSerialization.jsonObject(with: systemProfilerJSON) as? [String: Any],
+            let adapters = root["SPDisplaysDataType"] as? [[String: Any]]
+        else { throw DoctorProbeError("system_profiler printed unexpected JSON") }
+        let displays = adapters.flatMap { $0["spdisplays_ndrvs"] as? [[String: Any]] ?? [] }
+        return displays.map { display in
+            resolutionKeys.compactMap { display[$0] as? String }.joined(separator: " / ")
+        }
+    }
+
+    static func parseAutomationMode(_ automationmodetoolOutput: String) -> AutomationMode? {
+        let text = automationmodetoolOutput.lowercased()
+        if text.contains("does not require user authentication") { return .withoutAuthentication }
+        if text.contains("requires user authentication") { return .requiresAuthentication }
+        return nil
+    }
+
+    /// Entries of `networksetup -listallhardwareports`.
+    static func parseHardwarePorts(_ networksetupOutput: String) -> [HardwarePort] {
+        networksetupOutput.components(separatedBy: "\n\n").compactMap { block in
+            let fields = block.split(separator: "\n").reduce(into: [String: String]()) { fields, line in
+                let parts = line.split(separator: ":", maxSplits: 1)
+                if parts.count == 2 { fields[String(parts[0])] = parts[1].trimmingCharacters(in: .whitespaces) }
+            }
+            guard let name = fields["Hardware Port"], let device = fields["Device"],
+                let address = fields["Ethernet Address"]
+            else { return nil }
+            return HardwarePort(name: name, device: device, hardwareAddress: address)
+        }
+    }
+
+    /// The `ether` address in `ifconfig <interface>` output.
+    static func parseEtherAddress(_ ifconfigOutput: String) -> String? {
+        for line in ifconfigOutput.split(separator: "\n") {
+            let words = line.split(whereSeparator: \.isWhitespace)
+            if words.count >= 2, words[0] == "ether" { return String(words[1]) }
+        }
+        return nil
+    }
+
+    /// The major version in a bundle name such as `iOS 27.2.simruntime`; `nil` for other platforms.
+    static func parseIOSRuntimeMajorVersion(bundleName: String) -> Int? {
+        let prefix = "iOS "
+        guard bundleName.hasPrefix(prefix), bundleName.hasSuffix(".simruntime") else { return nil }
+        let version = bundleName.dropFirst(prefix.count).dropLast(".simruntime".count)
+        return version.split(separator: ".").first.flatMap { Int($0) }
+    }
+
+    static func parseDeviceName(devicePlist: Data) -> String? {
+        let plist = try? PropertyListSerialization.propertyList(from: devicePlist, format: nil) as? [String: Any]
+        return plist?["name"] as? String
+    }
+
+    static func parseMacUIPermissions(_ macuiOutput: String) throws -> MacUIPermissions {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        do {
+            return try decoder.decode(MacUIPermissions.self, from: Data(macuiOutput.utf8))
+        } catch {
+            throw DoctorProbeError("macui permissions printed unexpected output: \(error)")
+        }
+    }
+
+    /// `/dev/disk5s1` becomes `/dev/disk5`; `nil` for anything that is not a disk device.
+    static func wholeDiskDevice(ofMountDevice mountDevice: String) -> String? {
+        let prefix = "/dev/disk"
+        guard mountDevice.hasPrefix(prefix) else { return nil }
+        let digits = mountDevice.dropFirst(prefix.count).prefix(while: \.isNumber)
+        return digits.isEmpty ? nil : prefix + digits
+    }
+
+    /// The drive temperature in `smartctl -A` output, for NVMe (`Temperature: 37 Celsius`) and
+    /// SATA (`194 Temperature_Celsius ... - 35 (Min/Max 20/45)`) drives.
+    static func parseSmartctlTemperatureCelsius(_ smartctlOutput: String) -> Int? {
+        for line in smartctlOutput.split(separator: "\n") {
+            let words = line.split(separator: " ", omittingEmptySubsequences: true)
+            if words.count >= 3, words[0] == "Temperature:", words[2] == "Celsius" { return Int(words[1]) }
+            if words.count >= 10, words[1].hasSuffix("Temperature_Celsius") || words[1] == "Airflow_Temperature_Cel" {
+                return Int(words[9])
+            }
+        }
+        return nil
+    }
+
+    /// The time of the newest `schedule=nightly dry_run=false` line of `gc.log`.
+    static func parseLastNightlyCleanup(gcLog: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        return gcLog.split(separator: "\n")
+            .filter { $0.contains("schedule=nightly dry_run=false") }
+            .compactMap { $0.split(separator: " ").first.flatMap { formatter.date(from: String($0)) } }
+            .max()
+    }
+
+    /// The option field of an `authorized_keys` line: everything before the first space outside quotes.
+    static func authorizedKeyOptions(of line: String) -> String {
+        var isInsideQuotes = false
+        var options = ""
+        for character in line {
+            if character == "\"" { isInsideQuotes.toggle() }
+            if character == " " && !isInsideQuotes { break }
+            options.append(character)
+        }
+        return options
+    }
+}
