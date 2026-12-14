@@ -1,0 +1,188 @@
+# Template for a client repo: copy it to .github/workflows/mac.yml and set the three values under env.
+#
+# Every heavy step goes through /usr/local/bin/mac-run on the Mac mini, so CI shares one queue with the agents.
+# The runner is a user of the Mac itself and calls mac-run directly, not over SSH.
+#   push                 build and package tests
+#   pull_request         macOS UI tests and iOS simulator UI tests
+#   schedule (04:30)     a clean build, an hour after the 03:00 cleanup wipes the CI build folders
+#   workflow_dispatch    all three jobs
+name: mac
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "30 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The folder inside the repository that holds the Xcode project or workspace. Leave empty when it is the repository root.
+  PROJECT_SUBDIR: apple
+  # The shared scheme to build and test.
+  SCHEME: MyApp
+  # The folder inside the repository that holds the Swift package. Leave empty when the repository has none.
+  PACKAGE_SUBDIR: apple/MyKit
+
+jobs:
+  build:
+    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, mac-builder]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build for macOS and the iOS simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          # bash on macOS is 3.2: an empty array expands to nothing only with the ${array[@]+...} form used below.
+          mac_run=/usr/local/bin/mac-run
+          trap 'cancel_job' INT TERM
+
+          cancel_job() {
+            if [ -n "${job_id:-}" ]; then "$mac_run" cancel "$job_id" > /dev/null || true; fi
+            exit 1
+          }
+
+          # Copies the checkout into the workspace; sets workspace_id.
+          prepare_workspace() {
+            # plutil reads JSON from stdin on macOS 12 and later.
+            init_json=$("$mac_run" workspace-init --source-path "$GITHUB_WORKSPACE" --client ci)
+            workspace_id=$(printf '%s' "$init_json" | /usr/bin/plutil -extract workspace_id raw -o - -)
+            src_path=$(printf '%s' "$init_json" | /usr/bin/plutil -extract src_path raw -o - -)
+            /opt/homebrew/bin/rsync -a --delete \
+              --exclude=.git --exclude=.claude/worktrees '--exclude=.env*' '--exclude=*.pem' '--exclude=*.p12' \
+              '--exclude=*.key' '--exclude=id_*' --exclude=DerivedData --exclude=.build --exclude=build/ \
+              --exclude=node_modules \
+              "$GITHUB_WORKSPACE/" "/Volumes/Build/mac-test/workspaces/$src_path"
+          }
+
+          # Runs one job to the end: submit, follow, and always print the results. Exit code: the job's.
+          run_job() {
+            submit_json=$("$mac_run" submit --workspace "$workspace_id" --client ci "$@")
+            job_id=$(printf '%s' "$submit_json" | /usr/bin/plutil -extract job_id raw -o - -)
+            job_exit=0
+            # Followed in the background so that a cancelled workflow can run the trap while waiting.
+            "$mac_run" job "$job_id" --follow &
+            wait "$!" || job_exit=$?
+            "$mac_run" results "$job_id" || true
+            job_id=
+            return "$job_exit"
+          }
+
+          prepare_workspace
+
+          if [ -n "$PACKAGE_SUBDIR" ]; then
+            run_job --action test --kind package --platform macos --subdir "$PACKAGE_SUBDIR"
+          fi
+
+          subdir_args=()
+          if [ -n "$PROJECT_SUBDIR" ]; then subdir_args=(--subdir "$PROJECT_SUBDIR"); fi
+          run_job --action build --platform macos --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"}
+          run_job --action build --platform ios-sim --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"}
+
+  ui-macos:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, mac-builder]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: macOS UI tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mac_run=/usr/local/bin/mac-run
+          trap 'cancel_job' INT TERM
+
+          cancel_job() {
+            if [ -n "${job_id:-}" ]; then "$mac_run" cancel "$job_id" > /dev/null || true; fi
+            exit 1
+          }
+
+          prepare_workspace() {
+            # plutil reads JSON from stdin on macOS 12 and later.
+            init_json=$("$mac_run" workspace-init --source-path "$GITHUB_WORKSPACE" --client ci)
+            workspace_id=$(printf '%s' "$init_json" | /usr/bin/plutil -extract workspace_id raw -o - -)
+            src_path=$(printf '%s' "$init_json" | /usr/bin/plutil -extract src_path raw -o - -)
+            /opt/homebrew/bin/rsync -a --delete \
+              --exclude=.git --exclude=.claude/worktrees '--exclude=.env*' '--exclude=*.pem' '--exclude=*.p12' \
+              '--exclude=*.key' '--exclude=id_*' --exclude=DerivedData --exclude=.build --exclude=build/ \
+              --exclude=node_modules \
+              "$GITHUB_WORKSPACE/" "/Volumes/Build/mac-test/workspaces/$src_path"
+          }
+
+          run_job() {
+            submit_json=$("$mac_run" submit --workspace "$workspace_id" --client ci "$@")
+            job_id=$(printf '%s' "$submit_json" | /usr/bin/plutil -extract job_id raw -o - -)
+            job_exit=0
+            # Followed in the background so that a cancelled workflow can run the trap while waiting.
+            "$mac_run" job "$job_id" --follow &
+            wait "$!" || job_exit=$?
+            "$mac_run" results "$job_id" || true
+            job_id=
+            return "$job_exit"
+          }
+
+          prepare_workspace
+          subdir_args=()
+          if [ -n "$PROJECT_SUBDIR" ]; then subdir_args=(--subdir "$PROJECT_SUBDIR"); fi
+          run_job --action test --kind ui --platform macos --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"}
+
+  ui-ios:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, mac-builder]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: iOS simulator UI tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mac_run=/usr/local/bin/mac-run
+          trap 'cancel_job' INT TERM
+
+          cancel_job() {
+            if [ -n "${job_id:-}" ]; then "$mac_run" cancel "$job_id" > /dev/null || true; fi
+            exit 1
+          }
+
+          prepare_workspace() {
+            # plutil reads JSON from stdin on macOS 12 and later.
+            init_json=$("$mac_run" workspace-init --source-path "$GITHUB_WORKSPACE" --client ci)
+            workspace_id=$(printf '%s' "$init_json" | /usr/bin/plutil -extract workspace_id raw -o - -)
+            src_path=$(printf '%s' "$init_json" | /usr/bin/plutil -extract src_path raw -o - -)
+            /opt/homebrew/bin/rsync -a --delete \
+              --exclude=.git --exclude=.claude/worktrees '--exclude=.env*' '--exclude=*.pem' '--exclude=*.p12' \
+              '--exclude=*.key' '--exclude=id_*' --exclude=DerivedData --exclude=.build --exclude=build/ \
+              --exclude=node_modules \
+              "$GITHUB_WORKSPACE/" "/Volumes/Build/mac-test/workspaces/$src_path"
+          }
+
+          run_job() {
+            submit_json=$("$mac_run" submit --workspace "$workspace_id" --client ci "$@")
+            job_id=$(printf '%s' "$submit_json" | /usr/bin/plutil -extract job_id raw -o - -)
+            job_exit=0
+            # Followed in the background so that a cancelled workflow can run the trap while waiting.
+            "$mac_run" job "$job_id" --follow &
+            wait "$!" || job_exit=$?
+            "$mac_run" results "$job_id" || true
+            job_id=
+            return "$job_exit"
+          }
+
+          prepare_workspace
+          subdir_args=()
+          if [ -n "$PROJECT_SUBDIR" ]; then subdir_args=(--subdir "$PROJECT_SUBDIR"); fi
+          run_job --action test --kind ui --platform ios-sim --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"}
