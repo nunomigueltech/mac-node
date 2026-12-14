@@ -8,6 +8,9 @@ let package = Package(
         .target(name: "MacRunCore"),
         .executableTarget(name: "mac-run", dependencies: ["MacRunCore"]),
         .testTarget(name: "MacRunCoreTests", dependencies: ["MacRunCore"]),
+        .target(name: "DispatchCore", dependencies: ["MacRunCore"]),
+        .executableTarget(name: "mac-node-dispatch", dependencies: ["DispatchCore"]),
+        .testTarget(name: "DispatchCoreTests", dependencies: ["DispatchCore"]),
     ],
     swiftLanguageModes: [.v6]
 )
