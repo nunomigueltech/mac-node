@@ -59,19 +59,23 @@ public struct ResultSummary: Codable, Equatable, Sendable {
     public var logExcerpt: [String]
     /// Paths relative to the job's results directory.
     public var failureScreenshots: [String]
+    /// JPEG previews of the failure screenshots, relative to the results directory; nil when there are none.
+    public var failurePreviews: [String]?
 
     public init(
         counts: TestCounts? = nil,
         failures: [TestFailure] = [],
         buildErrors: [BuildIssue] = [],
         logExcerpt: [String] = [],
-        failureScreenshots: [String] = []
+        failureScreenshots: [String] = [],
+        failurePreviews: [String]? = nil
     ) {
         self.counts = counts
         self.failures = failures
         self.buildErrors = buildErrors
         self.logExcerpt = logExcerpt
         self.failureScreenshots = failureScreenshots
+        self.failurePreviews = failurePreviews
     }
 
     enum CodingKeys: String, CodingKey {
@@ -79,6 +83,7 @@ public struct ResultSummary: Codable, Equatable, Sendable {
         case buildErrors = "build_errors"
         case logExcerpt = "log_excerpt"
         case failureScreenshots = "failure_screenshots"
+        case failurePreviews = "failure_previews"
     }
 }
 

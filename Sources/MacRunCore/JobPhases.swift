@@ -234,7 +234,15 @@ extension JobExecution {
                         XcresultTool.xcrunPath, XcresultTool.testsArguments(bundle: resultBundle)))
             } ?? []
         summary.failureScreenshots = exportFailureScreenshots(resultBundle: resultBundle)
+        summary.failurePreviews = makeFailurePreviews(for: summary.failureScreenshots)
         return summary
+    }
+
+    private func makeFailurePreviews(for screenshots: [String]) -> [String]? {
+        let previews = attempt("create failure previews") {
+            FailurePreviews.make(forAttachments: screenshots, in: resultsDirectory, onSkippedAttachment: log)
+        }
+        return previews?.isEmpty == false ? previews : nil
     }
 
     private func exportFailureScreenshots(resultBundle: URL) -> [String] {

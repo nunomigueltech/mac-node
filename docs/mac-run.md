@@ -342,13 +342,15 @@ All files are written atomically as JSON with sorted keys and ISO 8601 dates. Cl
   "failures": [ { "test": "Class/testName()", "target": "AppTests", "message": "...", "file": "File.swift", "line": 12 } ],
   "build_errors": [ { "message": "...", "file": "File.swift", "line": 3 } ],
   "log_excerpt": [ "line", "line" ],
-  "failure_screenshots": [ "attachments/shot.png" ]
+  "failure_screenshots": [ "attachments/shot.png" ],
+  "failure_previews": [ "attachments/previews/1.jpg" ]
 }
 ```
 
 - `counts` is omitted when no tests ran (build jobs, or a test job that failed before testing).
 - In `failures`, `target`, `file`, `line` are optional; in `build_errors`, `file` and `line` are optional.
 - `failure_screenshots` are paths relative to the results directory. For UI tests these are usually screen recordings (`.mp4`), since Xcode records the screen during UI tests; images (`.png`, `.jpg`, `.heic`) appear when a test attaches them.
+- `failure_previews` are JPEG previews of the first failure screenshots, at most 4, long edge at most 1024 pixels (the last frame for recordings), as paths relative to the results directory. Omitted when there are none.
 
 ## Resources and locking
 
