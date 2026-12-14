@@ -34,7 +34,7 @@ const startJobShape = {
   path: z.string().describe(pathDescription),
   platform: platformSchema.describe("macos builds for the Mac itself; ios-sim builds for the iOS simulator."),
   scheme: z.string().optional().describe("Xcode scheme; omit to let the Mac choose."),
-  device: z.string().optional().describe("Simulator device name for ios-sim; omit to use the default."),
+  device: z.string().optional().describe("ios-sim only: \"iphone\" (default) or \"ipad\" for the standard simulators, or any simulator model name the Mac supports, e.g. \"iPhone 16e\". Each run gets its own copy of the device, deleted afterwards."),
 };
 
 interface PollMemory {
@@ -75,7 +75,7 @@ export function createMacNodeServer(node: MacNode): McpServer {
   server.registerTool(
     "mac_status",
     {
-      description: `Shows whether the Mac mini build node is reachable, its resources (simulator, UI-test lock), queued and running jobs, free disk space, Xcode version and Wi-Fi signal. If the Mac is unreachable this returns reachable: false with a reason (not an error): wait and retry, or do other work. ${retryAdvice}`,
+      description: `Shows whether the Mac mini build node is reachable, its resources (simulator, UI-test lock), queued and running jobs, free disk space, Xcode version, Wi-Fi signal and memory pressure. If the Mac is unreachable this returns reachable: false with a reason (not an error): wait and retry, or do other work. ${retryAdvice}`,
       inputSchema: z.object({}),
     },
     respondTo(async () => {
@@ -89,6 +89,7 @@ export function createMacNodeServer(node: MacNode): McpServer {
           disk_free_bytes: status.disk_free_bytes,
           xcode_version: status.xcode_version,
           wifi: status.wifi,
+          memory_pressure: status.memory_pressure,
         };
       } catch (error) {
         if (error instanceof MacUnreachableError) return { reachable: false, reason: error.reason };

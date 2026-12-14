@@ -126,12 +126,15 @@ export interface WifiStatus {
   transmit_rate_mbps: number;
 }
 
+export type MemoryPressure = "normal" | "warning" | "critical";
+
 export interface StatusResult {
   resources: ResourceStatus[];
   jobs: QueuedJob[];
   disk_free_bytes: number;
   xcode_version: string | null;
   wifi: WifiStatus | null;
+  memory_pressure: MemoryPressure | null;
 }
 
 export interface SubmitRequest {

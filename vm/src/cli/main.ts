@@ -54,6 +54,8 @@ const usage = `Usage:
   mac-test test <path> --kind package|unit|ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]...
   mac-test --help
 
+--device (ios-sim): iphone (default), ipad, or a simulator model name such as "iPhone 16e"; each run uses its own copy, deleted afterwards.
+
 Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait limit, 4 Mac unreachable,
 5 cancelled, 64 usage error, 65 invalid input, 70 error, 130 interrupted.`;
 
@@ -220,6 +222,7 @@ function printStatusSummary(status: StatusResult, io: CliIo): void {
       ? "Wi-Fi: not connected"
       : `Wi-Fi: RSSI ${status.wifi.rssi_dbm} dBm, ${status.wifi.transmit_rate_mbps} Mbit/s`,
   );
+  io.out(`Memory pressure: ${status.memory_pressure ?? "unknown"}`);
 }
 
 const interrupted = Symbol("interrupted");
