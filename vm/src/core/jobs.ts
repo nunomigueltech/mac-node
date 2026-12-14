@@ -5,10 +5,11 @@ import { requireJobId } from "./ids.ts";
 import {
   createMacRunClient,
   defaultRunMacRun,
+  isTerminalState,
+  jobCallMarginSeconds,
   type Action,
   type CancelResult,
   type JobResult,
-  type JobState,
   type MacRunClient,
   type Platform,
   type ResultsResult,
@@ -29,9 +30,6 @@ import {
 } from "./sync.ts";
 
 const rsyncTimeoutMs = 30 * 60 * 1000;
-/** The mac-run client allows this much beyond the remote wait before it gives up on a `job` call. */
-const jobCallMarginSeconds = 15;
-const terminalStates: JobState[] = ["finished", "failed", "cancelled"];
 
 export interface MacNode {
   macRun: MacRunClient;
@@ -165,7 +163,7 @@ export async function pollJob(
 export async function fetchResults(node: MacNode, jobId: string, options: CallOptions): Promise<FetchedResults> {
   requireJobId(jobId);
   const results = await retryWhileMacUnreachable(node, options, () => node.macRun.results(jobId));
-  if (!terminalStates.includes(results.state) || results.results_directory === undefined) {
+  if (!isTerminalState(results.state) || results.results_directory === undefined) {
     return { results, failureScreenshots: [] };
   }
 

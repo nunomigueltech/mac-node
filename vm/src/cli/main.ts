@@ -13,7 +13,7 @@ import {
   type MacNode,
   type StartJobRequest,
 } from "../core/jobs.ts";
-import type { JobOutcome, JobResult, JobState, Platform, StatusResult, TestKind } from "../core/mac-run.ts";
+import { isTerminalState, type JobOutcome, type JobResult, type Platform, type StatusResult, type TestKind } from "../core/mac-run.ts";
 
 export interface CliIo {
   node: MacNode;
@@ -45,7 +45,6 @@ const resultsDeadlineMs = 120_000;
 const cancelDeadlineMs = 30_000;
 const giveUpAfterUnreachableMs = 10 * 60_000;
 
-const terminalStates: JobState[] = ["finished", "failed", "cancelled"];
 const platforms = ["macos", "ios-sim"] as const;
 const testKinds = ["package", "unit", "ui", "all"] as const;
 
@@ -317,7 +316,7 @@ async function followJob(jobId: string, io: CliIo): Promise<JobResult | typeof i
       lastProgressLine = progressLine;
       io.out(`${formatLocalTime(node.now())} ${progressLine}`);
     }
-    if (terminalStates.includes(job.state)) {
+    if (isTerminalState(job.state)) {
       return job;
     }
   }

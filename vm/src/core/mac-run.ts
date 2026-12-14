@@ -4,6 +4,12 @@ import { runMacRun } from "./remote.ts";
 // Types mirror the JSON in docs/mac-run.md, including its snake_case names. Dates are ISO 8601 strings.
 
 export type JobState = "queued" | "waiting_for_lock" | "building" | "testing" | "finished" | "failed" | "cancelled";
+
+const terminalStates: readonly JobState[] = ["finished", "failed", "cancelled"];
+
+export function isTerminalState(state: JobState): boolean {
+  return terminalStates.includes(state);
+}
 export type JobOutcome = "passed" | "tests_failed" | "build_failed" | "lock_timeout" | "cancelled" | "error";
 export type Action = "build" | "test";
 export type Platform = "macos" | "ios-sim";
@@ -156,7 +162,8 @@ const quickCallTimeoutMs = 30_000;
 const statusTimeoutMs = 20_000;
 const submitTimeoutMs = 60_000;
 const cancelTimeoutMs = 40_000;
-const jobCallMarginMs = 15_000;
+/** How much longer than its remote wait a `job` call may take before it counts as unreachable. */
+export const jobCallMarginSeconds = 15;
 
 export function createMacRunClient(run: RunMacRun) {
   async function call<Result>(subcommand: string, args: string[], timeoutMs: number): Promise<Result> {
@@ -202,7 +209,7 @@ export function createMacRunClient(run: RunMacRun) {
         "--log-offset", String(logOffset),
         "--max-log-bytes", String(maxLogBytes),
       ];
-      return call<JobResult>("job", args, waitSeconds * 1000 + jobCallMarginMs);
+      return call<JobResult>("job", args, (waitSeconds + jobCallMarginSeconds) * 1000);
     },
 
     results(jobId: string) {

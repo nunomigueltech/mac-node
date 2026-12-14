@@ -13,13 +13,12 @@ import {
   type MacNode,
   type StartJobRequest,
 } from "../core/jobs.ts";
-import type { JobState } from "../core/mac-run.ts";
+import { jobCallMarginSeconds, type JobState } from "../core/mac-run.ts";
 
 const startCallBudgetMs = 60_000;
 const finishCallBudgetMs = 50_000;
-/** MCP clients such as Codex time a tool call out after 60 s; the wait plus the 15 s call margin must stay below that. */
+/** MCP clients such as Codex time a tool call out after 60 s; the wait plus the job call margin must stay below that. */
 const maxEffectiveWaitSeconds = 40;
-const callMarginSeconds = 15;
 const maxLogBytesPerPoll = 16384;
 
 const pathDescription =
@@ -145,7 +144,7 @@ export function createMacNodeServer(node: MacNode): McpServer {
           node,
           jobId,
           { waitSeconds: effectiveWaitSeconds, logOffset: memory.logOffset, maxLogBytes: maxLogBytesPerPoll },
-          { deadlineMs: node.now() + (effectiveWaitSeconds + callMarginSeconds) * 1000 },
+          { deadlineMs: node.now() + (effectiveWaitSeconds + jobCallMarginSeconds) * 1000 },
         );
         memory.logOffset = job.log_offset;
         memory.lastKnownState = job.state;
