@@ -1,0 +1,97 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { InternalError } from "../src/core/errors.ts";
+import { createMacRunClient } from "../src/core/mac-run.ts";
+
+function createRecordingClient(stdout: string) {
+  const calls: { words: readonly string[]; timeoutMs: number }[] = [];
+  const client = createMacRunClient(async (words, timeoutMs) => {
+    calls.push({ words, timeoutMs });
+    return stdout;
+  });
+  return { client, calls };
+}
+
+test("submitPassesEveryOptionAsSeparateWords", async () => {
+  const { client, calls } = createRecordingClient('{"job_id":"j","workspace_id":"w","state":"queued"}');
+
+  const result = await client.submit({
+    workspaceId: "1a2b3c4d5e6f7a8b",
+    action: "test",
+    platform: "ios-sim",
+    kind: "ui",
+    subdir: "App Dir",
+    scheme: "My App",
+    device: "iPhone 17",
+    only: ["AppTests/Login", "AppTests/Logout/testOut()"],
+  });
+
+  assert.equal(result.state, "queued");
+  assert.deepEqual(calls[0], {
+    words: [
+      "submit", "--workspace", "1a2b3c4d5e6f7a8b", "--action", "test", "--platform", "ios-sim",
+      "--kind", "ui", "--subdir", "App Dir", "--scheme", "My App", "--device", "iPhone 17",
+      "--only", "AppTests/Login", "--only", "AppTests/Logout/testOut()",
+    ],
+    timeoutMs: 60_000,
+  });
+});
+
+test("submitOmitsOptionsThatAreNotGiven", async () => {
+  const { client, calls } = createRecordingClient("{}");
+
+  await client.submit({ workspaceId: "1a2b3c4d5e6f7a8b", action: "build", platform: "macos" });
+
+  assert.deepEqual(calls[0]?.words, [
+    "submit", "--workspace", "1a2b3c4d5e6f7a8b", "--action", "build", "--platform", "macos",
+  ]);
+});
+
+test("jobWaitsLongerThanTheServerWaits", async () => {
+  const { client, calls } = createRecordingClient('{"job_id":"20260131-140309-a1b2c3","log":"x"}');
+
+  const result = await client.job("20260131-140309-a1b2c3", { waitSeconds: 20, logOffset: 4096, maxLogBytes: 65536 });
+
+  assert.equal(result.log, "x");
+  assert.deepEqual(calls[0], {
+    words: [
+      "job", "20260131-140309-a1b2c3",
+      "--wait-seconds", "20", "--log-offset", "4096", "--max-log-bytes", "65536",
+    ],
+    timeoutMs: 35_000,
+  });
+});
+
+test("workspaceInitAddsBranchOnlyWhenGiven", async () => {
+  const { client, calls } = createRecordingClient("{}");
+
+  await client.workspaceInit({ sourcePath: "/home/a/app" });
+  await client.workspaceInit({ sourcePath: "/home/a/app", branch: "main" });
+
+  assert.deepEqual(calls.map((call) => call.words), [
+    ["workspace-init", "--source-path", "/home/a/app"],
+    ["workspace-init", "--source-path", "/home/a/app", "--branch", "main"],
+  ]);
+  assert.equal(calls[0]?.timeoutMs, 30_000);
+});
+
+test("resultsCancelAndStatusUseTheirTimeouts", async () => {
+  const { client, calls } = createRecordingClient("{}");
+
+  await client.results("20260131-140309-a1b2c3");
+  await client.cancel("20260131-140309-a1b2c3");
+  await client.status();
+
+  assert.deepEqual(calls, [
+    { words: ["results", "20260131-140309-a1b2c3"], timeoutMs: 30_000 },
+    { words: ["cancel", "20260131-140309-a1b2c3"], timeoutMs: 40_000 },
+    { words: ["status"], timeoutMs: 30_000 },
+  ]);
+});
+
+test("rejectsOutputThatIsNotAJsonObject", async () => {
+  for (const stdout of ["usage: mac-run", "[1]", "null", ""]) {
+    const { client } = createRecordingClient(stdout);
+    await assert.rejects(client.status(), InternalError);
+  }
+});
