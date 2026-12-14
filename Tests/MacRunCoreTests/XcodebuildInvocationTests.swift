@@ -81,7 +81,7 @@ import Testing
 
         #expect(arguments == [
             "test-without-building", "-xctestrun", "/job/App.xctestrun", "-destination", "id=U",
-            "-resultBundlePath", "/job/build.xcresult",
+            "-resultBundlePath", "/job/build.xcresult", "-collect-test-diagnostics", "never",
             "-only-testing:T/A", "-only-testing:T/B", "-skip-testing:T/C",
             "-parallel-testing-enabled", "NO",
         ])
@@ -94,7 +94,7 @@ import Testing
 
         #expect(arguments == [
             "test-without-building", "-xctestrun", "/job/App.xctestrun", "-destination", "id=U",
-            "-resultBundlePath", "/job/build.xcresult",
+            "-resultBundlePath", "/job/build.xcresult", "-collect-test-diagnostics", "never",
         ])
     }
 

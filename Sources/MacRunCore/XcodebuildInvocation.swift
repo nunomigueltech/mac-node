@@ -75,6 +75,9 @@ public enum XcodebuildInvocation {
             "-xctestrun", xctestrun.path(percentEncoded: false),
             "-destination", destination,
             "-resultBundlePath", resultBundle.path(percentEncoded: false),
+            // On failure xcodebuild otherwise runs `simctl diagnose` / `log collect`, which stalls for
+            // up to 10 minutes for a non-admin user.
+            "-collect-test-diagnostics", "never",
         ]
         let serialFlags = isSerial ? ["-parallel-testing-enabled", "NO"] : []
         return base
