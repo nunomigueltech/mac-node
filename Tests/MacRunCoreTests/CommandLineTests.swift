@@ -254,7 +254,7 @@ private struct Fixture {
     let launchedJobs = LaunchRecorder()
     var macRun: MacRun
 
-    init(launchError: Error? = nil) throws {
+    init(launchError: Error? = nil, wifiStatus: WifiStatus? = nil) throws {
         root = try makeTemporaryDirectory()
         paths = MacTestPaths(root: root)
         let recorder = launchedJobs
@@ -267,7 +267,8 @@ private struct Fixture {
                     recorder.record(id)
                 },
                 stop: { _, _ in }
-            )
+            ),
+            readWifiStatus: { wifiStatus }
         )
     }
 
@@ -511,6 +512,7 @@ struct ResultsCommandTests {
 
         let output = try fixture.json(["results", id.rawValue])
 
+        #expect(output["workspace_id"] as? String == workspaceID)
         #expect(output["state"] as? String == "finished")
         #expect(output["outcome"] as? String == "tests_failed")
         #expect(output["exit_code"] as? Int == 1)
@@ -612,5 +614,21 @@ struct StatusCommandTests {
         #expect(jobs[0]["submitted_at"] as? String == "2023-11-14T22:13:20Z")
         #expect((output["disk_free_bytes"] as? Int ?? 0) > 0)
         #expect(output.keys.contains("xcode_version"))
+    }
+
+    @Test func reportsWifiSignalWhenAssociated() throws {
+        let fixture = try Fixture(wifiStatus: WifiStatus(rssiDbm: -25, noiseDbm: -95, transmitRateMbps: 2401))
+
+        let wifi = try #require(try fixture.json(["status"])["wifi"] as? [String: Any])
+
+        #expect(wifi["rssi_dbm"] as? Int == -25)
+        #expect(wifi["noise_dbm"] as? Int == -95)
+        #expect(wifi["transmit_rate_mbps"] as? Double == 2401)
+    }
+
+    @Test func reportsNullWifiWithoutAssociation() throws {
+        let fixture = try Fixture(wifiStatus: nil)
+
+        #expect(try fixture.json(["status"])["wifi"] is NSNull)
     }
 }

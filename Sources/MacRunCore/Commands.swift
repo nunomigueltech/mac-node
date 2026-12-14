@@ -33,6 +33,7 @@ struct MacRun {
     let paths: MacTestPaths
     let clock: @Sendable () -> Date
     let jobLaunching: JobLaunching
+    let readWifiStatus: @Sendable () -> WifiStatus?
 
     private var jobStore: JobStore { JobStore(paths: paths) }
     private var workspaceStore: WorkspaceStore { WorkspaceStore(paths: paths) }
@@ -162,7 +163,7 @@ struct MacRun {
     private func showResults(_ id: JobID) throws -> ResultsOutput {
         let status = try jobStore.readStatus(id, now: clock())
         var output = ResultsOutput(
-            jobID: id.rawValue, state: status.state, outcome: status.outcome, exitCode: status.exitCode,
+            jobID: id.rawValue, workspaceID: try jobStore.readRequest(id).workspaceID, state: status.state, outcome: status.outcome, exitCode: status.exitCode,
             resultsDirectory: nil, summary: nil
         )
         guard status.state.isTerminal, let result = try jobStore.readResult(id) else { return output }
@@ -236,7 +237,8 @@ struct MacRun {
             resources: resources,
             jobs: try listQueuedJobs(),
             diskFreeBytes: try readFreeDiskBytes(),
-            xcodeVersion: readXcodeVersion()
+            xcodeVersion: readXcodeVersion(),
+            wifi: readWifiStatus()
         )
     }
 
@@ -295,7 +297,9 @@ struct MacRun {
 public enum MacRunMain {
     public static func run(arguments: [String]) -> Int32 {
         let paths = MacTestPaths.production
-        let macRun = MacRun(paths: paths, clock: { Date() }, jobLaunching: .detachedProcess(paths: paths))
+        let macRun = MacRun(paths: paths, clock: { Date() }, jobLaunching: .detachedProcess(paths: paths),
+            readWifiStatus: WifiStatus.readFromCoreWLAN
+        )
         do {
             switch try macRun.run(arguments: arguments) {
             case .output(let text):
@@ -374,6 +378,7 @@ struct JobOutput: Encodable {
 
 struct ResultsOutput: Encodable {
     let jobID: String
+    let workspaceID: String
     let state: JobState
     let outcome: JobOutcome?
     let exitCode: Int32?
@@ -383,6 +388,7 @@ struct ResultsOutput: Encodable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(jobID, forKey: .jobID)
+        try container.encode(workspaceID, forKey: .workspaceID)
         try container.encode(state, forKey: .state)
         try container.encodeIfPresent(outcome, forKey: .outcome)
         try container.encodeIfPresent(exitCode, forKey: .exitCode)
@@ -392,6 +398,7 @@ struct ResultsOutput: Encodable {
 
     private enum CodingKeys: String, CodingKey {
         case jobID = "job_id"
+        case workspaceID = "workspace_id"
         case state, outcome
         case exitCode = "exit_code"
         case resultsDirectory = "results_directory"
@@ -468,6 +475,7 @@ struct StatusOutput: Encodable {
     let jobs: [QueuedJob]
     let diskFreeBytes: Int
     let xcodeVersion: String?
+    let wifi: WifiStatus?
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
@@ -475,10 +483,11 @@ struct StatusOutput: Encodable {
         try container.encode(jobs, forKey: .jobs)
         try container.encode(diskFreeBytes, forKey: .diskFreeBytes)
         try container.encode(xcodeVersion, forKey: .xcodeVersion)  // null when xcodebuild fails, never omitted
+        try container.encode(wifi, forKey: .wifi)  // null without an associated Wi-Fi interface, never omitted
     }
 
     private enum CodingKeys: String, CodingKey {
-        case resources, jobs
+        case resources, jobs, wifi
         case diskFreeBytes = "disk_free_bytes"
         case xcodeVersion = "xcode_version"
     }

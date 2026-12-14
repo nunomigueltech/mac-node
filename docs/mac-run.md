@@ -156,6 +156,7 @@ Output:
 ```json
 {
   "job_id": "20260131-140309-a1b2c3",
+  "workspace_id": "1a2b3c4d5e6f7a8b",
   "state": "finished",
   "outcome": "tests_failed",
   "exit_code": 1,
@@ -164,6 +165,7 @@ Output:
 }
 ```
 
+- `workspace_id`: the job's workspace, from its `request.json`; always present.
 - `outcome`, `exit_code`: only for terminal jobs. `results_directory` (absolute path): only when the job has a `result.json`.
 - `summary`: the job's `summary.json` object, passed through unchanged; `null` while the job is not terminal or if the runner wrote none. A non-terminal job is not an error (exit 0).
 
@@ -199,7 +201,8 @@ Output:
     }
   ],
   "disk_free_bytes": 999787929600,
-  "xcode_version": "Xcode 27.2"
+  "xcode_version": "Xcode 27.2",
+  "wifi": { "rssi_dbm": -25, "noise_dbm": -95, "transmit_rate_mbps": 2401.0 }
 }
 ```
 
@@ -207,6 +210,7 @@ Output:
 - `jobs`: non-terminal jobs, oldest first (the queue). `kind` only for test jobs.
 - `disk_free_bytes` (integer): space available on the volume of the root.
 - `xcode_version` (string or `null`): first line of `/usr/bin/xcodebuild -version`; `null` if it fails.
+- `wifi` (object or `null`): signal of the Mac's Wi-Fi interface from CoreWLAN, in dBm and Mbit/s; `null` when there is no Wi-Fi interface or it is not associated.
 
 ### `run-job <id>` (internal)
 
