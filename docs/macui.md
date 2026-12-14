@@ -41,7 +41,7 @@ Target-bound commands all take `--pid <2..2147483647> --bundle-id <id> --app-pat
 | --- | --- | --- | --- |
 | `terminate` | | Asks the app to quit; forces it after 5 s (error 70 if it still runs 2 s later). A process that has exited fails the identity check (77) | `{"action": "terminate"}` |
 | `capture` | `--output <png>` | Writes the frontmost normal on-screen window of the app as a PNG (ScreenCaptureKit, one pixel per point, no cursor) | `{"action": "capture", "window": {x, y, width, height}}`, the window's frame in screen points |
-| `tree` | `[--max-depth 1..50]` (50) | Reads the app's accessibility tree | `{"action": "tree", "tree": [<root>]}` |
+| `tree` | `[--max-depth 1..50]` (50) | Reads the app's accessibility tree | `{"action": "tree", "window": {x, y, width, height}, "tree": [<root>]}`; `window` is the frontmost window's frame in screen points, as in `capture`, and absent when the app has no window on screen |
 | `press` | `--id I` or `--label L` | Presses one element | `{"action": "press", "method": "ax_press" or "click"}` |
 | `click` | `--x N --y N` | Left click at a point of the window | `{"action": "click"}` |
 | `type` | `--text-file <file>` | Types the file's UTF-8 text | `{"action": "type"}` |

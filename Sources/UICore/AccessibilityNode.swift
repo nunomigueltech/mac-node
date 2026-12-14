@@ -72,6 +72,14 @@ public struct AccessibilityNode: Equatable, Codable, Sendable {
         [self] + children.flatMap { $0.flattened() }
     }
 
+    /// The same tree with every frame replaced by `transform` of it.
+    public func mappingFrames(_ transform: (Frame) -> Frame) -> AccessibilityNode {
+        var copy = self
+        copy.frame = transform(frame)
+        copy.children = children.map { $0.mappingFrames(transform) }
+        return copy
+    }
+
     /// The same tree with nodes deeper than `maxDepth` levels dropped; the node itself is level 1.
     public func truncated(toDepth maxDepth: Int) -> AccessibilityNode {
         var copy = self

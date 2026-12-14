@@ -101,6 +101,37 @@ struct SessionKeeperTests {
         #expect(!LockAcquisition.isHeld(locks.lock(for: .macDesktop)))
     }
 
+    @Test func releasesTheResourceBeforeTheEndedStateCanBeSeen() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let store = environment.store
+        let locks = environment.locks
+        let lastObservationWhileEnding = ObservationBox()
+        let clock = environment.clock
+        // The keeper reads the clock right before it writes each state, so the last read made while the stored
+        // state is still `ending` happens just before `ended` is written.
+        let keeper = SessionKeeper(
+            paths: environment.paths,
+            now: {
+                if try! store.readStoredStatus(id).state == .ending {
+                    lastObservationWhileEnding.record(
+                        isKeeperAlive: store.isKeeperAlive(id),
+                        resourceHolder: LockAcquisition.currentHolder(of: locks.lock(for: .macDesktop)),
+                        sessionHolder: nil, state: nil)
+                }
+                return clock.now
+            },
+            sleep: { clock.advance(by: $0) }, isTerminationRequested: { true },
+            appControl: environment.appControl, simulatorPool: environment.pool, actionLockWaitSeconds: 0.2)
+
+        _ = keeper.run(id)
+
+        let observed = try #require(lastObservationWhileEnding.value)
+        #expect(observed.isKeeperAlive)  // session.lock is still held
+        #expect(observed.resourceHolder == nil)
+        #expect(try finalStatus(environment, id).state == .ended)
+    }
+
     @Test func activityExtendsTheIdleDeadline() throws {
         let environment = try SessionTestEnvironment()
         let id = try environment.createSession(target: .mac)

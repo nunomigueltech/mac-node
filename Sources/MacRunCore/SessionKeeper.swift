@@ -179,13 +179,13 @@ struct SessionKeeper {
         }
         if let copy = session.simulator { simulatorPool.checkIn(copy) }
 
+        // The resource goes first: a client that sees `ended` may start a session at once.
+        session.resourceLock?.release()
         session.status.endReason = reason
-        let isRecorded: Bool = attempt("write the final state", session) {
+        return attempt("write the final state", session) {
             try record(session, state: .ended, message: message)
             return true
         } ?? false
-        session.resourceLock?.release()
-        return isRecorded
     }
 
     private func acquireActionLockForTeardown(of session: RunningSession) -> HeldLock? {

@@ -35,7 +35,9 @@ struct AppLogChunk: Equatable {
 
 /// What an action returns besides the screenshot.
 struct UIResult: Equatable {
+    /// Node frames in screenshot pixels, which `treeScale` relates to points.
     var tree: [AccessibilityNode]?
+    var treeScale: Double?
     var logs: AppLogChunk?
 }
 
@@ -44,13 +46,16 @@ struct UIOutput: Encodable {
     let sessionID: String
     let action: String
     var tree: [AccessibilityNode]?
+    var coordinateSpace: String?
+    var scale: Double?
     var logs: String?
     var truncated: Bool?
     var screenshot: UIScreenshot?
 
     private enum CodingKeys: String, CodingKey {
         case sessionID = "session_id"
-        case action, tree, logs, truncated, screenshot
+        case action, tree, scale, logs, truncated, screenshot
+        case coordinateSpace = "coordinate_space"
     }
 }
 
@@ -96,6 +101,8 @@ extension MacRun {
 
         var output = UIOutput(sessionID: session.id.rawValue, action: request.operation.action.rawValue)
         output.tree = result.tree
+        if result.tree != nil { output.coordinateSpace = "screenshot_pixels" }
+        output.scale = result.treeScale
         output.logs = result.logs?.text
         output.truncated = result.logs?.truncated
         if request.operation.capturesScreenshot {
@@ -115,10 +122,9 @@ extension MacRun {
 // MARK: Shared by both drivers
 
 extension UIDriver {
-    /// Writes `text` to `type.txt` (readable by the owner only) and removes the file again on every path.
+    /// Writes `text` to `file` (readable by the owner only) and removes the file again on every path.
     @discardableResult
-    func withTypedTextFile<Value>(_ text: String, _ body: (URL) throws -> Value) throws -> Value {
-        let file = files.typedText
+    func withTemporaryFile<Value>(_ file: URL, containing text: String, _ body: (URL) throws -> Value) throws -> Value {
         try? FileManager.default.removeItem(at: file)
         let isCreated = FileManager.default.createFile(
             atPath: file.path, contents: Data(text.utf8), attributes: [.posixPermissions: 0o600])

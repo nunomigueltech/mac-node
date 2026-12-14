@@ -31,4 +31,12 @@ public struct ScreenshotGeometry: Equatable, Sendable {
     public func point(forPixelX pixelX: Double, pixelY: Double) -> Point {
         Point(x: pixelX / scale, y: pixelY / scale)
     }
+
+    /// A frame in points as screenshot pixels. `origin` is where the screenshot's top left corner lies in the
+    /// frame's coordinates: the window's origin on macOS, zero on iOS.
+    public func pixelFrame(of frame: Frame, origin: Point = Point(x: 0, y: 0)) -> Frame {
+        Frame(
+            x: (frame.x - origin.x) * scale, y: (frame.y - origin.y) * scale,
+            width: frame.width * scale, height: frame.height * scale)
+    }
 }

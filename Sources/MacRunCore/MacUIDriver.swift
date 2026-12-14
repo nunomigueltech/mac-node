@@ -22,7 +22,7 @@ struct MacUIDriver: UIDriver {
         case .terminate: try stopApp()
         case .reset: try resetApp()
         case .screenshot: break
-        case .tree(let maxDepth): return UIResult(tree: try readTree(maxDepth: maxDepth))
+        case .tree(let maxDepth): return try readTreeInScreenshotPixels(maxDepth: maxDepth)
         case .logs(let maxBytes): return UIResult(logs: try readAppLogs(maxBytes: maxBytes))
         case .tap(let target): try tap(target)
         case .type(let text): try type(text)
@@ -32,7 +32,7 @@ struct MacUIDriver: UIDriver {
         case .scroll(let direction, let amount, let target): try scroll(direction, amount: amount, at: target)
         case .waitFor(let query, let timeoutSeconds, let toBeGone):
             try waitForElement(query, toBeGone: toBeGone, timeoutSeconds: timeoutSeconds) {
-                try readTree(maxDepth: nil)
+                try readTree(maxDepth: nil).tree
             }
         case .menuSelect(let items):
             try runTargetCommand("menu", items.flatMap { ["--item", $0] })
@@ -116,7 +116,7 @@ struct MacUIDriver: UIDriver {
     }
 
     private func type(_ text: String) throws {
-        try withTypedTextFile(text) { try runTargetCommand("type", ["--text-file", $0.path]) }
+        try withTemporaryFile(files.typedText, containing: text) { try runTargetCommand("type", ["--text-file", $0.path]) }
     }
 
     /// Window-relative whole points, which is what macui's click and scroll take.
@@ -141,10 +141,22 @@ struct MacUIDriver: UIDriver {
         return Size(width: captured.window.width, height: captured.window.height)
     }
 
-    private func readTree(maxDepth: Int?) throws -> [AccessibilityNode] {
+    private func readTree(maxDepth: Int?) throws -> TreeOutput {
         let options = maxDepth.map { ["--max-depth", String($0)] } ?? []
         let output = try runTargetCommand("tree", options)
-        return try JSONDecoder().decode(TreeOutput.self, from: output).tree
+        return try JSONDecoder().decode(TreeOutput.self, from: output)
+    }
+
+    /// The tree with its frames made relative to the window and scaled like the window's screenshot.
+    private func readTreeInScreenshotPixels(maxDepth: Int?) throws -> UIResult {
+        let output = try readTree(maxDepth: maxDepth)
+        guard let window = output.window else {
+            throw CommandLineError.refused("\(status.app.bundleID) has no window on screen")
+        }
+        let geometry = ScreenshotGeometry(pointSize: Size(width: window.width, height: window.height))
+        let origin = Point(x: window.x, y: window.y)
+        let tree = output.tree.map { $0.mappingFrames { geometry.pixelFrame(of: $0, origin: origin) } }
+        return UIResult(tree: tree, treeScale: geometry.scale)
     }
 }
 
@@ -153,5 +165,7 @@ private struct CaptureOutput: Decodable {
 }
 
 private struct TreeOutput: Decodable {
+    /// The frontmost window, which the screenshot shows; absent when the app has none on screen.
+    let window: Frame?
     let tree: [AccessibilityNode]
 }

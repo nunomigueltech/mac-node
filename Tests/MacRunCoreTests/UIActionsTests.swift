@@ -60,6 +60,7 @@ private final class ScriptedUITools: ToolRunning, @unchecked Sendable {
                     executable: executablePath, arguments: arguments, timeoutSeconds: timeoutSeconds,
                     environment: additionalEnvironment))
         }
+        if arguments.dropFirst().first == "push", let payloadPath = arguments.last { recordFile(atPath: payloadPath) }
         switch URL(filePath: executablePath).lastPathComponent {
         case "macui" where arguments.first != "launch": return try answerMacUI(arguments)
         case "axe" where arguments.first == "--output": return try answerAXe(arguments)
@@ -88,7 +89,7 @@ private final class ScriptedUITools: ToolRunning, @unchecked Sendable {
             return success(#"{"action":"capture","window":{"x":10,"y":20,"width":\#(windowSize.width),"height":\#(windowSize.height)}}"#)
         case "tree":
             return success(
-                #"{"action":"tree","tree":[{"role":"AXWindow","frame":{"x":0,"y":0,"width":400,"height":300},"enabled":true,"children":[{"role":"AXButton","identifier":"save","label":"Save","frame":{"x":1,"y":2,"width":3,"height":4},"enabled":true,"children":[]}]}]}"#
+                #"{"action":"tree","window":{"x":10,"y":20,"width":\#(windowSize.width),"height":\#(windowSize.height)},"tree":[{"role":"AXWindow","frame":{"x":0,"y":0,"width":400,"height":300},"enabled":true,"children":[{"role":"AXButton","identifier":"save","label":"Save","frame":{"x":1,"y":2,"width":3,"height":4},"enabled":true,"children":[]}]}]}"#
             )
         default: return success("{}")
         }
@@ -111,9 +112,12 @@ private final class ScriptedUITools: ToolRunning, @unchecked Sendable {
     }
 
     private func recordTypedFile(after option: String, in arguments: [String]) {
-        guard let path = value(after: option, in: arguments),
-            let contents = try? String(contentsOfFile: path, encoding: .utf8)
-        else { return }
+        guard let path = value(after: option, in: arguments) else { return }
+        recordFile(atPath: path)
+    }
+
+    private func recordFile(atPath path: String) {
+        guard let contents = try? String(contentsOfFile: path, encoding: .utf8) else { return }
         let attributes = try? FileManager.default.attributesOfItem(atPath: path)
         let permissions = (attributes?[.posixPermissions] as? Int) ?? -1
         stateLock.withLock { recordedTypedFiles.append(TypedFile(contents: contents, permissions: permissions)) }
@@ -374,6 +378,21 @@ struct MacUIActionTests {
         #expect(Array(try #require(scenario.tools.calls("tree").first).suffix(2)) == ["--max-depth", "3"])
     }
 
+    @Test func treeFramesAreScreenshotPixelsRelativeToTheWindow() throws {
+        let scenario = try UIScenario(target: .mac)
+        scenario.tools.windowSize = Size(width: 2560, height: 1440)
+
+        let output = try scenario.ui("tree")
+
+        #expect(output["coordinate_space"] as? String == "screenshot_pixels")
+        #expect(output["scale"] as? Double == 0.5)
+        let roots = try #require(output["tree"] as? [[String: Any]])
+        let window = try #require(roots.first)
+        let button = try #require((window["children"] as? [[String: Any]])?.first)
+        let frame = try #require(button["frame"] as? [String: Double])
+        #expect(frame == ["x": -4.5, "y": -9, "width": 1.5, "height": 2])
+    }
+
     @Test func waitForSucceedsOnceTheElementIsInTheTree() throws {
         let scenario = try UIScenario(target: .mac)
 
@@ -525,6 +544,21 @@ struct IOSUIActionTests {
         #expect(!FileManager.default.fileExists(atPath: scenario.files.typedText.path))
     }
 
+    @Test func treeFramesAreScreenshotPixelsOfTheScreen() throws {
+        let scenario = try UIScenario(target: .ios)
+        scenario.tools.screenSize = Size(width: 2000, height: 1000)
+
+        let output = try scenario.ui("tree")
+
+        #expect(output["coordinate_space"] as? String == "screenshot_pixels")
+        #expect(output["scale"] as? Double == 0.64)
+        let roots = try #require(output["tree"] as? [[String: Any]])
+        let root = try #require(roots.first)
+        let button = try #require((root["children"] as? [[String: Any]])?.first)
+        let frame = try #require(button["frame"] as? [String: Double])
+        #expect(frame == ["x": 0.64, "y": 1.28, "width": 1.92, "height": 2.56])
+    }
+
     @Test func mapsAxeErrorCodesToExitCodes() throws {
         let scenario = try UIScenario(target: .ios)
 
@@ -554,7 +588,7 @@ struct IOSUIActionTests {
         #expect(try #require(scenario.tools.calls("button").first).contains("home"))
     }
 
-    @Test func pushWritesThePayloadFileAndSendsIt() throws {
+    @Test func pushSendsThePayloadFileAndRemovesItAfterwards() throws {
         let scenario = try UIScenario(target: .ios)
         let payload = #"{"aps":{"alert":"Hi"}}"#
 
@@ -562,7 +596,8 @@ struct IOSUIActionTests {
 
         let push = try #require(scenario.tools.calls("push").first)
         #expect(push == ["push", try scenario.simulatorUDID, sessionTestApp.bundleID, scenario.files.pushPayload.path])
-        #expect(try String(contentsOf: scenario.files.pushPayload, encoding: .utf8) == payload)
+        #expect(try #require(scenario.tools.typedFiles.first).contents == payload)
+        #expect(!FileManager.default.fileExists(atPath: scenario.files.pushPayload.path))
     }
 
     @Test func resetErasesInstallsAndLaunches() throws {

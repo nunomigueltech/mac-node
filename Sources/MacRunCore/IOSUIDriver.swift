@@ -28,12 +28,11 @@ struct IOSUIDriver: UIDriver {
         case .reset: try resetApp()
         case .screenshot: break
         case .tree(let maxDepth):
-            let roots = try describeUI()
-            return UIResult(tree: maxDepth.map { depth in roots.map { $0.truncated(toDepth: depth) } } ?? roots)
+            return try readTreeInScreenshotPixels(maxDepth: maxDepth)
         case .logs(let maxBytes): return UIResult(logs: try readAppLogs(maxBytes: maxBytes))
         case .tap(let target): try tap(target)
         case .type(let text):
-            try withTypedTextFile(text) { try runAXe(AXeInvocation.type(fileAt: $0.path, udid: simulator.udid)) }
+            try withTemporaryFile(files.typedText, containing: text) { try runAXe(AXeInvocation.type(fileAt: $0.path, udid: simulator.udid)) }
         case .key(let key, let modifiers):
             try runAXe(AXeInvocation.key(key, modifiers: modifiers, udid: simulator.udid))
         case .scroll(let direction, let amount, let target):
@@ -76,8 +75,9 @@ struct IOSUIDriver: UIDriver {
     }
 
     private func push(_ payload: String) throws {
-        try Data(payload.utf8).write(to: files.pushPayload, options: .atomic)
-        try simctl(["push", simulator.udid, status.app.bundleID, files.pushPayload.path])
+        try withTemporaryFile(files.pushPayload, containing: payload) {
+            try simctl(["push", simulator.udid, status.app.bundleID, $0.path])
+        }
     }
 
     // MARK: Input
@@ -123,9 +123,24 @@ struct IOSUIDriver: UIDriver {
         return try AXeDescribeUIShaping.shape(json: result)
     }
 
+    /// The tree cut at `maxDepth` with its frames scaled like the screenshot of the screen.
+    private func readTreeInScreenshotPixels(maxDepth: Int?) throws -> UIResult {
+        let roots = try describeUI()
+        let screenSize = try measureScreen(in: roots)
+        let geometry = ScreenshotGeometry(pointSize: screenSize)
+        let tree = roots.map { root in
+            (maxDepth.map { root.truncated(toDepth: $0) } ?? root).mappingFrames { geometry.pixelFrame(of: $0) }
+        }
+        return UIResult(tree: tree, treeScale: geometry.scale)
+    }
+
     /// The screen's size in points, from the root element of the accessibility tree.
     private func readScreenSize() throws -> Size {
-        guard let root = try describeUI().first, root.frame.width > 0, root.frame.height > 0 else {
+        try measureScreen(in: try describeUI())
+    }
+
+    private func measureScreen(in roots: [AccessibilityNode]) throws -> Size {
+        guard let root = roots.first, root.frame.width > 0, root.frame.height > 0 else {
             throw CommandLineError.internalFailure("AXe describe-ui reported no screen size")
         }
         return Size(width: root.frame.width, height: root.frame.height)

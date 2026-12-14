@@ -63,7 +63,8 @@ struct TargetCommandRunner {
         case .capture(let outputPath): return try await capture(to: outputPath)
         case .tree(let maxDepth):
             let tree = AccessibilityAdapter(target: target).readTree(maxDepth: maxDepth)
-            return TargetCommandOutput(action: "tree", tree: tree.roots)
+            let window = TargetGuard.frontmostWindow(of: target, in: WindowListing.currentWindows())
+            return TargetCommandOutput(action: "tree", window: window?.bounds, tree: tree.roots)
         case .press(let query): return try press(query)
         case .click:
             try EventPosting.click(at: try requirePoint(verifiedScreenPoint))

@@ -328,7 +328,7 @@ Option values are validated before anything runs (the rules in Value rules). Pid
 | `terminate` | | Terminates the app | `simctl terminate` | yes (macOS: none, there is no window) |
 | `reset` | | Terminates the app, switches to a new, empty data home, launches | Erases the whole simulator copy (all its apps and settings), installs the app again, launches | yes |
 | `screenshot` | | Screenshot only | Screenshot only | yes |
-| `tree` | `[--max-depth 1..50]` | The app's accessibility tree (frames in screen points) | The simulator's accessibility tree, cut at the depth | no |
+| `tree` | `[--max-depth 1..50]` | The app's accessibility tree, frames in screenshot pixels | The simulator's accessibility tree, cut at the depth | no |
 | `logs` | `[--max-bytes 1..262144]` | See UI sessions, Logs | same | no |
 | `tap` | target | `--id`/`--label`: presses the element (`AXPress`; an element without a press action is clicked at its centre). `--x/--y`: clicks there | `--id`/`--label`/pixel: a tap | yes |
 | `type` | `--text T` | Types into the app | Types into the focused field | yes |
@@ -340,7 +340,7 @@ Option values are validated before anything runs (the rules in Value rules). Pid
 | `window-resize` | `--width N --height N` (200 to 4000) | Sets the size of the focused (else main) window in points | 65 macOS only | yes |
 | `open-url` | `--url U` (at most 2048 characters, with a scheme) | 65 iOS only | `simctl openurl` | yes |
 | `set-location` | `--latitude -90..90 --longitude -180..180` | 65 iOS only | `simctl location set` | yes |
-| `push` | `--payload <JSON object>` (at most 4096 bytes) | 65 iOS only | Writes the payload to `push.json` and sends it to the app with `simctl push` | yes |
+| `push` | `--payload <JSON object>` (at most 4096 bytes) | 65 iOS only | Writes the payload to `push.json`, sends it to the app with `simctl push` and removes the file again, also when the push fails | yes |
 | `grant` | `--service S` | 65 iOS only | `simctl privacy grant` for the app | yes |
 | `device` | `--action home\|lock\|siri` | 65 iOS only | Presses that hardware button | yes |
 | `appearance` | `--mode light\|dark` | Remembers the mode and restarts the app with `-AppleInterfaceStyle Dark` (light: no argument); later launches and resets keep it | `simctl ui appearance` | yes |
@@ -352,7 +352,7 @@ Option values are validated before anything runs (the rules in Value rules). Pid
 - On macOS an action that needs the app to run (every target-bound one) fails with 65 `The app of this session is not running; launch it first` after `terminate`. `launch`, `terminate`, `reset`, `appearance`, `screenshot` and `logs` still work (a screenshot is then omitted).
 - Exit codes of the tools become mac-run's: `macui` 65 and 77 stay 65 and 77; a missing permission (macui 69) and every other failure is 70 with macui's message; AXe `elementNotFound` and `ambiguousElement` are 65, `busy` is 75, everything else is 70.
 
-Output: one object with `session_id`, `action` and the action's result. Interaction actions and `screenshot` add `screenshot`; `tree` adds `tree` (nodes `{role, subrole?, identifier?, label?, value?, frame: {x, y, width, height}, enabled, children}`); `logs` adds `logs` (string) and `truncated` (bool: more output is waiting).
+Output: one object with `session_id`, `action` and the action's result. Interaction actions and `screenshot` add `screenshot`; `tree` adds `tree` (nodes `{role, subrole?, identifier?, label?, value?, frame: {x, y, width, height}, enabled, children}`), `coordinate_space` (`screenshot_pixels`) and `scale` (as in `screenshot`): every frame is in the pixels of the latest screenshot, the space `tap`, `scroll` and `swipe` take, so the centre of a frame can be tapped as it is (macOS: relative to the window, times `scale`; iOS: screen points times `scale`); macOS `tree` is refused (77) when the app has no window on screen; `logs` adds `logs` (string) and `truncated` (bool: more output is waiting).
 
 ```json
 {
@@ -431,7 +431,7 @@ A session that ended is never reused; start a new one.
 3. Takes the resource (see Locks).
 4. macOS: launches the app with `macui launch`. iOS: checks a simulator copy out of the pool, installs the app and launches it.
 5. Becomes `active`, and every second checks the limits.
-6. Teardown: takes the session's `action.lock` so no action is running (waits at most 60 s, then goes on anyway), state `ending`, stops the app (macOS: `macui terminate`; iOS: the simulator copy is checked in to the pool, which removes it and never fails the session), writes `ended`, then releases the resource and `session.lock`. The `ended` state can therefore be seen a moment before the resource is free.
+6. Teardown: takes the session's `action.lock` so no action is running (waits at most 60 s, then goes on anyway), state `ending`, stops the app (macOS: `macui terminate`; iOS: the simulator copy is checked in to the pool, which removes it and never fails the session), releases the resource, writes `ended`, then releases `session.lock`. A client that sees `ended` can therefore start a new session at once.
 
 Any failure while starting goes through the same teardown with `start_failed`.
 
@@ -455,7 +455,7 @@ The app starts with its home directory redirected to `<session>/home-<n>/` (`CFF
 
 ### Screenshots
 
-A screenshot is a JPEG (quality 0.7), base64 in `screenshot.data`, with `mime_type` `image/jpeg`, `width`, `height` and `scale`. There is one image pixel per point, and the long edge is capped at 1280 pixels; `scale` is image pixels per point (1.0 unless capped). macOS: the app's frontmost normal on-screen window (that window only, without the cursor), in window points. iOS: the simulator screen in screen points (for example 402x874). Coordinates for `tap`, `scroll` and `swipe` are pixels of the screenshot, converted to points with the scale; a pixel outside the image is 65. The geometry is read at the time of the call, so after a resize read a new screenshot first. The frames in `tree` are in points of the screen and are not screenshot pixels; on macOS they are global screen coordinates, not window-relative.
+A screenshot is a JPEG (quality 0.7), base64 in `screenshot.data`, with `mime_type` `image/jpeg`, `width`, `height` and `scale`. There is one image pixel per point, and the long edge is capped at 1280 pixels; `scale` is image pixels per point (1.0 unless capped). macOS: the app's frontmost normal on-screen window (that window only, without the cursor), in window points. iOS: the simulator screen in screen points (for example 402x874). Coordinates for `tap`, `scroll` and `swipe` are pixels of the screenshot, converted to points with the scale; a pixel outside the image is 65. The geometry is read at the time of the call, so after a resize read a new screenshot first.
 
 ### Logs
 
@@ -499,7 +499,7 @@ All files are written atomically as JSON with sorted keys and ISO 8601 dates. Cl
   - `log.txt`: the keeper's own lines and its output. It never contains typed text or payloads.
   - `session.lock`: flock held by the live keeper, with the holder JSON; its liveness. `action.lock`: held by one `ui` call at a time and by the keeper during teardown. `keeper.pid`: the keeper's process id.
   - `activity`: empty; its modification time is the last activity. `end-requested`: empty marker written by `session-end`.
-  - `app-output.log` and `logs-cursor`: see Logs. `home-<n>/`: macOS app data homes. `screen.png`: the latest screenshot before JPEG encoding. `push.json`: the payload of the last `push`, left in place. `type.txt`: exists only during a `type` call.
+  - `app-output.log` and `logs-cursor`: see Logs. `home-<n>/`: macOS app data homes. `screen.png`: the latest screenshot before JPEG encoding. `push.json`: exists only during a `push` call. `type.txt`: exists only during a `type` call.
 - `locks/*.lock` carry the holder JSON while held; lock files are never deleted.
 - `src/` is the rsync target. `DerivedData/` and `results/` are runner outputs. `.job.lock` is the workspace lock.
 
