@@ -7,7 +7,6 @@ struct XcodeProject {
 
 private struct TestDestination {
     let argument: String
-    let simulatorUDID: String?
 }
 
 private let xunitFileNames = ["xunit.xml", "xunit-swift-testing.xml"]
@@ -138,7 +137,6 @@ extension JobExecution {
         try setState(.testing, "Running \(kind.rawValue) tests")
 
         let destination = try chooseDestination(holding: testLock)
-        defer { shutDownSimulator(of: destination) }
         let skipTesting = findPerformanceTests(in: xctestrun, destination: destination)
 
         let resultBundle = resultsDirectory.appending(path: "test.xcresult")
@@ -184,7 +182,7 @@ extension JobExecution {
         switch request.platform {
         case .macos:
             let argument = XcodebuildInvocation.destination(for: .macos, simulatorUDID: nil)
-            return TestDestination(argument: argument, simulatorUDID: nil)
+            return TestDestination(argument: argument)
         case .iosSimulator:
             let listing = try captureOutput(XcodebuildInvocation.xcrunPath, SimulatorSelection.listArguments)
             let slotIndex = Resource.simSlots.firstIndex { locks.lock(for: $0) == testLock.lock } ?? 0
@@ -192,14 +190,7 @@ extension JobExecution {
                 fromListOutput: listing, requested: request.device, slotIndex: slotIndex)
             log("Using simulator \(simulator.name) (\(simulator.udid))")
             let argument = XcodebuildInvocation.destination(for: .iosSimulator, simulatorUDID: simulator.udid)
-            return TestDestination(argument: argument, simulatorUDID: simulator.udid)
-        }
-    }
-
-    private func shutDownSimulator(of destination: TestDestination) {
-        guard let udid = destination.simulatorUDID else { return }
-        attempt("shut down simulator \(udid)") {
-            try captureOutput(XcodebuildInvocation.xcrunPath, ["simctl", "shutdown", udid])
+            return TestDestination(argument: argument)
         }
     }
 

@@ -115,13 +115,14 @@ public enum LockAcquisition {
     }
 
     /// Polls until one of `candidates` (tried in order) is acquired or `deadline` passes.
-    /// While waiting, `onWaiting` gets the first candidate and its holder once per poll.
+    /// While waiting, `onWaiting` gets the first candidate and its holder once per poll;
+    /// an error it throws ends the wait.
     public static func acquireFirst(
         of candidates: [NamedLock],
         holder: LockHolder,
         deadline: Date,
         pollInterval: TimeInterval = 1,
-        onWaiting: (NamedLock, LockHolder?) -> Void
+        onWaiting: (NamedLock, LockHolder?) throws -> Void
     ) throws -> HeldLock {
         guard let firstCandidate = candidates.first else {
             preconditionFailure("acquireFirst needs at least one candidate lock")
@@ -136,7 +137,7 @@ public enum LockAcquisition {
             if Date() >= deadline {
                 throw LockError.timedOut(lockName: firstCandidate.name, holder: firstCandidateHolder)
             }
-            onWaiting(firstCandidate, firstCandidateHolder)
+            try onWaiting(firstCandidate, firstCandidateHolder)
             Thread.sleep(forTimeInterval: pollInterval)
         }
     }

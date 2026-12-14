@@ -49,7 +49,7 @@ struct MacRun {
         } catch let error as SourcePathError {
             throw CommandLineError.invalidInput(error.description)
         } catch {
-            throw CommandLineError.internalFailure(Self.describe(error))
+            throw CommandLineError.internalFailure(describeForUser(error))
         }
     }
 
@@ -80,11 +80,7 @@ struct MacRun {
 
     // MARK: submit
 
-    /// Reserved: a drain flag file `<root>/drain` will make submit refuse here.
-    private func refuseSubmissionWhenDraining() throws {}
-
     private func submit(_ request: JobRequest, in workspace: WorkspaceID) throws -> SubmitOutput {
-        try refuseSubmissionWhenDraining()
         _ = try workspaceStore.readMeta(workspace)
         try rejectPathsEscapingSource(of: request, in: workspaceStore.layout(for: workspace).sourceDirectory)
 
@@ -96,14 +92,14 @@ struct MacRun {
             try jobStore.writeStatus(
                 JobStatus(
                     state: .failed,
-                    message: "Could not start the job runner: \(Self.describe(error))",
+                    message: "Could not start the job runner: \(describeForUser(error))",
                     updatedAt: clock(),
                     outcome: outcome,
                     exitCode: outcome.exitCode
                 ),
                 for: id
             )
-            throw CommandLineError.internalFailure("Could not start job \(id): \(Self.describe(error))")
+            throw CommandLineError.internalFailure("Could not start job \(id): \(describeForUser(error))")
         }
         return SubmitOutput(jobID: id.rawValue, workspaceID: workspace.rawValue, state: .queued)
     }
@@ -167,14 +163,14 @@ struct MacRun {
         let status = try jobStore.readStatus(id, now: clock())
         var output = ResultsOutput(
             jobID: id.rawValue, state: status.state, outcome: status.outcome, exitCode: status.exitCode,
-            resultsDirectory: nil, summary: .null
+            resultsDirectory: nil, summary: nil
         )
         guard status.state.isTerminal, let result = try jobStore.readResult(id) else { return output }
 
         output.resultsDirectory = result.resultsDirectory
         let summaryFile = URL(filePath: result.resultsDirectory).appending(path: "summary.json")
         if FileManager.default.fileExists(atPath: summaryFile.path(percentEncoded: false)) {
-            output.summary = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: summaryFile))
+            output.summary = try ContractJSON.read(ResultSummary.self, from: summaryFile)
         }
         return output
     }
@@ -293,11 +289,6 @@ struct MacRun {
     private func encode<Output: Encodable>(_ output: Output) throws -> CommandResult {
         return .output(String(decoding: try ContractJSON.makeEncoder().encode(output), as: UTF8.self))
     }
-
-    private static func describe(_ error: Error) -> String {
-        // NSErrors (file and lock failures) describe themselves through localizedDescription only.
-        type(of: error) == NSError.self ? error.localizedDescription : "\(error)"
-    }
 }
 
 /// Entry point used by `main.swift`.
@@ -387,7 +378,17 @@ struct ResultsOutput: Encodable {
     let outcome: JobOutcome?
     let exitCode: Int32?
     var resultsDirectory: String?
-    var summary: JSONValue
+    var summary: ResultSummary?
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(jobID, forKey: .jobID)
+        try container.encode(state, forKey: .state)
+        try container.encodeIfPresent(outcome, forKey: .outcome)
+        try container.encodeIfPresent(exitCode, forKey: .exitCode)
+        try container.encodeIfPresent(resultsDirectory, forKey: .resultsDirectory)
+        try container.encode(summary, forKey: .summary)  // null when absent, never omitted
+    }
 
     private enum CodingKeys: String, CodingKey {
         case jobID = "job_id"
@@ -480,48 +481,5 @@ struct StatusOutput: Encodable {
         case resources, jobs
         case diskFreeBytes = "disk_free_bytes"
         case xcodeVersion = "xcode_version"
-    }
-}
-
-/// A parsed JSON document of unknown shape, so the runner's summary can be passed through unchanged.
-enum JSONValue: Codable, Equatable {
-    case null
-    case bool(Bool)
-    case integer(Int)
-    case number(Double)
-    case string(String)
-    case array([JSONValue])
-    case object([String: JSONValue])
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if container.decodeNil() {
-            self = .null
-        } else if let value = try? container.decode(Bool.self) {
-            self = .bool(value)
-        } else if let value = try? container.decode(Int.self) {
-            self = .integer(value)
-        } else if let value = try? container.decode(Double.self) {
-            self = .number(value)
-        } else if let value = try? container.decode(String.self) {
-            self = .string(value)
-        } else if let value = try? container.decode([JSONValue].self) {
-            self = .array(value)
-        } else {
-            self = .object(try container.decode([String: JSONValue].self))
-        }
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        switch self {
-        case .null: try container.encodeNil()
-        case .bool(let value): try container.encode(value)
-        case .integer(let value): try container.encode(value)
-        case .number(let value): try container.encode(value)
-        case .string(let value): try container.encode(value)
-        case .array(let value): try container.encode(value)
-        case .object(let value): try container.encode(value)
-        }
     }
 }

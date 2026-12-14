@@ -368,7 +368,6 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         let test = try #require(harness.tools.calls(startingWith: "test-without-building").last)
         #expect(argument(after: "-destination", in: test.arguments) == "id=SIM-1")
         #expect(test.arguments.contains("-only-testing:UnitTests"))
-        #expect(harness.tools.calls(startingWith: "simctl").contains { $0.arguments == ["simctl", "shutdown", "SIM-1"] })
         #expect(try harness.log(of: id).contains("Using simulator iPhone 17 (SIM-1)"))
     }
 

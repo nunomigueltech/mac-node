@@ -434,25 +434,17 @@ final class JobExecution {
         let deadline = request.submittedAt.addingTimeInterval(TimeInterval(request.lockWaitSeconds))
         defer { forgetWaitingReports() }
 
-        while true {
-            // acquireFirst measures its deadline with the system clock. Waiting one poll at a time
-            // lets a cancel or SIGTERM end the wait.
-            let pollDeadline = min(deadline, Date().addingTimeInterval(lockPollInterval))
-            do {
-                return try LockAcquisition.acquireFirst(
-                    of: candidates,
-                    holder: holder,
-                    deadline: pollDeadline,
-                    pollInterval: lockPollInterval,
-                    onWaiting: reportWaiting
-                )
-            } catch is LockError where Date() < deadline {
-                try throwIfInterrupted()
-            }
-        }
+        return try LockAcquisition.acquireFirst(
+            of: candidates,
+            holder: holder,
+            deadline: deadline,
+            pollInterval: lockPollInterval,
+            onWaiting: reportWaiting
+        )
     }
 
-    private func reportWaiting(for lock: NamedLock, holder: LockHolder?) {
+    private func reportWaiting(for lock: NamedLock, holder: LockHolder?) throws {
+        try throwIfInterrupted()
         let message = Self.waitingMessage(lockName: lock.name, holder: holder)
         if message != lastWaitingMessage {
             lastWaitingMessage = message
