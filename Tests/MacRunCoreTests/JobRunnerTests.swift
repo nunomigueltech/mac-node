@@ -28,7 +28,12 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
         calls.filter { $0.arguments.first == firstArgument }
     }
 
-    func run(_ executablePath: String, _ arguments: [String], currentDirectory: URL?) throws -> ProcessOutput {
+    func run(
+        _ executablePath: String,
+        _ arguments: [String],
+        currentDirectory: URL?,
+        timeoutSeconds: TimeInterval?
+    ) throws -> ProcessOutput {
         record(executablePath, arguments)
         return ProcessOutput(exitStatus: 0, standardOutput: Data(answer(to: arguments).utf8), standardError: Data())
     }

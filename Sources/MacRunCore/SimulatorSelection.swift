@@ -91,7 +91,7 @@ public enum SimulatorSelection {
 
     /// Numeric version of a generic iOS runtime identifier such as `...SimRuntime.iOS-27-2`.
     /// Empty for other platforms and for device-specific runtimes (`...iOS-27-2-iPhone19-4`).
-    private static func runtimeVersion(of runtimeIdentifier: String) -> [Int] {
+    static func runtimeVersion(of runtimeIdentifier: String) -> [Int] {
         guard runtimeIdentifier.hasPrefix(iOSRuntimePrefix) else { return [] }
         let components = runtimeIdentifier.dropFirst(iOSRuntimePrefix.count)
             .split(separator: "-", omittingEmptySubsequences: false)

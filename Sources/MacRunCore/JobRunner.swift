@@ -2,7 +2,12 @@ import Foundation
 
 /// The seam between the runner and the Xcode tools, so tests can fake `xcodebuild` and `xcrun`.
 protocol ToolRunning: Sendable {
-    func run(_ executablePath: String, _ arguments: [String], currentDirectory: URL?) throws -> ProcessOutput
+    func run(
+        _ executablePath: String,
+        _ arguments: [String],
+        currentDirectory: URL?,
+        timeoutSeconds: TimeInterval?
+    ) throws -> ProcessOutput
 
     func runAppendingOutput(
         _ executablePath: String,
@@ -13,9 +18,21 @@ protocol ToolRunning: Sendable {
     ) throws -> Int32
 }
 
-struct SystemTools: ToolRunning {
+extension ToolRunning {
     func run(_ executablePath: String, _ arguments: [String], currentDirectory: URL?) throws -> ProcessOutput {
-        try ProcessRunner.run(executablePath, arguments, currentDirectory: currentDirectory)
+        try run(executablePath, arguments, currentDirectory: currentDirectory, timeoutSeconds: nil)
+    }
+}
+
+struct SystemTools: ToolRunning {
+    func run(
+        _ executablePath: String,
+        _ arguments: [String],
+        currentDirectory: URL?,
+        timeoutSeconds: TimeInterval?
+    ) throws -> ProcessOutput {
+        try ProcessRunner.run(
+            executablePath, arguments, currentDirectory: currentDirectory, timeoutSeconds: timeoutSeconds)
     }
 
     func runAppendingOutput(

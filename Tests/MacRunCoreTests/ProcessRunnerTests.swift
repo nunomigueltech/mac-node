@@ -25,6 +25,22 @@ import Testing
         #expect(output.standardError.count == 300_000)
     }
 
+    @Test func runKillsChildAndThrowsTimedOutWhenDeadlinePasses() {
+        let start = Date()
+
+        #expect(throws: ProcessRunnerError.self) {
+            try ProcessRunner.run("/bin/sleep", ["5"], timeoutSeconds: 0.3)
+        }
+        #expect(Date().timeIntervalSince(start) < 2)
+    }
+
+    @Test func runSucceedsWhenChildFinishesBeforeTimeout() throws {
+        let output = try ProcessRunner.run("/bin/sh", ["-c", "echo hi"], timeoutSeconds: 10)
+
+        #expect(output.exitStatus == 0)
+        #expect(String(decoding: output.standardOutput, as: UTF8.self) == "hi\n")
+    }
+
     @Test func runAppendingOutputAppendsBothStreamsToExistingLog() throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
