@@ -142,15 +142,16 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
     },
     ({ key, modifiers }) => ({ action: "key", options: { key, modifiers } }));
 
-  addTool("scroll", `Scrolls the app's content, over an optional target. ${targetNote} ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
+  addTool("scroll", `Scrolls the app's content. On macOS it scrolls over the point x, y (${coordinateNote}), or the middle of the window when you omit them; on iOS it scrolls the whole screen and takes no point. ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
     {
       direction: directionSchema,
       amount: z.number().int().min(1).max(20).optional().describe("Default 3."),
-      ...targetShape,
+      x: targetShape.x,
+      y: targetShape.y,
     },
-    ({ direction, amount, ...target }) => ({
+    ({ direction, amount, x, y }) => ({
       action: "scroll",
-      options: { direction, amount, ...requireTarget(target, { isRequired: false }) },
+      options: { direction, amount, ...requireTarget({ x, y }, { isRequired: false }) },
     }));
 
   addTool("swipe", `Swipes. Give a direction (an edge swipe), or from_x, from_y, to_x and to_y (${coordinateNote}). ${iosOnly} ${screenshotNote} ${sessionRules}`,
