@@ -98,6 +98,50 @@ private func makeLastResult(finishedAt: Date) -> LastJobResult {
         #expect(try store.readMeta(id).branch == "main")
     }
 
+    @Test func initializeStoresTheClientAndKeepsItUnlessANewOneIsGiven() throws {
+        let (store, root) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = try store.initialize(sourcePath: "/src/app", branch: nil, client: .ci, now: firstMoment)
+
+        _ = try store.initialize(sourcePath: "/src/app", branch: nil, now: secondMoment)
+        #expect(try store.readMeta(id).client == .ci)
+
+        _ = try store.initialize(sourcePath: "/src/app", branch: nil, client: .agent, now: secondMoment)
+        #expect(try store.readMeta(id).client == .agent)
+    }
+
+    @Test func metaWithoutClientDecodesAsNilAndEncodesTheClientKey() throws {
+        let (store, root) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = try store.initialize(sourcePath: "/src/app", branch: nil, now: firstMoment)
+        #expect(try store.readMeta(id).client == nil)
+
+        _ = try store.initialize(sourcePath: "/src/app", branch: nil, client: .ci, now: firstMoment)
+
+        #expect(try jsonObject(at: store.layout(for: id).metaFile)["client"] as? String == "ci")
+    }
+
+    @Test func listWorkspaceIDsReturnsOnlyWorkspaceFoldersInIDOrder() throws {
+        let (store, root) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ids = try ["/src/a", "/src/b", "/src/c"].map { try store.initialize(sourcePath: $0, branch: nil, now: firstMoment) }
+        let workspaces = root.appending(path: "workspaces", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: workspaces.appending(path: "not-a-workspace-id"), withIntermediateDirectories: true)
+        try Data().write(to: workspaces.appending(path: "0123456789abcdef"))
+        try FileManager.default.createSymbolicLink(
+            atPath: workspaces.appending(path: "fedcba9876543210").path, withDestinationPath: root.path)
+
+        #expect(try store.listWorkspaceIDs() == ids.sorted { $0.rawValue < $1.rawValue })
+    }
+
+    @Test func listWorkspaceIDsIsEmptyWithoutWorkspacesFolder() throws {
+        let (store, root) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        #expect(try store.listWorkspaceIDs().isEmpty)
+    }
+
     @Test func recordJobStartedUpdatesLastUsedAt() throws {
         let (store, root) = try makeStore()
         defer { try? FileManager.default.removeItem(at: root) }

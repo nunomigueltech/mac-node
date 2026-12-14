@@ -67,19 +67,23 @@ public struct WorkspaceMeta: Codable, Sendable, Equatable {
     public var createdAt: Date
     public var lastUsedAt: Date
     public var lastResult: LastJobResult?
+    /// Who the workspace belongs to; absent in metas written before clients existed, which means `agent`.
+    public var client: ClientKind?
 
     public init(
         sourcePath: String,
         branch: String?,
         createdAt: Date,
         lastUsedAt: Date,
-        lastResult: LastJobResult?
+        lastResult: LastJobResult?,
+        client: ClientKind? = nil
     ) {
         self.sourcePath = sourcePath
         self.branch = branch
         self.createdAt = createdAt
         self.lastUsedAt = lastUsedAt
         self.lastResult = lastResult
+        self.client = client
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -88,6 +92,7 @@ public struct WorkspaceMeta: Codable, Sendable, Equatable {
         case createdAt = "created_at"
         case lastUsedAt = "last_used_at"
         case lastResult = "last_result"
+        case client
     }
 }
 
@@ -126,8 +131,11 @@ public struct WorkspaceStore: Sendable {
         WorkspaceLayout(directory: paths.workspaceDirectory(id: id.rawValue))
     }
 
-    /// Idempotent: an existing workspace keeps its created_at, last_result and source_path.
-    public func initialize(sourcePath: String, branch: String?, now: Date) throws -> WorkspaceID {
+    /// Idempotent: an existing workspace keeps its created_at, last_result and source_path,
+    /// and keeps its client unless one is given.
+    public func initialize(
+        sourcePath: String, branch: String?, client: ClientKind? = nil, now: Date
+    ) throws -> WorkspaceID {
         let id = WorkspaceID.forSourcePath(sourcePath)
         let layout = layout(for: id)
         for directory in [layout.sourceDirectory, layout.derivedDataDirectory, layout.resultsDirectory] {
@@ -141,8 +149,20 @@ public struct WorkspaceStore: Sendable {
         if let branch {
             meta.branch = branch
         }
+        if let client {
+            meta.client = client
+        }
         try writeMeta(meta, for: id)
         return id
+    }
+
+    /// The folders under workspaces/ whose names are workspace ids, in id order. Links are not followed.
+    public func listWorkspaceIDs() throws -> [WorkspaceID] {
+        guard FileManager.default.fileExists(atPath: paths.workspacesDirectory.path) else { return [] }
+        let entryNames = try FileManager.default.contentsOfDirectory(atPath: paths.workspacesDirectory.path)
+        return entryNames.compactMap { WorkspaceID(validating: $0) }
+            .filter { isRealDirectory(layout(for: $0).directory) }
+            .sorted { $0.rawValue < $1.rawValue }
     }
 
     public func readMeta(_ id: WorkspaceID) throws -> WorkspaceMeta {
@@ -164,6 +184,11 @@ public struct WorkspaceStore: Sendable {
         meta.lastResult = result
         meta.lastUsedAt = result.finishedAt
         try writeMeta(meta, for: id)
+    }
+
+    private func isRealDirectory(_ url: URL) -> Bool {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return attributes?[.type] as? FileAttributeType == .typeDirectory
     }
 
     private func writeMeta(_ meta: WorkspaceMeta, for id: WorkspaceID) throws {

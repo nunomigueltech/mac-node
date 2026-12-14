@@ -1,0 +1,275 @@
+import Foundation
+
+public enum GarbageCollectionSchedule: String, Codable, Sendable {
+    case regular
+    case nightly
+    case weekly
+}
+
+public enum GarbageCollectionRule: String, Codable, Sendable, CaseIterable {
+    case goneWorkspace = "gone-workspace"
+    case staleWorkspace = "stale-workspace"
+    case oldResults = "old-results"
+    case ciDerivedData = "ci-derived-data"
+    case packagesWipe = "packages-wipe"
+    case lowDiskDerivedData = "low-disk-derived-data"
+    case oldRecords = "old-records"
+}
+
+public enum GarbageCollectionDecision: String, Codable, Sendable {
+    case delete
+    case skip
+}
+
+/// One thing gc does or declines to do. `path` is relative to the mac-test root. For `packages-wipe` it names
+/// the package folder whose contents are deleted, never the folder itself.
+public struct PlannedAction: Encodable, Sendable, Equatable {
+    public let rule: GarbageCollectionRule
+    public let path: String
+    public let bytes: Int
+    public let decision: GarbageCollectionDecision
+    public let reason: String
+
+    func skipped(because reason: String) -> PlannedAction {
+        PlannedAction(rule: rule, path: path, bytes: bytes, decision: .skip, reason: reason)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case rule
+        case path
+        case bytes
+        case decision = "action"
+        case reason
+    }
+}
+
+enum GarbageCollectionPolicy {
+    private static let secondsPerDay: TimeInterval = 86_400
+
+    static let staleWorkspaceAgeSeconds = 7 * secondsPerDay
+    static let keptResultsFolderCount = 5
+    static let keptFailureAgeSeconds = 14 * secondsPerDay
+    static let minimumFreeBytes = 150 * 1_000_000_000
+    static let endedRecordAgeSeconds = 14 * secondsPerDay
+
+    static func wholeDays(_ seconds: TimeInterval) -> Int {
+        Int(seconds / secondsPerDay)
+    }
+}
+
+struct ResultsFolderSnapshot: Equatable {
+    let jobID: String
+    let bytes: Int
+    /// From the job's result.json; nil when the job record is gone or has no result.
+    let outcome: JobOutcome?
+    let finishedAt: Date?
+}
+
+struct WorkspaceSnapshot: Equatable {
+    let id: String
+    let client: ClientKind
+    /// Nil when meta.json is missing or unreadable, e.g. while the workspace is being created.
+    let lastUsedAt: Date?
+    let totalBytes: Int
+    /// Nil when the workspace has no DerivedData folder.
+    let derivedDataBytes: Int?
+    let results: [ResultsFolderSnapshot]
+    let isJobLockHeld: Bool
+    let hasLiveSession: Bool
+}
+
+struct PackageFolderSnapshot: Equatable {
+    let path: String
+    let bytes: Int
+}
+
+/// A job or session record folder.
+struct RecordSnapshot: Equatable {
+    let path: String
+    let bytes: Int
+    /// Nil unless the record is terminal and its runner or keeper is gone.
+    let endedAt: Date?
+}
+
+struct GarbageCollectionSnapshot {
+    let now: Date
+    let schedule: GarbageCollectionSchedule
+    let freeBytes: Int
+    let goneWorkspaceIDs: [String]
+    let workspaces: [WorkspaceSnapshot]
+    /// Only taken for the weekly schedule.
+    let packageFolders: [PackageFolderSnapshot]
+    let isBuildLockHeld: Bool
+    let records: [RecordSnapshot]
+}
+
+struct GarbageCollectionPlan: Equatable {
+    let actions: [PlannedAction]
+    let estimatedFreeBytesAfter: Int
+}
+
+/// The rules of gc as a pure function of what is on disk. Rules run in this order: gone workspaces, stale
+/// workspaces, old results, the nightly wipe of ci DerivedData, the weekly package wipe, the low-disk wipe of
+/// DerivedData, old records. The low-disk rule comes after the wipes so it counts what they free.
+struct GarbageCollectionPlanner {
+    static func plan(_ snapshot: GarbageCollectionSnapshot) -> GarbageCollectionPlan {
+        var planner = GarbageCollectionPlanner(snapshot: snapshot)
+        planner.planGoneWorkspaces()
+        planner.planStaleWorkspaces()
+        planner.planOldResults()
+        if snapshot.schedule == .nightly { planner.planCiDerivedDataWipe() }
+        if snapshot.schedule == .weekly { planner.planPackagesWipe() }
+        planner.planLowDiskDerivedDataWipe()
+        planner.planOldRecords()
+        return GarbageCollectionPlan(actions: planner.actions, estimatedFreeBytesAfter: planner.estimatedFreeBytes)
+    }
+
+    private let snapshot: GarbageCollectionSnapshot
+    private var actions: [PlannedAction] = []
+    private var estimatedFreeBytes: Int
+    private var removedWorkspaceIDs: Set<String> = []
+    private var wipedDerivedDataIDs: Set<String> = []
+
+    private init(snapshot: GarbageCollectionSnapshot) {
+        self.snapshot = snapshot
+        estimatedFreeBytes = snapshot.freeBytes
+    }
+
+    private var remainingWorkspaces: [WorkspaceSnapshot] {
+        snapshot.workspaces.filter { !removedWorkspaceIDs.contains($0.id) }
+    }
+
+    // MARK: Rules
+
+    private mutating func planGoneWorkspaces() {
+        var seenIDs: Set<String> = []
+        for id in snapshot.goneWorkspaceIDs where seenIDs.insert(id).inserted {
+            let path = Self.workspacePath(id)
+            guard let workspace = snapshot.workspaces.first(where: { $0.id == id }) else {
+                skip(.goneWorkspace, path, bytes: 0, "it is not an existing workspace folder")
+                continue
+            }
+            guard workspace.client != .ci else {
+                skip(.goneWorkspace, path, bytes: workspace.totalBytes, "it belongs to the ci client")
+                continue
+            }
+            removeWorkspace(workspace, rule: .goneWorkspace, reason: "the client reported its source as gone")
+        }
+    }
+
+    private mutating func planStaleWorkspaces() {
+        for workspace in remainingWorkspaces {
+            guard let lastUsedAt = workspace.lastUsedAt else { continue }
+            let unusedSeconds = snapshot.now.timeIntervalSince(lastUsedAt)
+            guard unusedSeconds > GarbageCollectionPolicy.staleWorkspaceAgeSeconds else { continue }
+            let unusedDays = GarbageCollectionPolicy.wholeDays(unusedSeconds)
+            removeWorkspace(workspace, rule: .staleWorkspace, reason: "unused for \(unusedDays) days")
+        }
+    }
+
+    private mutating func planOldResults() {
+        for workspace in remainingWorkspaces {
+            let newestFirst = workspace.results.sorted { $0.jobID > $1.jobID }
+            let olderFolders = newestFirst.dropFirst(GarbageCollectionPolicy.keptResultsFolderCount)
+            for folder in olderFolders where !isRecentFailure(folder) {
+                let path = "\(Self.workspacePath(workspace.id))/results/\(folder.jobID)"
+                let reason = "not among the newest \(GarbageCollectionPolicy.keptResultsFolderCount) results"
+                removeInsideWorkspace(workspace, rule: .oldResults, path: path, bytes: folder.bytes, reason: reason)
+            }
+        }
+    }
+
+    private mutating func planCiDerivedDataWipe() {
+        for workspace in remainingWorkspaces where workspace.client == .ci {
+            wipeDerivedData(of: workspace, rule: .ciDerivedData, reason: "nightly wipe of a ci workspace")
+        }
+    }
+
+    private mutating func planPackagesWipe() {
+        for folder in snapshot.packageFolders {
+            if snapshot.isBuildLockHeld {
+                skip(.packagesWipe, folder.path, bytes: folder.bytes, "the build lock is held")
+            } else {
+                delete(.packagesWipe, folder.path, bytes: folder.bytes, "weekly wipe of the package cache contents")
+            }
+        }
+    }
+
+    private mutating func planLowDiskDerivedDataWipe() {
+        let leastRecentlyUsedFirst = remainingWorkspaces.sorted {
+            ($0.lastUsedAt ?? .distantFuture) < ($1.lastUsedAt ?? .distantFuture)
+        }
+        for workspace in leastRecentlyUsedFirst {
+            guard estimatedFreeBytes < GarbageCollectionPolicy.minimumFreeBytes else { return }
+            guard !wipedDerivedDataIDs.contains(workspace.id) else { continue }
+            wipeDerivedData(of: workspace, rule: .lowDiskDerivedData, reason: "free space is below the minimum")
+        }
+    }
+
+    private mutating func planOldRecords() {
+        for record in snapshot.records {
+            guard let endedAt = record.endedAt else { continue }
+            let endedSeconds = snapshot.now.timeIntervalSince(endedAt)
+            guard endedSeconds > GarbageCollectionPolicy.endedRecordAgeSeconds else { continue }
+            let endedDays = GarbageCollectionPolicy.wholeDays(endedSeconds)
+            delete(.oldRecords, record.path, bytes: record.bytes, "ended \(endedDays) days ago")
+        }
+    }
+
+    // MARK: Workspace actions
+
+    private func isRecentFailure(_ folder: ResultsFolderSnapshot) -> Bool {
+        guard let outcome = folder.outcome, outcome != .passed, let finishedAt = folder.finishedAt else {
+            return false
+        }
+        return snapshot.now.timeIntervalSince(finishedAt) < GarbageCollectionPolicy.keptFailureAgeSeconds
+    }
+
+    private func reasonToLeaveAlone(_ workspace: WorkspaceSnapshot) -> String? {
+        if workspace.hasLiveSession { return "a UI session uses the workspace" }
+        if workspace.isJobLockHeld { return "a job holds the workspace lock" }
+        return nil
+    }
+
+    private mutating func removeWorkspace(_ workspace: WorkspaceSnapshot, rule: GarbageCollectionRule, reason: String) {
+        let path = Self.workspacePath(workspace.id)
+        if let leaveAloneReason = reasonToLeaveAlone(workspace) {
+            skip(rule, path, bytes: workspace.totalBytes, leaveAloneReason)
+            return
+        }
+        delete(rule, path, bytes: workspace.totalBytes, reason)
+        removedWorkspaceIDs.insert(workspace.id)
+    }
+
+    private mutating func removeInsideWorkspace(
+        _ workspace: WorkspaceSnapshot, rule: GarbageCollectionRule, path: String, bytes: Int, reason: String
+    ) {
+        if let leaveAloneReason = reasonToLeaveAlone(workspace) {
+            skip(rule, path, bytes: bytes, leaveAloneReason)
+        } else {
+            delete(rule, path, bytes: bytes, reason)
+        }
+    }
+
+    private mutating func wipeDerivedData(of workspace: WorkspaceSnapshot, rule: GarbageCollectionRule, reason: String) {
+        guard let bytes = workspace.derivedDataBytes else { return }
+        let path = "\(Self.workspacePath(workspace.id))/DerivedData"
+        removeInsideWorkspace(workspace, rule: rule, path: path, bytes: bytes, reason: reason)
+        wipedDerivedDataIDs.insert(workspace.id)
+    }
+
+    // MARK: Recording
+
+    private mutating func delete(_ rule: GarbageCollectionRule, _ path: String, bytes: Int, _ reason: String) {
+        actions.append(PlannedAction(rule: rule, path: path, bytes: bytes, decision: .delete, reason: reason))
+        estimatedFreeBytes += bytes
+    }
+
+    private mutating func skip(_ rule: GarbageCollectionRule, _ path: String, bytes: Int, _ reason: String) {
+        actions.append(PlannedAction(rule: rule, path: path, bytes: bytes, decision: .skip, reason: reason))
+    }
+
+    private static func workspacePath(_ id: String) -> String {
+        "workspaces/\(id)"
+    }
+}
