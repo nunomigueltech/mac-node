@@ -114,12 +114,6 @@ test("runProcessDoesNotWaitForAGrandchildHoldingStderrOpen", async () => {
   assert.ok(Date.now() - startedAt < 3000);
 });
 
-test("runProcessPassesInputToStdin", async () => {
-  const result = await runProcess(["cat"], { timeoutMs: 5000, input: "hello" });
-
-  assert.equal(result.stdout, "hello");
-});
-
 test("describeSshFailureKeepsOnlyTheSafeLastLine", () => {
   assert.equal(
     describeSshFailure("Warning: Identity file /home/x/.ssh/k not accessible\n"),

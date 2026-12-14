@@ -62,7 +62,6 @@ function findDevDispatchPathProblem(devDispatchPath: string): string | undefined
 
 export interface RunProcessOptions {
   timeoutMs: number;
-  input?: string;
   onSpawn?: (pid: number) => void;
 }
 
@@ -85,7 +84,7 @@ export function runProcess(argv: readonly string[], options: RunProcessOptions):
       reject(new InternalError("cannot run an empty command"));
       return;
     }
-    const child = spawn(command, args);
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
     if (child.pid !== undefined) {
       options.onSpawn?.(child.pid);
     }
@@ -146,8 +145,6 @@ export function runProcess(argv: readonly string[], options: RunProcessOptions):
       reject(new InternalError(`cannot start ${command}: ${error.message}`));
     });
 
-    child.stdin.on("error", () => {}); // the child may exit without reading its input
-    child.stdin.end(options.input);
   });
 }
 
