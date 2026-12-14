@@ -1,0 +1,99 @@
+import Testing
+
+@testable import UICore
+
+private let expected = ExpectedTarget(pid: 100, bundleID: "dev.macnode.fixture", appPath: "/Apps/Fixture.app")
+private let goodProcess = ObservedProcess(
+    pid: 100, bundleID: "dev.macnode.fixture", executablePath: "/Apps/Fixture.app/Contents/MacOS/Fixture")
+private let screenPoint = Point(x: 50, y: 50)
+private let coveringBounds = Frame(x: 0, y: 0, width: 200, height: 200)
+
+private func window(owner pid: Int32, name: String, layer: Int = 0) -> WindowInfo {
+    WindowInfo(ownerPID: pid, ownerName: name, layer: layer, bounds: coveringBounds)
+}
+
+private func refusalMessage(_ body: () throws -> Void) -> String? {
+    do {
+        try body()
+        return nil
+    } catch let MacUIError.refused(message) {
+        return message
+    } catch {
+        return "unexpected error \(error)"
+    }
+}
+
+@Test func acceptsTheExpectedProcess() throws {
+    try TargetGuard.checkIdentity(of: goodProcess, expected: expected)
+}
+
+@Test func refusesAProcessThatIsNotRunning() {
+    let message = refusalMessage { try TargetGuard.checkIdentity(of: nil, expected: expected) }
+    #expect(message == "Process 100 is not running")
+}
+
+@Test func refusesAProcessWithAnotherPid() {
+    let other = ObservedProcess(pid: 101, bundleID: goodProcess.bundleID, executablePath: goodProcess.executablePath)
+    #expect(refusalMessage { try TargetGuard.checkIdentity(of: other, expected: expected) } != nil)
+}
+
+@Test func refusesABundleIDMismatch() {
+    let other = ObservedProcess(pid: 100, bundleID: "com.example.wrong", executablePath: goodProcess.executablePath)
+    let message = refusalMessage { try TargetGuard.checkIdentity(of: other, expected: expected) }
+    #expect(message?.contains("com.example.wrong") == true)
+}
+
+@Test func refusesAMissingBundleID() {
+    let other = ObservedProcess(pid: 100, bundleID: nil, executablePath: goodProcess.executablePath)
+    #expect(refusalMessage { try TargetGuard.checkIdentity(of: other, expected: expected) } != nil)
+}
+
+@Test func refusesAnExecutableOutsideTheAppPath() {
+    for path in ["/usr/bin/other", "/Apps/Fixture.app.evil/Contents/MacOS/Fixture", "/Apps/Fixture.app", nil] {
+        let other = ObservedProcess(pid: 100, bundleID: goodProcess.bundleID, executablePath: path)
+        #expect(refusalMessage { try TargetGuard.checkIdentity(of: other, expected: expected) } != nil, "\(path ?? "nil")")
+    }
+}
+
+@Test func acceptsAPointOnATargetWindowEvenBelowItsOwnMenu() throws {
+    let windows = [window(owner: 100, name: "Fixture", layer: 101), window(owner: 100, name: "Fixture")]
+    try TargetGuard.checkPoint(screenPoint, windows: windows, expected: expected)
+}
+
+@Test func refusesAPointOnAnotherAppsWindowInFront() {
+    let windows = [window(owner: 7, name: "Finder"), window(owner: 100, name: "Fixture")]
+    let message = refusalMessage { try TargetGuard.checkPoint(screenPoint, windows: windows, expected: expected) }
+    #expect(message?.contains("Finder's window") == true)
+}
+
+@Test func refusesAPointOnNoWindow() {
+    let windows = [WindowInfo(ownerPID: 100, ownerName: "Fixture", layer: 0, bounds: Frame(x: 500, y: 500, width: 10, height: 10))]
+    let message = refusalMessage { try TargetGuard.checkPoint(screenPoint, windows: windows, expected: expected) }
+    #expect(message == "Point (50, 50) is not on a window of Fixture")
+}
+
+@Test func refusesAPointCoveredByAnotherAppsNonZeroLayerWindow() {
+    let windows = [window(owner: 7, name: "Dock", layer: 20), window(owner: 100, name: "Fixture")]
+    let message = refusalMessage { try TargetGuard.checkPoint(screenPoint, windows: windows, expected: expected) }
+    #expect(message?.contains("Dock") == true)
+}
+
+@Test func acceptsAnElementOfTheTarget() throws {
+    try TargetGuard.checkElementOwnership(elementPID: 100, expected: expected)
+}
+
+@Test func refusesAnElementOfAnotherProcess() {
+    #expect(refusalMessage { try TargetGuard.checkElementOwnership(elementPID: 5, expected: expected) } != nil)
+}
+
+@Test func findsTheFrontmostNormalWindowOfTheTarget() {
+    let windows = [
+        window(owner: 100, name: "Fixture", layer: 101), window(owner: 7, name: "Finder"),
+        WindowInfo(windowID: 9, ownerPID: 100, ownerName: "Fixture", layer: 0, bounds: coveringBounds),
+    ]
+    #expect(TargetGuard.frontmostWindow(of: expected, in: windows)?.windowID == 9)
+}
+
+@Test func exitCodeOfARefusalIs77() {
+    #expect(MacUIError.refused("x").exitCode == 77)
+}

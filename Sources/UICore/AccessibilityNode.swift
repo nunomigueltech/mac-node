@@ -1,0 +1,91 @@
+import Foundation
+
+public struct Point: Equatable, Codable, Sendable {
+    public var x: Double
+    public var y: Double
+
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+}
+
+public struct Size: Equatable, Codable, Sendable {
+    public var width: Double
+    public var height: Double
+
+    public init(width: Double, height: Double) {
+        self.width = width
+        self.height = height
+    }
+}
+
+/// A rectangle in points. Screen frames have their origin at the top left of the main display.
+public struct Frame: Equatable, Codable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+
+    public static let zero = Frame(x: 0, y: 0, width: 0, height: 0)
+
+    public var center: Point { Point(x: x + width / 2, y: y + height / 2) }
+
+    public func contains(_ point: Point) -> Bool {
+        point.x >= x && point.x < x + width && point.y >= y && point.y < y + height
+    }
+}
+
+public struct AccessibilityNode: Equatable, Codable, Sendable {
+    public var role: String
+    public var subrole: String?
+    public var identifier: String?
+    public var label: String?
+    public var value: String?
+    public var frame: Frame
+    public var enabled: Bool
+    public var children: [AccessibilityNode]
+
+    public init(
+        role: String, subrole: String? = nil, identifier: String? = nil, label: String? = nil,
+        value: String? = nil, frame: Frame = .zero, enabled: Bool = true, children: [AccessibilityNode] = []
+    ) {
+        self.role = role
+        self.subrole = subrole
+        self.identifier = identifier
+        self.label = label
+        self.value = value
+        self.frame = frame
+        self.enabled = enabled
+        self.children = children
+    }
+
+    /// This node and all its descendants in document order (parents before children).
+    public func flattened() -> [AccessibilityNode] {
+        [self] + children.flatMap { $0.flattened() }
+    }
+
+    /// The same tree with nodes deeper than `maxDepth` levels dropped; the node itself is level 1.
+    public func truncated(toDepth maxDepth: Int) -> AccessibilityNode {
+        var copy = self
+        copy.children = maxDepth <= 1 ? [] : children.map { $0.truncated(toDepth: maxDepth - 1) }
+        return copy
+    }
+}
+
+/// JSON shared by macui's output and mac-run's `tree` result: sorted, snake_case keys.
+public enum UICoreJSON {
+    public static func encode<Value: Encodable>(_ value: Value) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        return try encoder.encode(value)
+    }
+}

@@ -11,6 +11,9 @@ let package = Package(
         .target(name: "DispatchCore", dependencies: ["MacRunCore"]),
         .executableTarget(name: "mac-node-dispatch", dependencies: ["DispatchCore"]),
         .testTarget(name: "DispatchCoreTests", dependencies: ["DispatchCore"]),
+        .target(name: "UICore"),
+        .executableTarget(name: "macui", dependencies: ["UICore"]),
+        .testTarget(name: "UICoreTests", dependencies: ["UICore"]),
     ],
     swiftLanguageModes: [.v6]
 )
