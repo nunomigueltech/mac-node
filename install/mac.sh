@@ -12,7 +12,6 @@ set -eu
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 
-install_dir=/usr/local/libexec/mac-node
 bin_dir=/usr/local/bin
 programs="mac-run mac-node-dispatch macui"
 build_volume=/Volumes/Build
@@ -26,81 +25,30 @@ fail() {
     exit 1
 }
 
-require_root_and_admin() {
-    [ "$(/usr/bin/id -u)" -eq 0 ] || fail "run it with sudo, as an admin user"
-    [ -n "${SUDO_USER:-}" ] || fail "SUDO_USER is not set; run it with sudo from the admin account"
-    case "$SUDO_USER" in
-        builder) fail "SUDO_USER is builder; run it from the admin account" ;;
-        -* | *[!A-Za-z0-9._-]*) fail "SUDO_USER '$SUDO_USER' has characters outside A-Z a-z 0-9 . _ -" ;;
-    esac
-    /usr/bin/dsmemberutil checkmembership -U "$SUDO_USER" -G admin | /usr/bin/grep -q -x "user is a member of the group" ||
-        fail "$SUDO_USER is not an admin"
-}
+script_dir=$(cd "$(/usr/bin/dirname "$0")" && pwd -P)
+realpath_tool=/bin/realpath
+install_dir=/usr/local/libexec/mac-node
 
-# --- The clone must not be changeable by anyone but root or the admin ---------------------------------
+# Root sources common.sh only after it, install/ and every folder above them are real, owned by root or the admin and
+# closed to group and others, so nobody else can have edited it. The sticky bit is not accepted: a clone under /tmp
+# would let anyone replace the folder it lives in.
+[ "$(/usr/bin/id -u)" -eq 0 ] || fail "run it with sudo, as an admin user"
+[ -n "${SUDO_USER:-}" ] || fail "SUDO_USER is not set; run it with sudo from the admin account"
+sourced_path=$script_dir/common.sh
+while :; do
+    unsafe=$(/usr/bin/find "$sourced_path" -maxdepth 0 \
+        \( -type l -o ! \( -user root -o -user "$SUDO_USER" \) -o -perm -0020 -o -perm -0002 \) -print)
+    [ -z "$unsafe" ] || fail "refusing to source $script_dir/common.sh: $unsafe is a symlink, is owned by neither root nor $SUDO_USER, or is writable by group or others"
+    [ "$sourced_path" = / ] && break
+    sourced_path=$(/usr/bin/dirname "$sourced_path")
+done
+. "$script_dir/common.sh"
 
-# Prints the first path that find reports for the given arguments, else nothing.
-first_match() {
-    /usr/bin/find "$@" -print | /usr/bin/sed -n 1p
-}
-
-refuse_if_found() {
-    reason=$1
-    found=$2
-    [ -z "$found" ] || fail "refusing to install from this clone: $found $reason"
-}
-
-refuse_unsafe_tree() {
-    tree=$1
-    shift
-    refuse_if_found "is owned by neither root nor $SUDO_USER" \
-        "$(first_match "$tree" "$@" ! \( -user root -o -user "$SUDO_USER" \))"
-    refuse_if_found "is writable by its group" "$(first_match "$tree" "$@" ! -type l -perm -0020)"
-    refuse_if_found "is writable by everyone" "$(first_match "$tree" "$@" ! -type l -perm -0002)"
-}
-
-refuse_unsafe_symlinks() {
-    tree=$1
-    tree_real=$(/bin/realpath "$tree")
-    # A link that leaves the tree, or does not resolve, would install a pointer to something the admin does not control.
-    escaping_link=$(/usr/bin/find "$tree" -type l -exec /bin/sh -c '
-        tree_real=$1
-        shift
-        for link; do
-            resolved=$(/bin/realpath "$link" 2>/dev/null) || { echo "$link"; exit 0; }
-            case "$resolved" in
-                "$tree_real"/*) ;;
-                *) echo "$link"; exit 0 ;;
-            esac
-        done' sh "$tree_real" {} + | /usr/bin/sed -n 1p)
-    refuse_if_found "is a symlink that does not resolve to a path inside $tree" "$escaping_link"
-    other_kind=$(first_match "$tree" ! -type f ! -type d ! -type l)
-    refuse_if_found "is neither a file, a directory nor a symlink" "$other_kind"
-}
-
-# The sticky bit is not accepted: a clone under /tmp would let anyone replace the folder it lives in.
-refuse_unsafe_clone() {
-    repo_dir=$1
-    built_dir=$2
-    refuse_unsafe_tree "$repo_dir" -maxdepth 0
-    refuse_unsafe_tree "$repo_dir/install"
-    refuse_unsafe_tree "$repo_dir/dist" -maxdepth 0
-    refuse_unsafe_tree "$built_dir"
-    refuse_unsafe_symlinks "$built_dir"
-    ancestor=$(/usr/bin/dirname "$repo_dir")
-    while :; do
-        refuse_unsafe_tree "$ancestor" -maxdepth 0
-        [ "$ancestor" = / ] && break
-        ancestor=$(/usr/bin/dirname "$ancestor")
-    done
+is_admin_account() {
+    /usr/bin/dsmemberutil checkmembership -U "$1" -G admin | /usr/bin/grep -q -x "user is a member of the group"
 }
 
 # --- Destinations ------------------------------------------------------------------------------
-
-refuse_unless_root_only() {
-    unsafe=$(/usr/bin/find "$1" -maxdepth 0 \( ! -user root -o -perm -0020 -o -perm -0002 \) -print)
-    [ -z "$unsafe" ] || fail "$1 must be owned by root and not writable by group or others"
-}
 
 stage_root_owned_copy() {
     source_dir=$1
@@ -112,20 +60,6 @@ stage_root_owned_copy() {
     /usr/bin/find "$stage_dir" -type f ! -perm -0100 -exec /bin/chmod 644 {} +
 }
 
-# Moves the old install aside, puts the staged one in its place, then deletes the old one.
-replace_install_dir() {
-    stage_dir=$1
-    previous_dir=/usr/local/libexec/.mac-node-previous
-    [ ! -e "$previous_dir" ] || fail "$previous_dir is left over from an earlier run; look at it, then remove it"
-    if [ -e "$install_dir" ] || [ -L "$install_dir" ]; then
-        /bin/mv "$install_dir" "$previous_dir"
-    fi
-    /bin/mv "$stage_dir" "$install_dir"
-    if [ -e "$previous_dir" ] || [ -L "$previous_dir" ]; then
-        /bin/rm -rf "$previous_dir"
-    fi
-}
-
 ensure_builder_folder() {
     [ -d "$1" ] && return 0
     /usr/bin/install -d -o builder -g staff -m 755 "$1"
@@ -133,7 +67,7 @@ ensure_builder_folder() {
 }
 
 install_build() {
-    repo_dir=$(cd "$(/usr/bin/dirname "$0")/.." && pwd -P)
+    repo_dir=$(/usr/bin/dirname "$script_dir")
     built_dir=$repo_dir/dist/mac
     [ -d "$built_dir" ] || fail "$built_dir does not exist; run make dist as $SUDO_USER first"
     refuse_unsafe_clone "$repo_dir" "$built_dir"
@@ -257,7 +191,7 @@ BUILDER_SCRIPT
 
 # --- Main --------------------------------------------------------------------------------------
 
-require_root_and_admin
+require_admin_account builder
 case "${1:-}" in
     "") install_build ;;
     authorize-key)

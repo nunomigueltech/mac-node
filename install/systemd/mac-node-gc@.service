@@ -1,5 +1,5 @@
 [Unit]
-Description=Nightly cleanup of the Mac build volume
+Description=Cleanup of the Mac build volume (%i)
 After=network-online.target
 Wants=network-online.target
 
@@ -7,7 +7,7 @@ Wants=network-online.target
 Type=oneshot
 User=paseo
 Group=paseo
-ExecStart=/usr/local/bin/mac-test gc --nightly
+ExecStart=/usr/local/bin/mac-test gc --%i
 Nice=10
 TimeoutStartSec=30min
 # Not ProtectHome or ProtectSystem=strict: mac-test runs ssh, which needs paseo's ~/.ssh

@@ -17,7 +17,7 @@ VM (paseo)                                      Mac mini (builder)
 - `Tests`: Swift unit tests.
 - `vm/`: the TypeScript VM side (`vm/src/mcp` the MCP server, `vm/src/cli` the `mac-test` command, `vm/src/core` what they share).
 - `fixtures/`: a tiny multiplatform app and package used to test the service.
-- `install/`: `mac.sh`, `vm.sh` and the systemd units (`install/systemd`).
+- `install/`: `mac.sh`, `vm.sh` and the systemd units (`install/systemd`); `common.sh` holds what both installers share.
 - `scripts/`: `configure-rrsync.sh`, `fetch-axe.sh` (pinned AXe download) and the development dispatch scripts.
 - `ci/`: the GitHub Actions workflow template for client repos.
 - `agent-skill/`: the skill text agents load.
@@ -59,7 +59,7 @@ make dist
 sudo install/vm.sh
 ```
 
-This installs the wrappers, the six systemd units (the three timers are enabled and started), the `mac-node` MCP server for Claude Code (user `paseo`, user scope) and a `[mcp_servers.mac-node]` table in paseo's `~/.codex/config.toml`.
+This installs the wrappers, the five systemd units (the three timers are enabled and started), the `mac-node` MCP server for Claude Code (user `paseo`, user scope) and a `[mcp_servers.mac-node]` table in paseo's `~/.codex/config.toml`.
 
 Do not use `/etc/claude-code/managed-mcp.json`. It takes exclusive control of MCP servers, turns off Playwright and makes Claude Code exit when launched with `--mcp-config`. `doctor` fails if the file exists.
 
@@ -126,30 +126,14 @@ The owner could run the schedules on the Mac instead:
 
 Nothing in this repository installs or tests this route. If you use it, disable the VM timers (`sudo systemctl disable --now mac-node-gc-nightly.timer mac-node-gc-weekly.timer mac-node-reap.timer`) so two schedules do not run.
 
-## Cleanup rules
+## Cleanup and doctor
 
-All thresholds are fixed. `gc` applies these in order:
+- `gc` runs on the timers above: the regular rules on every run, the nightly run adds the wipe of `DerivedData` in CI workspaces (those created with `--client ci`, as the template does), the weekly run adds the package wipe.
+- Crash logs and Xcode leftovers in builder's `~/Library` are reported (size and entry count), never deleted. `/Volumes/Build/mac-test/ci` is never touched.
+- A workspace in use is skipped, and every deletion or skip is appended to `/Volumes/Build/mac-test/gc.log`. `mac-test gc --dry-run` (or `mac_gc` with `dry_run` true) changes nothing but `gc.log`.
+- `mac-test doctor` checks the VM, then the Mac when it answers, and prints a fix for each problem. `--interactive` also makes `macui` show its Accessibility and Screen Recording dialogs, so run it only while watching the Mac's console over Screen Sharing.
 
-1. Workspaces whose worktree no longer exists on the VM are deleted (the VM names them with `--gone-workspace`). CI workspaces are never deleted by this rule.
-2. Workspaces unused for 7 days are deleted.
-3. In each workspace the newest 5 result folders are kept; older ones are deleted, except failures younger than 14 days.
-4. While less than 150 GB are free, `DerivedData` folders are deleted, least recently used workspace first, until 150 GB are free.
-5. Job and session records that ended more than 14 days ago are deleted.
-
-The nightly run also wipes `DerivedData` of workspaces marked `client: ci`, so the 04:30 CI build is clean. The weekly run also empties the shared package folders (`packages/xcode`, `packages/swiftpm`) when no build holds the `build` lock.
-
-A workspace is skipped (and logged) when a job holds its lock or a live UI session uses it. Everything deleted or skipped is appended to `/Volumes/Build/mac-test/gc.log`.
-
-Only reported, never deleted, because they are outside the deletion roots: builder's crash logs (`~/Library/Logs/DiagnosticReports`) and the leftovers in `~/Library/Developer` (`XCTestDevices`, `Xcode/DerivedData`, `CoreSimulator/Caches`). The weekly run prints their size and entry count; clean them by hand. The folder `/Volumes/Build/mac-test/ci` is never touched. CI workspaces are those created with `--client ci` (the template does this).
-
-`mac-test gc --dry-run` (or `mac_gc` with `dry_run` true) lists what would happen and changes nothing but `gc.log`.
-
-## doctor
-
-`mac-test doctor` runs 10 checks on the VM, then 19 on the Mac when it answers, and prints a fix for each problem. `--interactive` also makes `macui` show its Accessibility and Screen Recording dialogs, so run it only while watching the Mac's console over Screen Sharing.
-
-- VM: `ssh-alias`, `host-key`, `egress-rule`, `mac-reachable`, `forced-command`, `vm-install`, `mcp-registered`, `no-managed-mcp`, `timers`, `dev-mode`.
-- Mac: `mac-ip`, `build-volume`, `folders`, `console-user`, `screen-awake`, `display`, `automation-mode`, `wifi`, `xcode`, `ios-runtime`, `simulators`, `installed-tools`, `macui-permissions`, `authorized-key`, `ssd-temperature`, `memory-pressure`, `free-disk`, `last-cleanup`, `drain`.
+The rules and the checks are listed in the `gc` and `doctor` sections of [`docs/mac-run.md`](docs/mac-run.md).
 
 ## Maintenance
 
@@ -161,7 +145,7 @@ Enforced:
 
 - The dispatcher allows only the `mac-run` subcommands in `DispatchPolicy`, and `rrsync` limited to the workspaces folder. It never runs the client's command through a shell and logs every request.
 - The VM syncs only paths that resolve, after symlinks, under `~/.paseo/worktrees`, `~/dev` or `~/projects`, and skips `.git`, `.claude/worktrees`, `.env*`, `*.pem`, `*.p12`, `*.key`, `id_*`, `DerivedData`, `.build`, `build/` and `node_modules`.
-- All deletion goes through one routine confined to `/Volumes/Build/mac-test`: it checks the real path, follows no symlinks and moves the target into a trash folder on the same volume before removing it.
+- Deletion in `/Volumes/Build/mac-test` goes through one routine confined to that folder: it checks the real path, follows no symlinks and moves the target into a trash folder on the same volume before removing it. Simulator copies under `/Volumes/Build/sims` are removed only through the simulator pool (`simctl delete` of pool copies whose data lies inside the device set).
 - `macui` acts only on the app under test; installed binaries are root-owned; external tools are pinned to exact versions.
 
 Not fixed here; the owner should know:

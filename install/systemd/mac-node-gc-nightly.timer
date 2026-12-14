@@ -2,6 +2,7 @@
 Description=Run mac-node-gc-nightly at 03:00 every day
 
 [Timer]
+Unit=mac-node-gc@nightly.service
 OnCalendar=*-*-* 03:00
 Persistent=true
 

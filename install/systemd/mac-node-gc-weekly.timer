@@ -2,6 +2,7 @@
 Description=Run mac-node-gc-weekly on Sundays at 04:00
 
 [Timer]
+Unit=mac-node-gc@weekly.service
 OnCalendar=Sun *-*-* 04:00
 Persistent=true
 
