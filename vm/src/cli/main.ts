@@ -13,7 +13,7 @@ import {
   type MacNode,
   type StartJobRequest,
 } from "../core/jobs.ts";
-import { isTerminalState, type JobOutcome, type JobResult, type Platform, type StatusResult, type TestKind } from "../core/mac-run.ts";
+import { isTerminalState, type JobOutcome, type JobResult, type Platform, type ResourceStatus, type StatusResult, type TestKind } from "../core/mac-run.ts";
 
 export interface CliIo {
   node: MacNode;
@@ -203,17 +203,24 @@ async function printStatus(io: CliIo): Promise<number> {
   }
 }
 
+function describeHolder(holder: NonNullable<ResourceStatus["holder"]>): string {
+  const owner = holder.session_id === undefined ? `job ${holder.job_id}` : `session ${holder.session_id}`;
+  return `${holder.client} ${owner} since ${formatLocalTime(Date.parse(holder.since), false)}`;
+}
+
 function printStatusSummary(status: StatusResult, io: CliIo): void {
   for (const { name, holder } of status.resources) {
-    io.out(
-      holder === null
-        ? `${name}: free`
-        : `${name}: ${holder.client} job ${holder.job_id} since ${formatLocalTime(Date.parse(holder.since), false)}`,
-    );
+    io.out(holder === null ? `${name}: free` : `${name}: ${describeHolder(holder)}`);
   }
   io.out(`Queue: ${status.jobs.length} ${status.jobs.length === 1 ? "job" : "jobs"}`);
   for (const job of status.jobs) {
     io.out(`  ${job.job_id} ${job.state}: ${job.message}`);
+  }
+  if (status.sessions.length > 0) {
+    io.out(`Sessions: ${status.sessions.length}`);
+  }
+  for (const session of status.sessions) {
+    io.out(`  ${session.session_id} ${session.target} ${session.state}: ${session.message}`);
   }
   io.out(`Disk free: ${(status.disk_free_bytes / 1e9).toFixed(1)} GB`);
   io.out(`Xcode: ${status.xcode_version ?? "unknown"}`);

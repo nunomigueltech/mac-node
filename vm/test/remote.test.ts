@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import {
   InternalError,
   InvalidInputError,
+  MacBusyError,
   MacUnreachableError,
   RefusedError,
 } from "../src/core/errors.ts";
@@ -61,6 +62,8 @@ test("runMacRunMapsExitCodesToErrors", async () => {
     { body: `echo 'ssh: connect to host mac-builder port 22: Connection refused' >&2; exit 255`, expected: new MacUnreachableError("ssh: connect to host mac-builder port 22: Connection refused") },
     { body: `echo 'mac-run: --scheme must not start with -' >&2; exit 65`, expected: new InvalidInputError("--scheme must not start with -") },
     { body: `echo 'mac-node-dispatch: command refused' >&2; exit 126`, expected: new RefusedError("mac-node-dispatch: command refused") },
+    { body: `echo 'mac-run: Another action is running in session s' >&2; exit 75`, expected: new MacBusyError("Another action is running in session s") },
+    { body: `echo 'mac-run: refused: lands on Finder' >&2; exit 77`, expected: new RefusedError("refused: lands on Finder") },
     { body: `echo 'mac-run: missing --action' >&2; exit 64`, expected: new InternalError("mac-run failed with exit code 64: missing --action") },
     { body: `echo 'mac-run: disk error' >&2; exit 70`, expected: new InternalError("mac-run failed with exit code 70: disk error") },
     { body: `exit 3`, expected: new InternalError("mac-run failed with exit code 3: no message") },

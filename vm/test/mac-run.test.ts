@@ -95,3 +95,51 @@ test("rejectsOutputThatIsNotAJsonObject", async () => {
     await assert.rejects(client.status(), InternalError);
   }
 });
+
+test("sessionStartPassesTargetAppJobAndDeviceWhenGiven", async () => {
+  const { client, calls } = createRecordingClient('{"session_id":"s","state":"starting","target":"ios"}');
+
+  await client.sessionStart({ target: "ios", appJobId: "20260131-140309-a1b2c3", device: "iPhone 17" });
+  await client.sessionStart({ target: "mac", appJobId: "20260131-140309-a1b2c3" });
+
+  assert.deepEqual(calls, [
+    {
+      words: ["session-start", "--target", "ios", "--app-job", "20260131-140309-a1b2c3", "--device", "iPhone 17"],
+      timeoutMs: 30_000,
+    },
+    { words: ["session-start", "--target", "mac", "--app-job", "20260131-140309-a1b2c3"], timeoutMs: 30_000 },
+  ]);
+});
+
+test("sessionAndSessionEndUseTheirTimeouts", async () => {
+  const { client, calls } = createRecordingClient("{}");
+
+  await client.session("20260131-140309-a1b2c3", 10);
+  await client.sessionEnd("20260131-140309-a1b2c3");
+
+  assert.deepEqual(calls, [
+    { words: ["session", "20260131-140309-a1b2c3", "--wait-seconds", "10"], timeoutMs: 25_000 },
+    { words: ["session-end", "20260131-140309-a1b2c3"], timeoutMs: 40_000 },
+  ]);
+});
+
+test("uiPassesGivenOptionsAndRepeatsListOptions", async () => {
+  const { client, calls } = createRecordingClient('{"session_id":"s","action":"key"}');
+
+  await client.ui("key", "20260131-140309-a1b2c3", { key: "a", modifiers: ["cmd", "shift"] });
+  await client.ui("menu-select", "20260131-140309-a1b2c3", { items: ["File", "Open Recent"] });
+  await client.ui("wait-for", "20260131-140309-a1b2c3", { label: "Done", timeoutSeconds: 5, gone: true });
+  await client.ui("launch", "20260131-140309-a1b2c3", { args: ["-a", "--b"] });
+  await client.ui("tap", "20260131-140309-a1b2c3", { x: 0, y: 12 });
+  await client.ui("screenshot", "20260131-140309-a1b2c3");
+
+  assert.deepEqual(calls.map((call) => call.words), [
+    ["ui", "key", "--session", "20260131-140309-a1b2c3", "--key", "a", "--modifier", "cmd", "--modifier", "shift"],
+    ["ui", "menu-select", "--session", "20260131-140309-a1b2c3", "--item", "File", "--item", "Open Recent"],
+    ["ui", "wait-for", "--session", "20260131-140309-a1b2c3", "--label", "Done", "--timeout-seconds", "5", "--gone"],
+    ["ui", "launch", "--session", "20260131-140309-a1b2c3", "--arg", "-a", "--arg", "--b"],
+    ["ui", "tap", "--session", "20260131-140309-a1b2c3", "--x", "0", "--y", "12"],
+    ["ui", "screenshot", "--session", "20260131-140309-a1b2c3"],
+  ]);
+  assert.equal(calls[0]?.timeoutMs, 50_000);
+});
