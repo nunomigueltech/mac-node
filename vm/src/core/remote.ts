@@ -4,7 +4,7 @@ import { InternalError, InvalidInputError, MacBusyError, MacUnreachableError, Re
 
 export const macHost = "mac-builder";
 
-const devDispatchVariable = "MAC_NODE_DEV_DISPATCH";
+export const devDispatchVariable = "MAC_NODE_DEV_DISPATCH";
 const devDispatchScript = path.resolve(import.meta.dirname, "../../../scripts/dispatch-over-ssh.sh");
 const sshShell = ["ssh", "-T", "-o", "BatchMode=yes"];
 const sshConnectionFailedExitCode = 255;

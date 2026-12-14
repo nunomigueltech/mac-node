@@ -382,6 +382,18 @@ describe("drain", () => {
     assert.equal(out.at(-1), "Afterwards run 'mac-test drain --resume' to accept jobs again.");
   });
 
+  it("pollsEvery30SecondsAndAlwaysAsksForDrainingNeverResuming", async () => {
+    const drainCalls: unknown[] = [];
+    const answers = [drainStatus([jobId], false), drainStatus([jobId], false), drainStatus([], true)];
+    const node = createFakeNode({ drain: (request: unknown) => { drainCalls.push(request); return answers.shift(); } });
+    const sleeps: number[] = [];
+    const advanceClock = node.sleep;
+    node.sleep = async (ms) => { sleeps.push(ms); await advanceClock(ms); };
+    await runCli(["drain"], { node, out: () => {}, err: () => {}, host: emptyHost });
+    assert.deepEqual(drainCalls, [{ isResume: false }, { isResume: false }, { isResume: false }]);
+    assert.deepEqual(sleeps, [30_000, 30_000]);
+  });
+
   it("stopsWaitingOnInterruptAndSaysDrainingStaysOn", async () => {
     const interruption = new AbortController();
     const { exitCode, out } = await run(["drain"], { drain: () => { interruption.abort(); return drainStatus([jobId], false); } }, interruption.signal);
@@ -435,7 +447,7 @@ describe("doctor", () => {
   });
 
   it("exits4StillPrintingVmChecksWhenTheMacIsUnreachable", async () => {
-    const { exitCode, out, err } = await run(["doctor"], { status: () => { throw new MacUnreachableError("Network is unreachable"); } });
+    const { exitCode, out, err } = await run(["doctor"], { doctor: () => { throw new MacUnreachableError("Network is unreachable"); } });
     assert.equal(exitCode, 4);
     assert.ok(out.some((line) => line.startsWith("FAIL mac-reachable: unreachable: Network is unreachable")));
     assert.ok(out.some((line) => line.startsWith("PASS dev-mode")));

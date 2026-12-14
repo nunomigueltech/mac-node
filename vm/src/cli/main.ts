@@ -28,7 +28,6 @@ import {
 } from "../core/mac-run.ts";
 import {
   createHostProbes,
-  drainUntilSafe,
   runCleanup,
   runDoctor,
   setDraining,
@@ -70,6 +69,7 @@ const resultsDeadlineMs = 120_000;
 const cancelDeadlineMs = 30_000;
 const giveUpAfterUnreachableMs = 10 * 60_000;
 const maintenanceDeadlineMs = 120_000;
+const drainPollIntervalMs = 30_000;
 
 const platforms = ["macos", "ios-sim"] as const;
 const testKinds = ["package", "unit", "ui", "all"] as const;
@@ -86,7 +86,7 @@ const usage = `Usage:
 
 --device (ios-sim): iphone (default), ipad, or a simulator model name such as "iPhone 16e"; each run uses its own copy, deleted afterwards.
 
-gc deletes old workspaces, results and build folders on the Mac; --dry-run lists what it would do. drain stops new jobs and waits until the Mac can be updated or restarted; drain --resume accepts jobs again. reap ends idle sessions now. doctor checks the VM and the Mac and prints a fix for each problem.
+gc deletes old workspaces, results and build folders on the Mac; --dry-run lists what it would do. drain stops new jobs and waits until the Mac can be updated or restarted; drain --resume accepts jobs again. reap ends sessions whose keeper died and removes stale simulator copies. doctor checks the VM and the Mac and prints a fix for each problem.
 
 Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait limit, 4 Mac unreachable,
 5 cancelled, 64 usage error, 65 invalid input, 70 error, 130 interrupted.`;
@@ -337,21 +337,22 @@ function printCleanupSummary({ gc, goneWorkspaceIds, warnings }: CleanupReport, 
 
 const resumeAdvice = "run 'mac-test drain --resume' to accept jobs again";
 
+/** Starts draining, then asks every 30 s until running jobs and sessions are gone. Draining stays on if interrupted. */
 async function drainAndWait(io: CliIo): Promise<number> {
   const { node } = io;
-  const options = () => ({ deadlineMs: node.now() + maintenanceDeadlineMs });
-  const { wasInterrupted } = await drainUntilSafe(
-    node,
-    { onStatus: (status) => io.out(describeDrainProgress(status)), interrupted: io.interrupted },
-    options,
-  );
-  if (wasInterrupted) {
-    io.out(`Stopped waiting; the Mac is still draining and accepts no new jobs. When done, ${resumeAdvice}.`);
-    return exitCodeInterrupted;
+  while (true) {
+    const status = await setDraining(node, false, { deadlineMs: node.now() + maintenanceDeadlineMs });
+    io.out(describeDrainProgress(status));
+    if (status.safe_to_restart) {
+      io.out("No jobs or sessions are running: the Mac can be updated or restarted now.");
+      io.out(`Afterwards ${resumeAdvice}.`);
+      return 0;
+    }
+    if ((await raceInterrupt(node.sleep(drainPollIntervalMs), io.interrupted)) === interrupted) {
+      io.out(`Stopped waiting; the Mac is still draining and accepts no new jobs. When done, ${resumeAdvice}.`);
+      return exitCodeInterrupted;
+    }
   }
-  io.out("No jobs or sessions are running: the Mac can be updated or restarted now.");
-  io.out(`Afterwards ${resumeAdvice}.`);
-  return 0;
 }
 
 function describeDrainProgress(status: DrainResult): string {

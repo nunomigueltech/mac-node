@@ -177,10 +177,8 @@ test("drainReapDoctorAndWorkspacesBuildTheirWords", async () => {
   await client.reap();
   await client.doctor({ isInteractive: false });
   await client.doctor({ isInteractive: true });
-  await client.status(15_000);
 
   assert.deepEqual(calls.map((call) => call.words), [
-    ["workspaces"], ["drain"], ["drain", "--resume"], ["reap"], ["doctor"], ["doctor", "--interactive"], ["status"],
+    ["workspaces"], ["drain"], ["drain", "--resume"], ["reap"], ["doctor"], ["doctor", "--interactive"],
   ]);
-  assert.equal(calls.at(-1)?.timeoutMs, 15_000);
 });

@@ -433,8 +433,8 @@ export function createMacRunClient(run: RunMacRun) {
       return call<CancelResult>("cancel", [jobId], cancelTimeoutMs);
     },
 
-    status(timeoutMs = statusTimeoutMs) {
-      return call<StatusResult>("status", [], timeoutMs);
+    status() {
+      return call<StatusResult>("status", [], statusTimeoutMs);
     },
 
     workspaces() {

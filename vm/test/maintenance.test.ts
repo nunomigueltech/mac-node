@@ -5,7 +5,6 @@ import type { MacNode } from "../src/core/jobs.ts";
 import {
   classifyForcedCommandExit,
   decideGoneWorkspaces,
-  drainUntilSafe,
   findClaudeRegistrationProblem,
   findCodexRegistrationProblem,
   findEgressRuleProblems,
@@ -19,7 +18,7 @@ import {
   type PathState,
   type ProbePath,
 } from "../src/core/maintenance.ts";
-import type { DoctorCheck, DrainResult, MacRunClient, WorkspaceSummary } from "../src/core/mac-run.ts";
+import type { DoctorCheck, MacRunClient, WorkspaceSummary } from "../src/core/mac-run.ts";
 import type { ProcessResult } from "../src/core/remote.ts";
 
 const roots = ["/home/u/.paseo/worktrees", "/home/u/dev", "/home/u/projects"];
@@ -178,40 +177,6 @@ describe("runCleanup", () => {
   });
 });
 
-describe("drainUntilSafe", () => {
-  const status = (jobs: string[], isSafe: boolean): DrainResult => ({ draining: true, running_jobs: jobs, active_sessions: [], safe_to_restart: isSafe });
-
-  it("pollsEvery30SecondsUntilSafeToRestart", async () => {
-    const answers = [status(["j"], false), status(["j"], false), status([], true)];
-    const { node, sleeps } = createNode({ drain: () => answers.shift() });
-    const seen: DrainResult[] = [];
-
-    const outcome = await drainUntilSafe(node, { onStatus: (drain) => seen.push(drain) }, () => deadline);
-
-    assert.equal(outcome.wasInterrupted, false);
-    assert.equal(outcome.finalStatus.safe_to_restart, true);
-    assert.equal(seen.length, 3);
-    assert.deepEqual(sleeps, [30_000, 30_000]);
-  });
-
-  it("alwaysAsksForDrainingNeverResuming", async () => {
-    const { node, calls } = createNode({ drain: () => status([], true) });
-    await drainUntilSafe(node, { onStatus: () => {} }, () => deadline);
-    assert.deepEqual(calls.map((call) => call.args), [[{ isResume: false }]]);
-  });
-
-  it("stopsWaitingWhenInterrupted", async () => {
-    const interruption = new AbortController();
-    const { node } = createNode({ drain: () => status(["j"], false) });
-    const outcome = await drainUntilSafe(
-      node,
-      { onStatus: () => interruption.abort(), interrupted: interruption.signal },
-      () => deadline,
-    );
-    assert.equal(outcome.wasInterrupted, true);
-  });
-});
-
 describe("doctor parsers", () => {
   const goodSshDump = "host mac-builder\nuser builder\nhostname 192.168.1.210\nport 22\nstricthostkeychecking true\n";
 
@@ -347,7 +312,7 @@ describe("runDoctor", () => {
 
   it("passesEveryVmCheckOnAHealthyMachineAndAppendsTheMacChecks", async () => {
     const macCheck: DoctorCheck = { name: "disk", status: "pass", detail: "ok", fix: "" };
-    const { node, calls } = createNode({ status: () => ({}), doctor: () => ({ checks: [macCheck] }) }, async (argv) => healthyProcesses(argv));
+    const { node, calls } = createNode({ doctor: () => ({ checks: [macCheck] }) }, async (argv) => healthyProcesses(argv));
 
     const report = await runDoctor(node, healthyHost(), { isInteractive: true });
 
@@ -362,7 +327,7 @@ describe("runDoctor", () => {
 
   it("runsTheForcedCommandCheckWithPlainSsh", async () => {
     const argvs: string[][] = [];
-    const { node } = createNode({ status: () => ({}), doctor: () => ({ checks: [] }) }, async (argv) => {
+    const { node } = createNode({ doctor: () => ({ checks: [] }) }, async (argv) => {
       argvs.push([...argv]);
       return healthyProcesses(argv);
     });
@@ -371,20 +336,13 @@ describe("runDoctor", () => {
   });
 
   it("failsTheMacReachableCheckSkipsMacChecksAndFlagsUnreachable", async () => {
-    const { node, calls } = createNode({ status: () => { throw new MacUnreachableError("Network is unreachable"); } }, async (argv) => healthyProcesses(argv));
+    const { node } = createNode({ doctor: () => { throw new MacUnreachableError("Network is unreachable"); } }, async (argv) => healthyProcesses(argv));
 
     const report = await runDoctor(node, healthyHost(), { isInteractive: false });
 
     assert.equal(byName(report.checks)["mac-reachable"]?.status, "fail");
     assert.equal(report.isMacUnreachable, true);
-    assert.equal(calls.some((call) => call.method === "doctor"), false);
     assert.equal(report.checks.length, 10);
-  });
-
-  it("flagsUnreachableWhenTheMacDropsDuringItsOwnChecks", async () => {
-    const { node } = createNode({ status: () => ({}), doctor: () => { throw new MacUnreachableError("down"); } }, async (argv) => healthyProcesses(argv));
-    const report = await runDoctor(node, healthyHost(), { isInteractive: false });
-    assert.equal(report.isMacUnreachable, true);
   });
 
   it("reportsProblemsWithFixes", async () => {
@@ -393,7 +351,7 @@ describe("runDoctor", () => {
       readTextFile: async () => undefined,
       statEntry: async () => ({ ...installed, uid: 1001 }),
     });
-    const { node } = createNode({ status: () => ({}), doctor: () => ({ checks: [] }) }, async (argv) => {
+    const { node } = createNode({ doctor: () => ({ checks: [] }) }, async (argv) => {
       if (argv[0] === "ssh-keygen") return processResult(1);
       if (argv[0] === "ssh" && argv[1] !== "-G") return processResult(0);
       return healthyProcesses(argv);
@@ -410,7 +368,7 @@ describe("runDoctor", () => {
   });
 
   it("turnsAProbeThatThrowsIntoAFailedCheck", async () => {
-    const { node } = createNode({ status: () => ({}), doctor: () => ({ checks: [] }) }, async (argv) => {
+    const { node } = createNode({ doctor: () => ({ checks: [] }) }, async (argv) => {
       if (argv[0] === "systemctl") throw new Error("cannot start systemctl: ENOENT");
       return healthyProcesses(argv);
     });
@@ -420,8 +378,9 @@ describe("runDoctor", () => {
   });
 
   it("showsAMacDoctorFailureAsACheck", async () => {
-    const { node } = createNode({ status: () => ({}), doctor: () => { throw new Error("mac-run doctor crashed"); } }, async (argv) => healthyProcesses(argv));
+    const { node } = createNode({ doctor: () => { throw new Error("mac-run doctor crashed"); } }, async (argv) => healthyProcesses(argv));
     const report = await runDoctor(node, healthyHost(), { isInteractive: false });
+    assert.equal(byName(report.checks)["mac-reachable"]?.status, "pass");
     assert.deepEqual(report.checks.at(-1)?.name, "mac-doctor");
     assert.equal(report.isMacUnreachable, false);
   });

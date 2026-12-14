@@ -2,29 +2,26 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { MacUnreachableError } from "./errors.ts";
 import { retryWhileMacUnreachable, type CallOptions, type MacNode } from "./jobs.ts";
-import type { DoctorCheck, DrainResult, GcResult, GcSchedule, WorkspaceSummary } from "./mac-run.ts";
-import { macHost } from "./remote.ts";
+import type { DoctorCheck, DrainResult, GcRequest, GcResult, WorkspaceSummary } from "./mac-run.ts";
+import { devDispatchVariable, macHost } from "./remote.ts";
 import { allowedRoots, isInsideOrEqual } from "./source-path.ts";
 
 // Cleanup (gc), draining and the VM side of doctor.
 
-const drainPollIntervalMs = 30_000;
 const probeTimeoutMs = 10_000;
 const forcedCommandTimeoutMs = 20_000;
-const macReachableTimeoutMs = 15_000;
 
 const macAddress = "192.168.1.210";
 const macUser = "builder";
 const egressChain = "PASEO-EGRESS";
 const egressScriptPath = "/usr/local/sbin/paseo-egress.sh";
 const dispatchRefusedExitCode = 126;
-const installedWrapperPaths = ["/usr/local/bin/mac-node-mcp", "/usr/local/bin/mac-test"];
-const installedLibraryPath = "/usr/local/lib/mac-node";
 const mcpCommandPath = "/usr/local/bin/mac-node-mcp";
+const installedWrapperPaths = [mcpCommandPath, "/usr/local/bin/mac-test"];
+const installedLibraryPath = "/usr/local/lib/mac-node";
 const mcpServerName = "mac-node";
 const managedMcpPath = "/etc/claude-code/managed-mcp.json";
 const timerUnits = ["mac-node-reap.timer", "mac-node-gc-nightly.timer", "mac-node-gc-weekly.timer"];
-const devDispatchVariable = "MAC_NODE_DEV_DISPATCH";
 
 // ---------------------------------------------------------------------------------------------
 // gc
@@ -82,10 +79,7 @@ export async function decideGoneWorkspaces(
   return { goneWorkspaceIds, warnings: [] };
 }
 
-export interface CleanupRequest {
-  isDryRun: boolean;
-  schedule?: Exclude<GcSchedule, "regular">;
-}
+export type CleanupRequest = Omit<GcRequest, "goneWorkspaceIds">;
 
 export interface CleanupReport {
   gc: GcResult;
@@ -128,48 +122,9 @@ export async function runCleanup(
 // ---------------------------------------------------------------------------------------------
 // drain
 
-export interface DrainWatch {
-  /** Called with every answer, the first one included. */
-  onStatus: (status: DrainResult) => void;
-  interrupted?: AbortSignal;
-}
-
-export interface DrainOutcome {
-  finalStatus: DrainResult;
-  /** True when the caller stopped waiting before the Mac was safe to restart. */
-  wasInterrupted: boolean;
-}
-
 /** Idempotent, so retried while the Mac is unreachable. */
 export function setDraining(node: MacNode, isResume: boolean, options: CallOptions): Promise<DrainResult> {
   return retryWhileMacUnreachable(node, options, () => node.macRun.drain({ isResume }));
-}
-
-/** Starts draining, then asks every 30 s until running jobs and sessions are gone. Draining stays on if interrupted. */
-export async function drainUntilSafe(node: MacNode, watch: DrainWatch, options: () => CallOptions): Promise<DrainOutcome> {
-  let status = await setDraining(node, false, options());
-  while (true) {
-    watch.onStatus(status);
-    if (status.safe_to_restart) {
-      return { finalStatus: status, wasInterrupted: false };
-    }
-    if (await isInterruptedDuring(node.sleep(drainPollIntervalMs), watch.interrupted)) {
-      return { finalStatus: status, wasInterrupted: true };
-    }
-    status = await setDraining(node, false, options());
-  }
-}
-
-async function isInterruptedDuring(work: Promise<void>, signal?: AbortSignal): Promise<boolean> {
-  if (signal === undefined) {
-    await work;
-    return false;
-  }
-  if (signal.aborted) {
-    return true;
-  }
-  const interruption = new Promise<true>((resolve) => signal.addEventListener("abort", () => resolve(true), { once: true }));
-  return Promise.race([work.then(() => false), interruption]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -344,27 +299,9 @@ export interface DoctorReport {
   isMacUnreachable: boolean;
 }
 
-interface MacProbe {
-  outcome: CheckOutcome;
-  isAnswering: boolean;
-  isUnreachable: boolean;
-}
-
-async function probeMac(node: MacNode): Promise<MacProbe> {
-  try {
-    await node.macRun.status(macReachableTimeoutMs);
-    return { outcome: pass("mac-run status answered"), isAnswering: true, isUnreachable: false };
-  } catch (error) {
-    const isUnreachable = error instanceof MacUnreachableError;
-    const detail = isUnreachable ? `unreachable: ${error.reason}` : error instanceof Error ? error.message : String(error);
-    const fix = "Check the Mac's IP address and lease, that Remote Login is on, and the egress rule";
-    return { outcome: { status: "fail", detail, fix }, isAnswering: false, isUnreachable };
-  }
-}
-
 /** The VM's own checks in a fixed order, then the Mac's when it answers. */
 export async function runDoctor(node: MacNode, host: HostProbes, options: { isInteractive: boolean }): Promise<DoctorReport> {
-  const macProbe = await probeMac(node);
+  const macReport = await readMacChecks(node, options.isInteractive);
   const home = node.home;
   const runProbe = (argv: string[], timeoutMs = probeTimeoutMs) => node.runProcess(argv, { timeoutMs });
 
@@ -387,7 +324,7 @@ export async function runDoctor(node: MacNode, host: HostProbes, options: { isIn
       return outcomeFor(problems, `${egressScriptPath} allows ${macAddress}:22 inside ${egressChain} before its REJECT rules; the live chain needs root to inspect: sudo iptables -S ${egressChain}`,
         `Put the exception inside ${egressChain} before its REJECT rules, not in OUTPUT, then run the script as root`);
     }],
-    ["mac-reachable", async () => macProbe.outcome],
+    ["mac-reachable", async () => macReport.reachability],
     ["forced-command", async () => {
       const result = await runProbe(["ssh", "-T", "-o", "BatchMode=yes", macHost, "true"], forcedCommandTimeoutMs);
       return classifyForcedCommandExit(result);
@@ -431,26 +368,24 @@ export async function runDoctor(node: MacNode, host: HostProbes, options: { isIn
       vmChecks.push({ name, status: "fail", detail: `could not check: ${error instanceof Error ? error.message : String(error)}`, fix: "Run the check's command by hand to see the error" });
     }
   }
-  const macReport = await readMacChecks(node, macProbe, options.isInteractive);
-  return { checks: [...vmChecks, ...macReport.checks], isMacUnreachable: macProbe.isUnreachable || macReport.isUnreachable };
+  return { checks: [...vmChecks, ...macReport.checks], isMacUnreachable: macReport.isUnreachable };
 }
 
 /** Not retried: an interactive run shows permission prompts to the owner, who should not get them twice. */
 async function readMacChecks(
   node: MacNode,
-  macProbe: MacProbe,
   isInteractive: boolean,
-): Promise<{ checks: DoctorCheck[]; isUnreachable: boolean }> {
-  if (!macProbe.isAnswering) {
-    return { checks: [], isUnreachable: false };
-  }
+): Promise<{ reachability: CheckOutcome; checks: DoctorCheck[]; isUnreachable: boolean }> {
   try {
-    return { checks: (await node.macRun.doctor({ isInteractive })).checks, isUnreachable: false };
+    const { checks } = await node.macRun.doctor({ isInteractive });
+    return { reachability: pass("mac-run doctor answered"), checks, isUnreachable: false };
   } catch (error) {
     if (error instanceof MacUnreachableError) {
-      return { checks: [], isUnreachable: true };
+      const fix = "Check the Mac's IP address and lease, that Remote Login is on, and the egress rule";
+      return { reachability: { status: "fail", detail: `unreachable: ${error.reason}`, fix }, checks: [], isUnreachable: true };
     }
     const detail = error instanceof Error ? error.message : String(error);
-    return { checks: [{ name: "mac-doctor", status: "fail", detail, fix: "Run mac-run doctor on the Mac to see the error" }], isUnreachable: false };
+    const check: DoctorCheck = { name: "mac-doctor", status: "fail", detail, fix: "Run mac-run doctor on the Mac to see the error" };
+    return { reachability: pass("the Mac answered over ssh"), checks: [check], isUnreachable: false };
   }
 }
