@@ -75,4 +75,13 @@ struct CommandSplitterTests {
             try CommandSplitter.split(command)
         }
     }
+
+    @Test func reportsTheSourceRangeOfEachWordIncludingItsQuotes() throws {
+        let command = "ab 'c d'  \"e\"x"
+
+        let words = try CommandSplitter.splitWithRanges(command)
+
+        #expect(words.map(\.text) == ["ab", "c d", "ex"])
+        #expect(words.map { String(command[$0.range]) } == ["ab", "'c d'", "\"e\"x"])
+    }
 }

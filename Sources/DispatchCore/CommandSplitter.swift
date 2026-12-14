@@ -17,56 +17,79 @@ public enum CommandSplitter {
     }
 
     public static func split(_ command: String) throws -> [String] {
+        try splitWithRanges(command).map(\.text)
+    }
+
+    /// A word of the command and the part of the command text it was written as, quotes included.
+    public struct Word: Equatable {
+        public let text: String
+        public let range: Range<String.Index>
+    }
+
+    public static func splitWithRanges(_ command: String) throws -> [Word] {
         try rejectLineBreaksAndNul(in: command)
 
-        var words: [String] = []
+        var words: [Word] = []
         var currentWord = ""
-        var isInWord = false
+        var currentWordStart: String.Index?
         var quoting = Quoting.none
-        var scalars = command.unicodeScalars.makeIterator()
+        let scalars = command.unicodeScalars
+        var nextIndex = scalars.startIndex
 
-        func finishWord() {
-            guard isInWord else { return }
-            words.append(currentWord)
+        func nextScalar() -> Unicode.Scalar? {
+            guard nextIndex < scalars.endIndex else { return nil }
+            defer { nextIndex = scalars.index(after: nextIndex) }
+            return scalars[nextIndex]
+        }
+
+        func finishWord(endingAt end: String.Index) {
+            guard let start = currentWordStart else { return }
+            words.append(Word(text: currentWord, range: start..<end))
             currentWord = ""
-            isInWord = false
+            currentWordStart = nil
         }
 
-        func append(_ scalar: Unicode.Scalar) {
+        func startWord(at start: String.Index) {
+            if currentWordStart == nil { currentWordStart = start }
+        }
+
+        func append(_ scalar: Unicode.Scalar, at start: String.Index) {
             currentWord.unicodeScalars.append(scalar)
-            isInWord = true
+            startWord(at: start)
         }
 
-        while let scalar = scalars.next() {
+        while true {
+            let scalarStart = nextIndex
+            guard let scalar = nextScalar() else { break }
             switch quoting {
             case .single:
-                if scalar == "'" { quoting = .none } else { append(scalar) }
+                if scalar == "'" { quoting = .none } else { append(scalar, at: scalarStart) }
             case .double:
                 if scalar == "\"" {
                     quoting = .none
                 } else if scalar == "\\" {
-                    guard let escaped = scalars.next() else { throw Refusal(reason: "unbalanced double quote") }
-                    if escaped != "\"" && escaped != "\\" { append(scalar) }
-                    append(escaped)
+                    guard let escaped = nextScalar() else { throw Refusal(reason: "unbalanced double quote") }
+                    if escaped != "\"" && escaped != "\\" { append(scalar, at: scalarStart) }
+                    append(escaped, at: scalarStart)
                 } else {
-                    append(scalar)
+                    append(scalar, at: scalarStart)
                 }
             case .none:
                 if wordSeparators.contains(scalar) {
-                    finishWord()
+                    finishWord(endingAt: scalarStart)
                 } else if scalar == "'" {
                     quoting = .single
-                    isInWord = true
+                    startWord(at: scalarStart)
                 } else if scalar == "\"" {
                     quoting = .double
-                    isInWord = true
+                    startWord(at: scalarStart)
                 } else if scalar == "\\" {
-                    guard let escaped = scalars.next() else { throw Refusal(reason: "trailing backslash") }
-                    append(escaped)
+                    guard let escaped = nextScalar() else { throw Refusal(reason: "trailing backslash") }
+                    append(escaped, at: scalarStart)
                 } else if unquotedMetacharacters.contains(scalar) {
                     throw Refusal(reason: "unquoted shell metacharacter '\(scalar)'")
                 } else {
-                    append(scalar)
+                    append(scalar, at: scalarStart)
                 }
             }
         }
@@ -76,7 +99,7 @@ public enum CommandSplitter {
         case .single: throw Refusal(reason: "unbalanced single quote")
         case .double: throw Refusal(reason: "unbalanced double quote")
         }
-        finishWord()
+        finishWord(endingAt: scalars.endIndex)
         return words
     }
 

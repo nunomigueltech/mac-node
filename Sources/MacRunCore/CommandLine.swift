@@ -5,18 +5,26 @@ public enum CommandLineError: Error, Equatable, CustomStringConvertible {
     case usage(String)
     case invalidInput(String)
     case internalFailure(String)
+    /// A resource, a starting session or another action is in the way; trying again later may work.
+    case busy(String)
+    /// macui's target guard refused to act outside the app under test.
+    case refused(String)
 
     public var exitCode: Int32 {
         switch self {
         case .usage: 64
         case .invalidInput: 65
         case .internalFailure: 70
+        case .busy: 75
+        case .refused: 77
         }
     }
 
     public var description: String {
         switch self {
-        case .usage(let message), .invalidInput(let message), .internalFailure(let message): message
+        case .usage(let message), .invalidInput(let message), .internalFailure(let message), .busy(let message),
+            .refused(let message):
+            message
         }
     }
 }
@@ -39,6 +47,10 @@ enum Command: Equatable {
     case status
     case simsSetup
     case runJob(JobID)
+    case sessionStart(SessionStartRequest)
+    case session(SessionQuery)
+    case sessionEnd(SessionID)
+    case runSession(SessionID)
 }
 
 /// Pure translation of argv into a validated `Command`. Nothing here touches the disk.
@@ -72,6 +84,10 @@ enum CommandParser {
         case "cancel": return .cancel(try parseJobID(options, subcommand: subcommand))
         case "run-job": return .runJob(try parseJobID(options, subcommand: subcommand))
         case "sims-setup": return try parseWithoutArguments(options, subcommand: subcommand, command: .simsSetup)
+        case "session-start": return try parseSessionStart(options)
+        case "session": return try parseSession(options)
+        case "session-end": return .sessionEnd(try parseSessionID(options, subcommand: subcommand))
+        case "run-session": return .runSession(try parseSessionID(options, subcommand: subcommand))
         default: return try parseWithoutArguments(options, subcommand: subcommand, command: .status)
         }
     }
@@ -349,6 +365,7 @@ enum Usage {
     static let bySubcommand: [String: String] = [
         "workspace-init": workspaceInit, "submit": submit, "job": job, "results": results,
         "cancel": cancel, "status": status, "sims-setup": simsSetup, "run-job": runJob,
+        "session-start": sessionStart, "session": session, "session-end": sessionEnd, "run-session": runSession,
     ]
 
     static let general = """
@@ -362,6 +379,9 @@ enum Usage {
           cancel          cancel a job
           status          show locks, queued jobs, disk space, the Xcode version and memory pressure
           sims-setup      create or update the golden simulators (local only; refused over SSH)
+          session-start   start an interactive UI session with the app of a finished job
+          session         show a UI session's state, or wait for it to change
+          session-end     end a UI session
 
         Each subcommand prints one JSON object on stdout. 'mac-run <subcommand> --help' shows its options.
         """

@@ -58,4 +58,51 @@ struct DispatchLogTests {
         #expect(!line.contains("\n"))
         #expect(try parse(line)["command"] == "a\nb\r\nc")
     }
+
+    @Test func redactsTheValueAfterText() throws {
+        let command = "mac-run ui type --session 20261214-093000-a1b2c3 --text 'hunter2 and more' --x 1"
+
+        let line = DispatchLog.formatLine(
+            time: time, originalCommand: command, decision: .execute(executablePath: "/x/mac-run", arguments: []))
+
+        #expect(try parse(line)["command"] == "mac-run ui type --session 20261214-093000-a1b2c3 --text <redacted> --x 1")
+    }
+
+    @Test func redactsTheValueAfterPayload() throws {
+        let command = #"mac-run ui push --session 20261214-093000-a1b2c3 --payload '{"aps":{"alert":"secret"}}'"#
+
+        let line = DispatchLog.formatLine(
+            time: time, originalCommand: command, decision: .execute(executablePath: "/x/mac-run", arguments: []))
+
+        #expect(try parse(line)["command"] == "mac-run ui push --session 20261214-093000-a1b2c3 --payload <redacted>")
+    }
+
+    @Test func redactsAValueThatStartsWithADashAndAnUnquotedOne() {
+        #expect(DispatchLog.redactingSecrets("mac-run ui type --text -secret") == "mac-run ui type --text <redacted>")
+        #expect(DispatchLog.redactingSecrets("mac-run ui type --text secret") == "mac-run ui type --text <redacted>")
+        #expect(DispatchLog.redactingSecrets("mac-run ui type --text \"a b\" --payload x")
+            == "mac-run ui type --text <redacted> --payload <redacted>")
+    }
+
+    @Test func redactsBeforeTruncating() throws {
+        let command = "mac-run ui type --text '" + String(repeating: "s", count: 2000) + "'"
+
+        let line = DispatchLog.formatLine(time: time, originalCommand: command, decision: .refuse(reason: "r"))
+
+        #expect(try parse(line)["command"] == "mac-run ui type --text <redacted>")
+    }
+
+    @Test func cutsACommandThatCannotBeSplitRightAfterTheSecretOption() {
+        #expect(DispatchLog.redactingSecrets("mac-run ui type --text 'unbalanced; secret")
+            == "mac-run ui type --text <redacted>")
+    }
+
+    @Test func leavesCommandsWithoutSecretOptionsAlone() {
+        #expect(DispatchLog.redactingSecrets("mac-run ui tap --label 'Text'") == "mac-run ui tap --label 'Text'")
+        #expect(DispatchLog.redactingSecrets("mac-run status") == "mac-run status")
+    }
+
+    @Test func doesNotRedactWhenTheSecretOptionHasNoValue() {
+        #expect(DispatchLog.redactingSecrets("mac-run ui type --text") == "mac-run ui type --text")
+    }
 }

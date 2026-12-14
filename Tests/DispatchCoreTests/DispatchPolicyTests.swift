@@ -10,7 +10,9 @@ struct DispatchPolicyTests {
         workspacesRoot: "/srv/workspaces"
     )
 
-    @Test(arguments: ["workspace-init", "submit", "job", "results", "cancel", "status"])
+    @Test(arguments: [
+        "workspace-init", "submit", "job", "results", "cancel", "status", "session-start", "session", "session-end", "ui",
+    ])
     func executesAllowedMacRunSubcommand(subcommand: String) {
         let decision = policy.decide(originalCommand: "mac-run \(subcommand) --id 'a b'")
 
@@ -20,13 +22,17 @@ struct DispatchPolicyTests {
         ))
     }
 
-    @Test(arguments: ["mac-run run-job x", "mac-run sims-setup", "mac-run bogus", "mac-run", "mac-run ''"])
+    @Test(arguments: [
+        "mac-run run-job x", "mac-run run-session 20261214-093000-a1b2c3", "mac-run sims-setup", "mac-run bogus",
+        "mac-run", "mac-run ''",
+    ])
     func refusesOtherMacRunSubcommands(command: String) {
         guard case .refuse(let reason) = policy.decide(originalCommand: command) else {
             Issue.record("expected refusal")
             return
         }
-        #expect(reason.contains("workspace-init, submit, job, results, cancel, status"))
+        #expect(reason.contains("workspace-init, submit, job, results, cancel, status, session-start, session, session-end, ui"))
+        #expect(!reason.contains("run-session"))
     }
 
     @Test(arguments: ["/usr/local/bin/mac-run status", "./mac-run status", "../mac-run status"])

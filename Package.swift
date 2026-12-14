@@ -5,7 +5,7 @@ let package = Package(
     name: "mac-node",
     platforms: [.macOS(.v26)],
     targets: [
-        .target(name: "MacRunCore"),
+        .target(name: "MacRunCore", dependencies: ["UICore"]),
         .executableTarget(name: "mac-run", dependencies: ["MacRunCore"]),
         .testTarget(name: "MacRunCoreTests", dependencies: ["MacRunCore"]),
         .target(name: "DispatchCore", dependencies: ["MacRunCore"]),
