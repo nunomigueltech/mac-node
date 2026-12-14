@@ -2,7 +2,6 @@
 
 Contract of the `mac-run` command line. Clients (the MCP server, the CLI, CI on the Mac) are written against this document.
 
-Sections marked *(runner, from the design brief)* describe what the job runner writes; everything else is what `mac-run` itself does.
 
 ## Overview
 
@@ -302,7 +301,7 @@ All files are written atomically as JSON with sorted keys and ISO 8601 dates. Cl
 
 `branch`, `last_result` and `last_result.kind` are omitted when absent.
 
-### Results directory *(runner, from the design brief)*
+### Results directory
 
 `<workspace>/results/<job-id>/` contains `summary.json`, `build.xcresult`, `test.xcresult`, `attachments/`, and for package tests xunit XML files.
 
@@ -318,11 +317,11 @@ All files are written atomically as JSON with sorted keys and ISO 8601 dates. Cl
 }
 ```
 
-- `counts` is `null` for build-only jobs.
+- `counts` is omitted when no tests ran (build jobs, or a test job that failed before testing).
 - In `failures`, `target`, `file`, `line` are optional; in `build_errors`, `file` and `line` are optional.
-- `failure_screenshots` are paths relative to the results directory.
+- `failure_screenshots` are paths relative to the results directory. For UI tests these are usually screen recordings (`.mp4`), since Xcode records the screen during UI tests; images (`.png`, `.jpg`, `.heic`) appear when a test attaches them.
 
-## Resources and locking *(runner, from the design brief)*
+## Resources and locking
 
 Locks are flock files under `locks/` (the kernel drops them when a process dies). The global resources are `build`, `mac-desktop`, `sim-slot-1`, `sim-slot-2`.
 
