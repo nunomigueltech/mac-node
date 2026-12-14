@@ -14,12 +14,14 @@ import {
   type MacNode,
   type StartJobRequest,
 } from "../core/jobs.ts";
+import { runCleanup } from "../core/maintenance.ts";
 import { jobCallMarginSeconds, type JobState } from "../core/mac-run.ts";
 import { respondTo, toolSuccess, type ImageContent } from "./results.ts";
 import { registerUiTools } from "./ui-tools.ts";
 
 const startCallBudgetMs = 60_000;
 const finishCallBudgetMs = 50_000;
+const gcCallBudgetMs = 40_000;
 /** MCP clients such as Codex time a tool call out after 60 s; the wait plus the job call margin must stay below that. */
 const maxEffectiveWaitSeconds = 40;
 const maxLogBytesPerPoll = 16384;
@@ -190,6 +192,20 @@ export function createMacNodeServer(node: MacNode): McpServer {
       inputSchema: z.object({ job_id: jobIdSchema }),
     },
     respondTo(({ job_id: jobId }) => cancelJob(node, jobId, { deadlineMs: node.now() + finishCallBudgetMs })),
+  );
+
+  server.registerTool(
+    "mac_gc",
+    {
+      description: `Runs the regular cleanup rules on the Mac (workspaces of deleted worktrees or unused for 7 days, old results, build folders when disk space is low, old job records) and returns each action with its rule, path, size and reason; keep dry_run true to only list what would be deleted. ${retryAdvice}`,
+      inputSchema: z.object({
+        dry_run: z.boolean().default(true).describe("When true (the default) nothing is deleted."),
+      }),
+    },
+    respondTo(async ({ dry_run: isDryRun }) => {
+      const report = await runCleanup(node, { isDryRun }, { deadlineMs: node.now() + gcCallBudgetMs });
+      return { ...report.gc, gone_workspace_ids: report.goneWorkspaceIds, warnings: report.warnings };
+    }),
   );
 
   registerUiTools(server, node);

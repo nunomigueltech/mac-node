@@ -154,3 +154,33 @@ test("uiTurnsCamelCaseOptionsIntoKebabCaseFlags", async () => {
     "--from-x", "1", "--to-x", "2", "--timeout-seconds", "3", "--max-bytes", "4",
   ]);
 });
+
+test("gcBuildsFlagsAndRepeatsGoneWorkspaces", async () => {
+  const { client, calls } = createRecordingClient("{}");
+
+  await client.gc({ isDryRun: true, schedule: "weekly", goneWorkspaceIds: ["0123456789abcdef", "fedcba9876543210"] });
+  await client.gc({ isDryRun: false, goneWorkspaceIds: [] });
+
+  assert.deepEqual(calls.map((call) => call.words), [
+    ["gc", "--dry-run", "--weekly", "--gone-workspace", "0123456789abcdef", "--gone-workspace", "fedcba9876543210"],
+    ["gc"],
+  ]);
+  assert.equal(calls[0]?.timeoutMs, 600_000);
+});
+
+test("drainReapDoctorAndWorkspacesBuildTheirWords", async () => {
+  const { client, calls } = createRecordingClient("{}");
+
+  await client.workspaces();
+  await client.drain({ isResume: false });
+  await client.drain({ isResume: true });
+  await client.reap();
+  await client.doctor({ isInteractive: false });
+  await client.doctor({ isInteractive: true });
+  await client.status(15_000);
+
+  assert.deepEqual(calls.map((call) => call.words), [
+    ["workspaces"], ["drain"], ["drain", "--resume"], ["reap"], ["doctor"], ["doctor", "--interactive"], ["status"],
+  ]);
+  assert.equal(calls.at(-1)?.timeoutMs, 15_000);
+});

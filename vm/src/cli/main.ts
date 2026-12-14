@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { InvalidInputError, MacUnreachableError, PathNotAllowedError, WorkspaceBusyError } from "../core/errors.ts";
+import { InvalidInputError, MacBusyError, MacUnreachableError, PathNotAllowedError, WorkspaceBusyError } from "../core/errors.ts";
 import {
   cancelJob,
   createMacNodeFromEnvironment,
+  retryWhileMacUnreachable,
   fetchResults,
   pollJob,
   readMacStatus,
@@ -13,7 +14,29 @@ import {
   type MacNode,
   type StartJobRequest,
 } from "../core/jobs.ts";
-import { isTerminalState, type JobOutcome, type JobResult, type Platform, type ResourceStatus, type StatusResult, type TestKind } from "../core/mac-run.ts";
+import {
+  isTerminalState,
+  type DoctorCheck,
+  type DrainResult,
+  type JobOutcome,
+  type JobResult,
+  type Platform,
+  type ReapResult,
+  type ResourceStatus,
+  type StatusResult,
+  type TestKind,
+} from "../core/mac-run.ts";
+import {
+  createHostProbes,
+  drainUntilSafe,
+  runCleanup,
+  runDoctor,
+  setDraining,
+  type CleanupReport,
+  type CleanupRequest,
+  type DoctorReport,
+  type HostProbes,
+} from "../core/maintenance.ts";
 
 export interface CliIo {
   node: MacNode;
@@ -21,6 +44,8 @@ export interface CliIo {
   err: (line: string) => void;
   /** Aborted when the user presses Ctrl-C. */
   interrupted?: AbortSignal;
+  /** What `doctor` reads from this machine. */
+  host: HostProbes;
 }
 
 const exitCodeByOutcome: Record<JobOutcome, number> = {
@@ -44,6 +69,7 @@ const pollWaitSeconds = 30;
 const resultsDeadlineMs = 120_000;
 const cancelDeadlineMs = 30_000;
 const giveUpAfterUnreachableMs = 10 * 60_000;
+const maintenanceDeadlineMs = 120_000;
 
 const platforms = ["macos", "ios-sim"] as const;
 const testKinds = ["package", "unit", "ui", "all"] as const;
@@ -52,9 +78,15 @@ const usage = `Usage:
   mac-test status
   mac-test build <path> --platform macos|ios-sim [--scheme S] [--device D]
   mac-test test <path> --kind package|unit|ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]...
+  mac-test gc [--dry-run] [--nightly | --weekly]
+  mac-test drain [--resume]
+  mac-test reap
+  mac-test doctor [--interactive]
   mac-test --help
 
 --device (ios-sim): iphone (default), ipad, or a simulator model name such as "iPhone 16e"; each run uses its own copy, deleted afterwards.
+
+gc deletes old workspaces, results and build folders on the Mac; --dry-run lists what it would do. drain stops new jobs and waits until the Mac can be updated or restarted; drain --resume accepts jobs again. reap ends idle sessions now. doctor checks the VM and the Mac and prints a fix for each problem.
 
 Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait limit, 4 Mac unreachable,
 5 cancelled, 64 usage error, 65 invalid input, 70 error, 130 interrupted.`;
@@ -64,6 +96,10 @@ class UsageError extends Error {}
 type Command =
   | { name: "help" }
   | { name: "status" }
+  | { name: "gc"; request: CleanupRequest }
+  | { name: "drain"; isResume: boolean }
+  | { name: "reap" }
+  | { name: "doctor"; isInteractive: boolean }
   | { name: "job"; request: StartJobRequest };
 
 const sharedOptions = {
@@ -75,6 +111,12 @@ const testOptions = {
   ...sharedOptions,
   kind: { type: "string" },
   only: { type: "string", multiple: true },
+} as const;
+
+const gcOptions = {
+  "dry-run": { type: "boolean" },
+  nightly: { type: "boolean" },
+  weekly: { type: "boolean" },
 } as const;
 
 function requireOneOf<Value extends string>(optionName: string, value: string | undefined, allowed: readonly Value[]): Value {
@@ -94,6 +136,21 @@ function parseCommand(args: string[]): Command {
     case "status":
       parseOptions(rest, {}, 0);
       return { name: "status" };
+    case "gc": {
+      const { values } = parseOptions(rest, gcOptions, 0);
+      if (values.nightly && values.weekly) {
+        throw new UsageError("--nightly and --weekly cannot be combined");
+      }
+      const schedule = values.nightly ? "nightly" : values.weekly ? "weekly" : undefined;
+      return { name: "gc", request: { isDryRun: values["dry-run"] === true, schedule } };
+    }
+    case "drain":
+      return { name: "drain", isResume: parseOptions(rest, { resume: { type: "boolean" } }, 0).values.resume === true };
+    case "reap":
+      parseOptions(rest, {}, 0);
+      return { name: "reap" };
+    case "doctor":
+      return { name: "doctor", isInteractive: parseOptions(rest, { interactive: { type: "boolean" } }, 0).values.interactive === true };
     case "build": {
       const { values, positionals } = parseOptions(rest, sharedOptions, 1);
       const platform = requireOneOf<Platform>("platform", values.platform, platforms);
@@ -133,7 +190,9 @@ function parseOptions<Options extends NonNullable<Parameters<typeof parseArgs>[0
     throw new UsageError(error instanceof Error ? error.message.split("\n")[0] ?? "invalid arguments" : "invalid arguments");
   }
   if (parsed.positionals.length !== positionalCount) {
-    throw new UsageError(positionalCount === 0 ? "status takes no arguments" : "expected exactly one <path>");
+    throw new UsageError(
+      positionalCount === 0 ? `unexpected argument '${parsed.positionals[0]}'` : "expected exactly one <path>",
+    );
   }
   return parsed;
 }
@@ -160,6 +219,14 @@ export async function runCli(args: string[], io: CliIo): Promise<number> {
         return await printStatus(io);
       case "job":
         return await runJob(command.request, io);
+      case "gc":
+        return await runGc(command.request, io);
+      case "drain":
+        return command.isResume ? await resumeAccepting(io) : await drainAndWait(io);
+      case "reap":
+        return await runReap(io);
+      case "doctor":
+        return await runDoctorChecks(command.isInteractive, io);
     }
   } catch (error) {
     return reportFailure(error, io);
@@ -171,7 +238,7 @@ function reportFailure(error: unknown, io: CliIo): number {
   if (error instanceof PathNotAllowedError || error instanceof InvalidInputError) {
     return exitCodeInvalidInput;
   }
-  if (error instanceof WorkspaceBusyError) {
+  if (error instanceof WorkspaceBusyError || error instanceof MacBusyError) {
     return exitCodeBusy;
   }
   if (error instanceof MacUnreachableError) {
@@ -230,6 +297,109 @@ function printStatusSummary(status: StatusResult, io: CliIo): void {
       : `Wi-Fi: RSSI ${status.wifi.rssi_dbm} dBm, ${status.wifi.transmit_rate_mbps} Mbit/s`,
   );
   io.out(`Memory pressure: ${status.memory_pressure ?? "unknown"}`);
+}
+
+const byteUnits = ["B", "kB", "MB", "GB", "TB"];
+
+function formatBytes(bytes: number): string {
+  let value = bytes;
+  let unitIndex = 0;
+  while (value >= 1000 && unitIndex < byteUnits.length - 1) {
+    value /= 1000;
+    unitIndex++;
+  }
+  return unitIndex === 0 ? `${value} B` : `${value.toFixed(1)} ${byteUnits[unitIndex]}`;
+}
+
+async function runGc(request: CleanupRequest, io: CliIo): Promise<number> {
+  const report = await runCleanup(io.node, request, { deadlineMs: io.node.now() + maintenanceDeadlineMs });
+  printCleanupSummary(report, io);
+  return 0;
+}
+
+function printCleanupSummary({ gc, goneWorkspaceIds, warnings }: CleanupReport, io: CliIo): void {
+  io.out(`Cleanup (${gc.schedule}${gc.dry_run ? ", dry run: nothing was changed" : ""})`);
+  if (goneWorkspaceIds.length > 0) {
+    io.out(`Workspaces whose source folder is gone: ${goneWorkspaceIds.join(", ")}`);
+  }
+  for (const action of gc.actions) {
+    io.out(`${action.action.toUpperCase()} ${action.rule} ${action.path} (${formatBytes(action.bytes)}): ${action.reason}`);
+  }
+  for (const report of gc.reports) {
+    io.out(`Report ${report.name}: ${formatBytes(report.bytes)} in ${report.count} entries (${report.path})`);
+  }
+  const deleted = gc.actions.filter((action) => action.action === "delete");
+  const deletedBytes = deleted.reduce((sum, action) => sum + action.bytes, 0);
+  io.out(`${gc.dry_run ? "Would delete" : "Deleted"} ${deleted.length}, skipped ${gc.actions.length - deleted.length}, ${formatBytes(deletedBytes)}`);
+  io.out(`Free space: ${formatBytes(gc.free_bytes_before)} before, ${formatBytes(gc.free_bytes_after)} after${gc.dry_run ? " (estimate)" : ""}`);
+  warnings.forEach((warning) => io.out(`WARNING ${warning}`));
+}
+
+const resumeAdvice = "run 'mac-test drain --resume' to accept jobs again";
+
+async function drainAndWait(io: CliIo): Promise<number> {
+  const { node } = io;
+  const options = () => ({ deadlineMs: node.now() + maintenanceDeadlineMs });
+  const { wasInterrupted } = await drainUntilSafe(
+    node,
+    { onStatus: (status) => io.out(describeDrainProgress(status)), interrupted: io.interrupted },
+    options,
+  );
+  if (wasInterrupted) {
+    io.out(`Stopped waiting; the Mac is still draining and accepts no new jobs. When done, ${resumeAdvice}.`);
+    return exitCodeInterrupted;
+  }
+  io.out("No jobs or sessions are running: the Mac can be updated or restarted now.");
+  io.out(`Afterwards ${resumeAdvice}.`);
+  return 0;
+}
+
+function describeDrainProgress(status: DrainResult): string {
+  const jobs = `${status.running_jobs.length} running ${status.running_jobs.length === 1 ? "job" : "jobs"}`;
+  const sessions = `${status.active_sessions.length} active ${status.active_sessions.length === 1 ? "session" : "sessions"}`;
+  const ids = [...status.running_jobs, ...status.active_sessions];
+  return `Draining, no new jobs accepted: ${jobs}, ${sessions}${ids.length === 0 ? "" : ` (${ids.join(", ")})`}`;
+}
+
+async function resumeAccepting(io: CliIo): Promise<number> {
+  const status = await setDraining(io.node, true, { deadlineMs: io.node.now() + maintenanceDeadlineMs });
+  io.out(status.draining ? "The Mac is still draining" : "The Mac accepts jobs again");
+  return 0;
+}
+
+async function runReap(io: CliIo): Promise<number> {
+  const result = await retryWhileMacUnreachable(io.node, { deadlineMs: io.node.now() + maintenanceDeadlineMs }, () => io.node.macRun.reap());
+  printReapSummary(result, io);
+  return 0;
+}
+
+function printReapSummary(result: ReapResult, io: CliIo): void {
+  io.out(`Sessions ended: ${result.sessions_ended.length === 0 ? "none" : result.sessions_ended.join(", ")}`);
+  io.out(`Simulator copies removed: ${result.simulator_copies_removed.length === 0 ? "none" : result.simulator_copies_removed.join(", ")}`);
+}
+
+async function runDoctorChecks(isInteractive: boolean, io: CliIo): Promise<number> {
+  const report = await runDoctor(io.node, io.host, { isInteractive });
+  report.checks.forEach((check) => printDoctorCheck(check, io));
+  if (report.isMacUnreachable) {
+    io.err("Mac unreachable: its own checks were not run");
+  }
+  return doctorExitCode(report);
+}
+
+function printDoctorCheck(check: DoctorCheck, io: CliIo): void {
+  io.out(`${check.status.toUpperCase()} ${check.name}: ${check.detail}`);
+  if (check.status !== "pass" && check.fix !== "") {
+    io.out(`  fix: ${check.fix}`);
+  }
+}
+
+/** An unreachable Mac wins over failed checks: mac-reachable then fails anyway, and callers act differently on it. */
+function doctorExitCode(report: DoctorReport): number {
+  if (report.isMacUnreachable) {
+    return exitCodeUnreachable;
+  }
+  return report.checks.some((check) => check.status === "fail") ? 1 : 0;
 }
 
 const interrupted = Symbol("interrupted");
@@ -403,6 +573,7 @@ async function main(): Promise<void> {
     out: (line) => console.log(line),
     err: (line) => console.error(line),
     interrupted: interruption.signal,
+    host: createHostProbes(),
   });
   process.exit(exitCode);
 }

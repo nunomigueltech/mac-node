@@ -54,7 +54,7 @@ function createFakeNode(handlers: Handlers = {}, rsyncExits: number[] = []): Fak
   const calls: string[] = [];
   const macRunArgs: Record<MacRunMethod, unknown[][]> = {
     workspaceInit: [], submit: [], job: [], results: [], cancel: [], status: [],
-    sessionStart: [], session: [], sessionEnd: [], ui: [],
+    sessionStart: [], session: [], sessionEnd: [], ui: [], workspaces: [], gc: [], drain: [], reap: [], doctor: [],
   };
   const rsyncArgvs: string[][] = [];
   const sleeps: number[] = [];
@@ -65,7 +65,7 @@ function createFakeNode(handlers: Handlers = {}, rsyncExits: number[] = []): Fak
     submit: () => ({ job_id: jobId, workspace_id: workspaceId, state: "queued" }),
   };
   const macRun = {} as Record<string, unknown>;
-  for (const name of ["workspaceInit", "submit", "job", "results", "cancel", "status", "sessionStart", "session", "sessionEnd", "ui"] as const) {
+  for (const name of ["workspaceInit", "submit", "job", "results", "cancel", "status", "sessionStart", "session", "sessionEnd", "ui", "workspaces", "gc", "drain", "reap", "doctor"] as const) {
     macRun[name] = async (...args: unknown[]) => {
       calls.push(name);
       macRunArgs[name].push(args);
