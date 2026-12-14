@@ -4,3 +4,4 @@ xcuserdata/
 *.xcresult
 .scratch/
 .swiftpm/
+vm/node_modules/
