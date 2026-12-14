@@ -144,7 +144,10 @@ export function createMacNodeServer(node: MacNode): McpServer {
           node,
           jobId,
           { waitSeconds: effectiveWaitSeconds, logOffset: memory.logOffset, maxLogBytes: maxLogBytesPerPoll },
-          { deadlineMs: node.now() + (effectiveWaitSeconds + jobCallMarginSeconds) * 1000 },
+          {
+            deadlineMs: node.now() + (effectiveWaitSeconds + jobCallMarginSeconds) * 1000,
+            onUnreachable: () => (memory.unreachableSince ??= new Date(node.now()).toISOString()),
+          },
         );
         memory.logOffset = job.log_offset;
         memory.lastKnownState = job.state;

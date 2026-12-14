@@ -277,26 +277,31 @@ async function followJob(jobId: string, io: CliIo): Promise<JobResult | typeof i
   let logOffset = 0;
   let lastProgressLine = "";
   let unreachableSinceMs: number | undefined;
+  // Called on every failed attempt, including retries inside one poll, so a short outage is reported at once.
+  const onUnreachable = (error: MacUnreachableError) => {
+    if (unreachableSinceMs !== undefined) {
+      return;
+    }
+    unreachableSinceMs = node.now();
+    io.err(
+      `Mac unreachable since ${formatLocalTime(unreachableSinceMs)} (${error.reason}), retrying; the job keeps running on the Mac`,
+    );
+  };
 
   while (true) {
-    const pollStartedMs = node.now();
+    const pollOptions = { deadlineMs: node.now() + pollDeadlineMs, onUnreachable };
     let job: JobResult | typeof interrupted;
     try {
       job = await raceInterrupt(
-        pollJob(node, jobId, { waitSeconds: pollWaitSeconds, logOffset, maxLogBytes: 1 }, { deadlineMs: pollStartedMs + pollDeadlineMs }),
+        pollJob(node, jobId, { waitSeconds: pollWaitSeconds, logOffset, maxLogBytes: 1 }, pollOptions),
         io.interrupted,
       );
     } catch (error) {
       if (!(error instanceof MacUnreachableError)) {
         throw error;
       }
-      if (unreachableSinceMs === undefined) {
-        unreachableSinceMs = pollStartedMs;
-        io.err(
-          `Mac unreachable since ${formatLocalTime(pollStartedMs)} (${error.reason}), retrying; the job keeps running on the Mac`,
-        );
-      }
-      if (node.now() - unreachableSinceMs >= giveUpAfterUnreachableMs) {
+      onUnreachable(error);
+      if (node.now() - (unreachableSinceMs ?? node.now()) >= giveUpAfterUnreachableMs) {
         io.err(`Gave up after 10 minutes. Job ${jobId} keeps running on the Mac; check it with mac-test status.`);
         return undefined;
       }

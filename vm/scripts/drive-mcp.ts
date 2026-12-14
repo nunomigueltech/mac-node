@@ -26,16 +26,16 @@ function summariseLog(output: Record<string, unknown>): Record<string, unknown> 
   return { ...rest, log_lines: lines.length, log_tail: lines.slice(-3) };
 }
 
-async function followJobToEnd(client: Client, jobId: string): Promise<boolean> {
+async function followJobToEnd(client: Client, jobId: string, waitSeconds: number): Promise<boolean> {
   while (true) {
-    const poll = await callTool(client, "mac_job", { job_id: jobId, wait_seconds: 60 });
+    const poll = await callTool(client, "mac_job", { job_id: jobId, wait_seconds: waitSeconds });
     printWithTimestamp("mac_job", summariseLog(poll.output));
     if (poll.isError) return false;
     if (terminalStates.includes(String(poll.output.state))) return true;
   }
 }
 
-async function drive(toolName: string, args: Record<string, unknown>): Promise<boolean> {
+async function drive(toolName: string, args: Record<string, unknown>, waitSeconds: number): Promise<boolean> {
   const client = new Client({ name: "drive-mcp", version: "0.0.0" });
   await client.connect(new StdioClientTransport({ command: "node", args: [serverPath], env: process.env as Record<string, string> }));
   try {
@@ -48,7 +48,7 @@ async function drive(toolName: string, args: Record<string, unknown>): Promise<b
     if (toolName !== "mac_build" && toolName !== "mac_test") return true;
 
     const jobId = String(first.output.job_id);
-    if (!(await followJobToEnd(client, jobId))) return false;
+    if (!(await followJobToEnd(client, jobId, waitSeconds))) return false;
     const results = await callTool(client, "mac_results", { job_id: jobId });
     printWithTimestamp("mac_results", results.output);
     return !results.isError;
@@ -57,9 +57,9 @@ async function drive(toolName: string, args: Record<string, unknown>): Promise<b
   }
 }
 
-const [toolName, argumentsJson = "{}"] = process.argv.slice(2);
+const [toolName, argumentsJson = "{}", waitSecondsText = "60"] = process.argv.slice(2);
 if (toolName === undefined) {
-  console.error("Usage: node scripts/drive-mcp.ts <tool> '<json arguments>'");
+  console.error("Usage: node scripts/drive-mcp.ts <tool> '<json arguments>' [mac_job wait_seconds, default 60]");
   process.exit(1);
 }
-process.exit((await drive(toolName, JSON.parse(argumentsJson))) ? 0 : 1);
+process.exit((await drive(toolName, JSON.parse(argumentsJson), Number(waitSecondsText))) ? 0 : 1);
