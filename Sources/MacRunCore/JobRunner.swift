@@ -56,21 +56,26 @@ public struct JobRunner: Sendable {
     let tools: any ToolRunning
     let now: @Sendable () -> Date
     let lockPollInterval: TimeInterval
+    let simulatorPoolConfiguration: SimulatorPoolConfiguration
 
     public init(paths: MacTestPaths) {
-        self.init(paths: paths, tools: SystemTools(), now: { Date() }, lockPollInterval: 1)
+        self.init(
+            paths: paths, tools: SystemTools(), now: { Date() }, lockPollInterval: 1,
+            simulatorPoolConfiguration: .production)
     }
 
     init(
         paths: MacTestPaths,
         tools: any ToolRunning,
         now: @escaping @Sendable () -> Date,
-        lockPollInterval: TimeInterval
+        lockPollInterval: TimeInterval,
+        simulatorPoolConfiguration: SimulatorPoolConfiguration
     ) {
         self.paths = paths
         self.tools = tools
         self.now = now
         self.lockPollInterval = lockPollInterval
+        self.simulatorPoolConfiguration = simulatorPoolConfiguration
     }
 
     /// Never throws. Returns the job's exit code, or 70 without touching the job's status
@@ -250,6 +255,7 @@ final class JobExecution {
     let locks: LockTable
     let layout: WorkspaceLayout
     let termination = TerminationSignal()
+    let simulatorPoolConfiguration: SimulatorPoolConfiguration
 
     private var lastWaitingMessage: String?
     private var lastWaitingLogDate: Date?
@@ -262,6 +268,7 @@ final class JobExecution {
         self.tools = runner.tools
         self.now = runner.now
         self.lockPollInterval = runner.lockPollInterval
+        self.simulatorPoolConfiguration = runner.simulatorPoolConfiguration
         self.store = JobStore(paths: runner.paths)
         self.workspaces = WorkspaceStore(paths: runner.paths)
         self.locks = LockTable(paths: runner.paths)
@@ -269,6 +276,15 @@ final class JobExecution {
     }
 
     var resultsDirectory: URL { layout.resultsDirectory(for: id) }
+
+    var simulatorPool: SimulatorPool {
+        SimulatorPool(
+            configuration: simulatorPoolConfiguration,
+            tools: tools,
+            log: log,
+            isOwnerAlive: { [store] in $0.isAlive(in: store) }
+        )
+    }
 
     func run() -> Int32 {
         termination.startListening()

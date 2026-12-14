@@ -291,6 +291,11 @@ func reportsKindWithoutMatchingTargets() {
 }
 
 @Test(arguments: [(TestKind.unit, false), (.ui, true), (.all, true)])
-func runsUITestsSerially(kind: TestKind, expectsSerial: Bool) {
-    #expect(TestPlanning.runsSerially(kind) == expectsSerial)
+func runsMacOSUITestsSerially(kind: TestKind, expectsSerial: Bool) {
+    #expect(TestPlanning.runsSerially(kind, platform: .macos) == expectsSerial)
+}
+
+@Test(arguments: [TestKind.unit, .ui, .all])
+func runsEveryIOSSimulatorTestSerially(kind: TestKind) {
+    #expect(TestPlanning.runsSerially(kind, platform: .iosSimulator))
 }

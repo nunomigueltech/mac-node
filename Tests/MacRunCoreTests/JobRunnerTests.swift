@@ -3,6 +3,12 @@ import Testing
 
 @testable import MacRunCore
 
+private struct FakeSimulatorCopy: Equatable {
+    let udid: String
+    let name: String
+    var state: String
+}
+
 private struct ToolCall {
     let executable: String
     let arguments: [String]
@@ -16,10 +22,24 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
     private var recordedCalls: [ToolCall] = []
     private let schemes: [String]
     private let appendBehavior: AppendBehavior
+    private let simulatorDataDirectory: URL
+    private var simulatorCopies: [FakeSimulatorCopy] = []
+    private var nextCopyNumber = 1
+    private var simctlSubcommandThatTimesOut: String?
 
-    init(schemes: [String], appendBehavior: @escaping AppendBehavior) {
+    init(schemes: [String], simulatorDataDirectory: URL, appendBehavior: @escaping AppendBehavior) {
         self.schemes = schemes
+        self.simulatorDataDirectory = simulatorDataDirectory
         self.appendBehavior = appendBehavior
+    }
+
+    /// The copies cloned from the golden and not yet deleted.
+    var remainingCopies: [FakeSimulatorCopy] { stateLock.withLock { simulatorCopies } }
+
+    var simctlSubcommands: [[String]] { calls.filter { $0.arguments.first == "simctl" }.map { Array($0.arguments.dropFirst()) } }
+
+    func makeSimctlTimeOut(subcommand: String) {
+        stateLock.withLock { simctlSubcommandThatTimesOut = subcommand }
     }
 
     var calls: [ToolCall] { stateLock.withLock { recordedCalls } }
@@ -35,6 +55,15 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
         timeoutSeconds: TimeInterval?
     ) throws -> ProcessOutput {
         record(executablePath, arguments)
+        if arguments.first == "simctl" {
+            let simctlArguments = Array(arguments.dropFirst())
+            if stateLock.withLock({ simctlSubcommandThatTimesOut }) == simctlArguments.first {
+                throw ProcessRunnerError.timedOut(
+                    executablePath: executablePath, arguments: arguments, seconds: timeoutSeconds ?? 0)
+            }
+            return ProcessOutput(
+                exitStatus: 0, standardOutput: Data(answerSimctl(simctlArguments).utf8), standardError: Data())
+        }
         return ProcessOutput(exitStatus: 0, standardOutput: Data(answer(to: arguments).utf8), standardError: Data())
     }
 
@@ -58,12 +87,6 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
             let quotedSchemes = schemes.map { "\"\($0)\"" }.joined(separator: ",")
             return "{\"project\":{\"schemes\":[\(quotedSchemes)]}}"
         }
-        if arguments.starts(with: SimulatorSelection.listArguments) {
-            return """
-                {"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-2":
-                [{"udid":"SIM-1","name":"iPhone 17","isAvailable":true}]}}
-                """
-        }
         if arguments.contains("-enumerate-tests") {
             writeEnumeration(to: argument(after: "-test-enumeration-output-path", in: arguments))
             return ""
@@ -83,6 +106,47 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
         }
         return ""
     }
+
+    private func answerSimctl(_ arguments: [String]) -> String {
+        stateLock.withLock {
+            switch arguments[0] {
+            case "list" where arguments[1] == "devices": return simulatorListing()
+            case "list": return runtimeListing
+            case "clone":
+                let udid = "COPY-\(nextCopyNumber)"
+                nextCopyNumber += 1
+                simulatorCopies.append(FakeSimulatorCopy(udid: udid, name: arguments[2], state: "Shutdown"))
+                return udid
+            case "bootstatus": setState("Booted", ofCopy: arguments[1])
+            case "shutdown": setState("Shutdown", ofCopy: arguments[1])
+            case "delete": simulatorCopies.removeAll { $0.udid == arguments[1] }
+            default: Issue.record("Unexpected simctl subcommand \(arguments)")
+            }
+            return ""
+        }
+    }
+
+    private func setState(_ state: String, ofCopy udid: String) {
+        guard let index = simulatorCopies.firstIndex(where: { $0.udid == udid }) else { return }
+        simulatorCopies[index].state = state
+    }
+
+    private func simulatorListing() -> String {
+        let devices = [FakeSimulatorCopy(udid: "GOLDEN-1", name: "mac-node golden iPhone 17", state: "Shutdown")]
+            + simulatorCopies
+        let entries = devices.map {
+            """
+            {"udid":"\($0.udid)","name":"\($0.name)","state":"\($0.state)","isAvailable":true,\
+            "dataPath":"\(simulatorDataDirectory.appending(path: $0.udid).path)"}
+            """
+        }
+        return "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-27-2\":[\(entries.joined(separator: ","))]}}"
+    }
+
+    private let runtimeListing = """
+        {"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-2","isAvailable":true,
+        "supportedDeviceTypes":[{"name":"iPhone 17","identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17"}]}]}
+        """
 
     private func writeEnumeration(to path: String) {
         let enumeration = """
@@ -128,19 +192,30 @@ private struct Harness {
 
     var locks: LockTable { LockTable(paths: paths) }
 
+    /// With `isDeviceSetInsideAllowedRoot` false the pool's device set lives next to its allowed root, not in it.
     init(
         schemes: [String] = ["Fixture"],
+        isDeviceSetInsideAllowedRoot: Bool = true,
         appendBehavior: @escaping @Sendable (_ arguments: [String], _ harness: HarnessPaths) -> Int32 = { _, _ in 0 }
     ) throws {
-        root = try makeTemporaryDirectory()
+        root = try makeTemporaryDirectory().resolvingSymlinksInPath()
         paths = MacTestPaths(root: root)
         store = JobStore(paths: paths)
         workspaces = WorkspaceStore(paths: paths)
         workspaceID = try workspaces.initialize(sourcePath: "/src/app", branch: nil, now: Date())
         layout = workspaces.layout(for: workspaceID)
         let harnessPaths = HarnessPaths(layout: layout, locks: LockTable(paths: paths))
-        tools = FakeTools(schemes: schemes) { appendBehavior($0, harnessPaths) }
-        runner = JobRunner(paths: paths, tools: tools, now: { Date() }, lockPollInterval: 0.02)
+        let allowedRoot = root.appending(path: "sims", directoryHint: .isDirectory)
+        let deviceSet = (isDeviceSetInsideAllowedRoot ? allowedRoot : root.appending(path: "elsewhere"))
+            .appending(path: "Devices", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: deviceSet, withIntermediateDirectories: true)
+        tools = FakeTools(schemes: schemes, simulatorDataDirectory: deviceSet) { appendBehavior($0, harnessPaths) }
+        let poolConfiguration = SimulatorPoolConfiguration(
+            allowedRoot: allowedRoot, deviceSetDirectory: deviceSet, passesSetArgument: false,
+            goldens: SimulatorPoolConfiguration.production.goldens, commandTimeoutSeconds: 11, bootTimeoutSeconds: 22)
+        runner = JobRunner(
+            paths: paths, tools: tools, now: { Date() }, lockPollInterval: 0.02,
+            simulatorPoolConfiguration: poolConfiguration)
 
         try FileManager.default.createDirectory(
             at: layout.sourceDirectory.appending(path: "Fixture.xcodeproj"), withIntermediateDirectories: true)
@@ -360,20 +435,78 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         #expect(notSkipped.contains { $0.hasPrefix("-skip-testing:") } == false)
     }
 
-    @Test func iosTestsUseTheChosenSimulatorAndShutItDown() throws {
-        let harness = try Harness(appendBehavior: { arguments, paths in
-            if isBuildForTesting(arguments) { paths.writeXctestrun(platform: .iosSimulator) }
-            return 0
-        })
+    @Test func iosTestsRunOnACopyThatIsShutDownAndDeletedAfterwards() throws {
+        let harness = try makeTestHarness()
         defer { try? FileManager.default.removeItem(at: harness.root) }
         let id = try harness.submit(action: .test, platform: .iosSimulator, kind: .unit)
 
         #expect(harness.runner.run(id) == 0)
 
+        let copyName = "mac-node copy sim-slot-1 job \(id.rawValue)"
         let test = try #require(harness.tools.calls(startingWith: "test-without-building").last)
-        #expect(argument(after: "-destination", in: test.arguments) == "id=SIM-1")
+        #expect(argument(after: "-destination", in: test.arguments) == "id=COPY-1")
         #expect(test.arguments.contains("-only-testing:UnitTests"))
-        #expect(try harness.log(of: id).contains("Using simulator iPhone 17 (SIM-1)"))
+        let enumeration = try #require(harness.tools.calls.first { $0.arguments.contains("-enumerate-tests") })
+        #expect(argument(after: "-destination", in: enumeration.arguments) == "id=COPY-1")
+        #expect(try harness.log(of: id).contains("Using simulator \(copyName) (COPY-1), a copy of iPhone 17"))
+        #expect(harness.tools.simctlSubcommands.contains(["clone", "GOLDEN-1", copyName]))
+        #expect(harness.tools.simctlSubcommands.suffix(2) == [["shutdown", "COPY-1"], ["delete", "COPY-1"]])
+        #expect(harness.tools.remainingCopies.isEmpty)
+    }
+
+    @Test func iosCopyIsCheckedInWhenTheTestsFail() throws {
+        let harness = try makeTestHarness(testExitStatus: 1)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, platform: .iosSimulator, kind: .unit)
+
+        #expect(harness.runner.run(id) == 1)
+
+        #expect(harness.tools.simctlSubcommands.contains(["delete", "COPY-1"]))
+        #expect(harness.tools.remainingCopies.isEmpty)
+    }
+
+    @Test func iosUnitTestsRunSeriallyAndMacOSUnitTestsDoNot() throws {
+        let iosHarness = try makeTestHarness()
+        defer { try? FileManager.default.removeItem(at: iosHarness.root) }
+        _ = iosHarness.runner.run(try iosHarness.submit(action: .test, platform: .iosSimulator, kind: .unit))
+        let iosTest = try #require(iosHarness.tools.calls(startingWith: "test-without-building").last)
+
+        let macOSHarness = try makeTestHarness(platform: .macos)
+        defer { try? FileManager.default.removeItem(at: macOSHarness.root) }
+        _ = macOSHarness.runner.run(try macOSHarness.submit(action: .test, platform: .macos, kind: .unit))
+        let macOSTest = try #require(macOSHarness.tools.calls(startingWith: "test-without-building").last)
+
+        #expect(argument(after: "-parallel-testing-enabled", in: iosTest.arguments) == "NO")
+        #expect(!macOSTest.arguments.contains("-parallel-testing-enabled"))
+        #expect(macOSHarness.tools.simctlSubcommands.isEmpty)
+    }
+
+    @Test func deviceSetOutsideTheAllowedRootFailsTheJobWithoutCallingSimctl() throws {
+        let harness = try makeTestHarness(isDeviceSetInsideAllowedRoot: false)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, platform: .iosSimulator, kind: .unit)
+
+        #expect(harness.runner.run(id) == 70)
+
+        let status = try harness.status(of: id)
+        #expect(status.outcome == .error)
+        #expect(status.message.contains("which is not under"))
+        #expect(harness.tools.simctlSubcommands.isEmpty)
+        #expect(harness.tools.calls(startingWith: "test-without-building").isEmpty)
+    }
+
+    @Test func unresponsiveSimulatorServiceFailsTheJob() throws {
+        let harness = try makeTestHarness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        harness.tools.makeSimctlTimeOut(subcommand: "list")
+        let id = try harness.submit(action: .test, platform: .iosSimulator, kind: .unit)
+
+        #expect(harness.runner.run(id) == 70)
+
+        let status = try harness.status(of: id)
+        #expect(status.outcome == .error)
+        #expect(status.message.contains("The simulator service is not responding"))
+        #expect(harness.tools.calls(startingWith: "test-without-building").isEmpty)
     }
 
     @Test func waitingMessageNamesTheHolderOrJustTheLock() {
@@ -393,6 +526,15 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
 
         #expect(describeForUser(swiftError) == swiftError.description)
         #expect(describeForUser(posixError) == "Lock failed")
+    }
+
+    private func makeTestHarness(
+        platform: Platform = .iosSimulator, isDeviceSetInsideAllowedRoot: Bool = true, testExitStatus: Int32 = 0
+    ) throws -> Harness {
+        try Harness(isDeviceSetInsideAllowedRoot: isDeviceSetInsideAllowedRoot) { arguments, paths in
+            if isBuildForTesting(arguments) { paths.writeXctestrun(platform: platform) }
+            return arguments.first == "test-without-building" ? testExitStatus : 0
+        }
     }
 
     private func testWithoutBuildingArguments(includePerformance: Bool) throws -> [String] {

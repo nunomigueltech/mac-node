@@ -144,12 +144,14 @@ struct CommandParsingTests {
         #expect(try CommandParser.parse(["cancel", id.rawValue], now: fixedNow) == .cancel(id))
         #expect(try CommandParser.parse(["run-job", id.rawValue], now: fixedNow) == .runJob(id))
         #expect(try CommandParser.parse(["status"], now: fixedNow) == .status)
+        #expect(try CommandParser.parse(["sims-setup"], now: fixedNow) == .simsSetup)
     }
 
     @Test func helpIsAvailableGloballyAndPerSubcommand() throws {
         #expect(try CommandParser.parse(["--help"], now: fixedNow) == .help(Usage.general))
         #expect(try CommandParser.parse(["submit", "--help"], now: fixedNow) == .help(Usage.submit))
         #expect(try CommandParser.parse(["job", "--help"], now: fixedNow) == .help(Usage.job))
+        #expect(try CommandParser.parse(["sims-setup", "--help"], now: fixedNow) == .help(Usage.simsSetup))
     }
 
     @Test(arguments: malformedCommandLines)
@@ -248,6 +250,42 @@ struct FreeFormValueValidationTests {
 
 // MARK: subcommand behaviour
 
+/// Answers the `simctl` calls of `sims-setup` for a device set without any golden.
+private final class FakeGoldenSimctl: ToolRunning, @unchecked Sendable {
+    private let stateLock = NSLock()
+    private var createdCount = 0
+
+    func run(
+        _ executablePath: String, _ arguments: [String], currentDirectory: URL?, timeoutSeconds: TimeInterval?
+    ) throws -> ProcessOutput {
+        ProcessOutput(exitStatus: 0, standardOutput: Data(answer(to: Array(arguments.dropFirst())).utf8), standardError: Data())
+    }
+
+    func runAppendingOutput(
+        _ executablePath: String, _ arguments: [String], currentDirectory: URL?, logFile: URL,
+        onLaunch: (@Sendable (Int32) -> Void)?
+    ) throws -> Int32 {
+        Issue.record("sims-setup must not run xcodebuild")
+        return 0
+    }
+
+    private func answer(to simctlArguments: [String]) -> String {
+        switch simctlArguments[0] {
+        case "list" where simctlArguments[1] == "devices": return "{\"devices\":{}}"
+        case "list":
+            return """
+                {"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-2","isAvailable":true,
+                "supportedDeviceTypes":[]}]}
+                """
+        case "create": return stateLock.withLock {
+            createdCount += 1
+            return "GOLDEN-\(createdCount)"
+        }
+        default: return ""
+        }
+    }
+}
+
 private struct Fixture {
     let root: URL
     let paths: MacTestPaths
@@ -256,10 +294,14 @@ private struct Fixture {
 
     init(
         root: URL? = nil, launchError: Error? = nil, wifiStatus: WifiStatus? = nil,
+        memoryPressure: MemoryPressure? = .normal,
         stopJob: @escaping @Sendable (JobID, Int32) throws -> Void = { _, _ in }
     ) throws {
         self.root = try root ?? makeTemporaryDirectory()
         paths = MacTestPaths(root: self.root)
+        let deviceSet = self.root.appending(path: "Devices", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: deviceSet, withIntermediateDirectories: true)
+        let simulatorTools = FakeGoldenSimctl()
         let recorder = launchedJobs
         macRun = MacRun(
             paths: paths,
@@ -271,7 +313,12 @@ private struct Fixture {
                 },
                 stop: stopJob
             ),
-            readWifiStatus: { wifiStatus }
+            readWifiStatus: { wifiStatus },
+            readMemoryPressure: { memoryPressure },
+            simulatorPoolConfiguration: SimulatorPoolConfiguration(
+                allowedRoot: self.root, deviceSetDirectory: deviceSet, passesSetArgument: false,
+                goldens: SimulatorPoolConfiguration.production.goldens, commandTimeoutSeconds: 11, bootTimeoutSeconds: 22),
+            tools: simulatorTools
         )
     }
 
@@ -668,5 +715,61 @@ struct StatusCommandTests {
         let fixture = try Fixture(wifiStatus: nil)
 
         #expect(try fixture.json(["status"])["wifi"] is NSNull)
+    }
+    @Test(arguments: [MemoryPressure.normal, .warning, .critical])
+    func reportsMemoryPressure(pressure: MemoryPressure) throws {
+        let fixture = try Fixture(memoryPressure: pressure)
+
+        #expect(try fixture.json(["status"])["memory_pressure"] as? String == pressure.rawValue)
+    }
+
+    @Test func reportsNullMemoryPressureWhenUnreadable() throws {
+        let fixture = try Fixture(memoryPressure: nil)
+
+        #expect(try fixture.json(["status"])["memory_pressure"] is NSNull)
+    }
+}
+
+struct SimsSetupCommandTests {
+    @Test func createsTheGoldensAndPrintsThem() throws {
+        let fixture = try Fixture()
+
+        let output = try fixture.json(["sims-setup"])
+
+        #expect(output["device_set"] as? String == fixture.root.appending(path: "Devices").path)
+        let goldens = try #require(output["goldens"] as? [[String: Any]])
+        #expect(goldens.map { $0["model"] as? String } == ["iPhone 17", "iPad (A16)"])
+        #expect(goldens.map { $0["name"] as? String } == ["mac-node golden iPhone 17", "mac-node golden iPad (A16)"])
+        #expect(goldens.map { $0["udid"] as? String } == ["GOLDEN-1", "GOLDEN-2"])
+        #expect(goldens.allSatisfy { $0["runtime"] as? String == "com.apple.CoreSimulator.SimRuntime.iOS-27-2" })
+        #expect(goldens.allSatisfy { $0["change"] as? String == "created" })
+    }
+
+    @Test func releasesBothSlotsAfterwards() throws {
+        let fixture = try Fixture()
+
+        _ = try fixture.json(["sims-setup"])
+
+        for slot in Resource.simSlots {
+            #expect(!LockAcquisition.isHeld(LockTable(paths: fixture.paths).lock(for: slot)))
+        }
+    }
+
+    @Test func refusesWhileASlotIsInUse() throws {
+        let fixture = try Fixture()
+        let held = try #require(try LockAcquisition.tryAcquire(LockTable(paths: fixture.paths).lock(for: .simSlot2), holder: nil))
+        defer { held.release() }
+
+        let error = #expect(throws: CommandLineError.self) { try fixture.macRun.run(arguments: ["sims-setup"]) }
+
+        #expect(error == .internalFailure("sim-slot-2 is in use; run sims-setup when no iOS test is running"))
+        #expect(error?.exitCode == 70)
+    }
+
+    @Test func refusesAnOptionOrArgument() throws {
+        let fixture = try Fixture()
+
+        #expect(fixture.failureExitCode(["sims-setup", "--device", "iphone"]) == 64)
+        #expect(fixture.failureExitCode(["sims-setup", "extra"]) == 64)
     }
 }

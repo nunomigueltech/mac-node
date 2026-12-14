@@ -45,6 +45,13 @@ struct SimulatorPoolConfiguration: Sendable {
 
 enum PoolOwner: Equatable {
     case job(JobID)
+
+    /// A copy whose owner is not alive is stale.
+    func isAlive(in store: JobStore) -> Bool {
+        switch self {
+        case .job(let id): store.isRunnerAlive(id)
+        }
+    }
 }
 
 /// The name of a copy is the only record tying it to its slot and owner.
@@ -161,8 +168,8 @@ enum DeviceChoice: Equatable {
 /// Every simctl call goes through `tools`, and no simctl call happens before the device set is
 /// confirmed to live under the allowed root.
 struct SimulatorPool {
-    private static let shutdownState = "Shutdown"
     private static let standardErrorTailLength = 500
+    private static let iOSRuntimePrefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
 
     let configuration: SimulatorPoolConfiguration
     let tools: any ToolRunning
@@ -263,17 +270,24 @@ struct SimulatorPool {
         }
         let list = try JSONDecoder().decode(RuntimeList.self, from: output)
         let newest = list.runtimes
-            .filter { $0.isAvailable && !SimulatorSelection.runtimeVersion(of: $0.identifier).isEmpty }
-            .max {
-                SimulatorSelection.runtimeVersion(of: $0.identifier)
-                    .lexicographicallyPrecedes(SimulatorSelection.runtimeVersion(of: $1.identifier))
-            }
+            .filter { $0.isAvailable && !runtimeVersion(of: $0.identifier).isEmpty }
+            .max { runtimeVersion(of: $0.identifier).lexicographicallyPrecedes(runtimeVersion(of: $1.identifier)) }
         guard let newest else { throw SimulatorPoolError.noGenericRuntime }
         return SimulatorRuntime(
             identifier: newest.identifier,
             supportedDeviceTypes: newest.supportedDeviceTypes.map {
                 SimulatorDeviceType(name: $0.name, identifier: $0.identifier)
             })
+    }
+
+    /// Numeric version of a generic iOS runtime identifier such as `...SimRuntime.iOS-27-2`.
+    /// Empty for other platforms and for device-specific runtimes (`...iOS-27-2-iPhone19-4`).
+    private static func runtimeVersion(of runtimeIdentifier: String) -> [Int] {
+        guard runtimeIdentifier.hasPrefix(iOSRuntimePrefix) else { return [] }
+        let components = runtimeIdentifier.dropFirst(iOSRuntimePrefix.count)
+            .split(separator: "-", omittingEmptySubsequences: false)
+        let numbers = components.compactMap { Int($0) }
+        return numbers.count == components.count ? numbers : []
     }
 
     static func resolveDevice(

@@ -7,6 +7,8 @@ struct XcodeProject {
 
 private struct TestDestination {
     let argument: String
+    /// The pool copy the tests run on; nil on macOS.
+    var simulatorCopy: PooledSimulator?
 }
 
 private let xunitFileNames = ["xunit.xml", "xunit-swift-testing.xml"]
@@ -137,6 +139,7 @@ extension JobExecution {
         try setState(.testing, "Running \(kind.rawValue) tests")
 
         let destination = try chooseDestination(holding: testLock)
+        defer { destination.simulatorCopy.map(simulatorPool.checkIn) }
         let skipTesting = findPerformanceTests(in: xctestrun, destination: destination)
 
         let resultBundle = resultsDirectory.appending(path: "test.xcresult")
@@ -146,7 +149,7 @@ extension JobExecution {
             resultBundle: resultBundle,
             onlyTesting: onlyTesting,
             skipTesting: skipTesting,
-            isSerial: TestPlanning.runsSerially(kind)
+            isSerial: TestPlanning.runsSerially(kind, platform: request.platform)
         )
         let exitStatus = try runLogged(XcodebuildInvocation.xcodebuildPath, arguments, in: project.directory)
         let summary = summarizeTestRun(resultBundle: resultBundle)
@@ -184,13 +187,13 @@ extension JobExecution {
             let argument = XcodebuildInvocation.destination(for: .macos, simulatorUDID: nil)
             return TestDestination(argument: argument)
         case .iosSimulator:
-            let listing = try captureOutput(XcodebuildInvocation.xcrunPath, SimulatorSelection.listArguments)
-            let slotIndex = Resource.simSlots.firstIndex { locks.lock(for: $0) == testLock.lock } ?? 0
-            let simulator = try SimulatorSelection.choose(
-                fromListOutput: listing, requested: request.device, slotIndex: slotIndex)
-            log("Using simulator \(simulator.name) (\(simulator.udid))")
-            let argument = XcodebuildInvocation.destination(for: .iosSimulator, simulatorUDID: simulator.udid)
-            return TestDestination(argument: argument)
+            guard let slot = Resource.simSlots.first(where: { locks.lock(for: $0) == testLock.lock }) else {
+                preconditionFailure("\(testLock.lock.name) is not a simulator slot")
+            }
+            let copy = try simulatorPool.checkOut(device: request.device, slot: slot, owner: .job(id))
+            log("Using simulator \(copy.name) (\(copy.udid)), a copy of \(copy.modelName)")
+            let argument = XcodebuildInvocation.destination(for: .iosSimulator, simulatorUDID: copy.udid)
+            return TestDestination(argument: argument, simulatorCopy: copy)
         }
     }
 

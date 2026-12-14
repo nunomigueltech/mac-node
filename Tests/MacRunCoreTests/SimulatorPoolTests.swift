@@ -279,6 +279,19 @@ private final class PoolHarness {
         #expect(runtime.identifier == newestRuntime)
     }
 
+    @Test func newestGenericRuntimeComparesVersionsNumerically() throws {
+        let list = """
+            {"runtimes": [
+              {"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-9-3", "isAvailable": true, "supportedDeviceTypes": []},
+              {"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-18-1", "isAvailable": true, "supportedDeviceTypes": []}
+            ]}
+            """
+
+        let runtime = try SimulatorPool.parseNewestGenericRuntime(fromListOutput: Data(list.utf8))
+
+        #expect(runtime.identifier == "com.apple.CoreSimulator.SimRuntime.iOS-18-1")
+    }
+
     // MARK: Check out
 
     @Test func checkOutClonesGoldenAndBootsIt() throws {

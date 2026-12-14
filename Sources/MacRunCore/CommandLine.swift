@@ -37,6 +37,7 @@ enum Command: Equatable {
     case results(JobID)
     case cancel(JobID)
     case status
+    case simsSetup
     case runJob(JobID)
 }
 
@@ -70,10 +71,16 @@ enum CommandParser {
         case "results": return .results(try parseJobID(options, subcommand: subcommand))
         case "cancel": return .cancel(try parseJobID(options, subcommand: subcommand))
         case "run-job": return .runJob(try parseJobID(options, subcommand: subcommand))
-        default:
-            _ = try ParsedArguments(options, spec: OptionSpec(), subcommand: subcommand, positionalCount: 0)
-            return .status
+        case "sims-setup": return try parseWithoutArguments(options, subcommand: subcommand, command: .simsSetup)
+        default: return try parseWithoutArguments(options, subcommand: subcommand, command: .status)
         }
+    }
+
+    private static func parseWithoutArguments(
+        _ tokens: ArraySlice<String>, subcommand: String, command: Command
+    ) throws -> Command {
+        _ = try ParsedArguments(tokens, spec: OptionSpec(), subcommand: subcommand, positionalCount: 0)
+        return command
     }
 
     private static func parseWorkspaceInit(_ tokens: ArraySlice<String>) throws -> Command {
@@ -341,7 +348,7 @@ enum OptionValue {
 enum Usage {
     static let bySubcommand: [String: String] = [
         "workspace-init": workspaceInit, "submit": submit, "job": job, "results": results,
-        "cancel": cancel, "status": status, "run-job": runJob,
+        "cancel": cancel, "status": status, "sims-setup": simsSetup, "run-job": runJob,
     ]
 
     static let general = """
@@ -353,7 +360,8 @@ enum Usage {
           job             show a job's state and log, or follow it
           results         show a finished job's summary
           cancel          cancel a job
-          status          show locks, queued jobs, disk space and the Xcode version
+          status          show locks, queued jobs, disk space, the Xcode version and memory pressure
+          sims-setup      create or update the golden simulators (local only; refused over SSH)
 
         Each subcommand prints one JSON object on stdout. 'mac-run <subcommand> --help' shows its options.
         """
@@ -382,5 +390,10 @@ enum Usage {
     static let results = "usage: mac-run results <id>"
     static let cancel = "usage: mac-run cancel <id>"
     static let status = "usage: mac-run status"
+    static let simsSetup = """
+        usage: mac-run sims-setup   (local only; refused over SSH)
+
+        Creates or updates the golden simulators the iOS test pool clones. Run it when no iOS test is running.
+        """
     static let runJob = "usage: mac-run run-job <id>   (internal; started by submit)"
 }

@@ -129,9 +129,13 @@ public enum TestPlanning {
         return selectedTargets.map(\.name)
     }
 
-    /// UI tests drive one shared simulator or desktop, so they must not run in parallel.
-    public static func runsSerially(_ kind: TestKind) -> Bool {
-        kind == .ui || kind == .all
+    /// UI tests drive one shared desktop, so they must not run in parallel on macOS. On iOS every run is serial,
+    /// because parallel testing clones the destination into ~/Library/Developer/XCTestDevices, outside the simulator pool.
+    public static func runsSerially(_ kind: TestKind, platform: Platform) -> Bool {
+        switch platform {
+        case .iosSimulator: true
+        case .macos: kind == .ui || kind == .all
+        }
     }
 
     private static func makeTargetInfo(from target: [String: Any]) -> TestTargetInfo? {
