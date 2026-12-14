@@ -14,7 +14,8 @@ public enum ConfinedDeletionError: Error, Equatable, CustomStringConvertible {
     }
 }
 
-/// The only code that deletes anything under the mac-test root.
+/// The only code that deletes what gc removes under the mac-test root. The two fixed files `drain` and
+/// `.doctor-probe` are removed directly by `drain --resume` and by doctor.
 ///
 /// A target is a path relative to the root. Every parent component is opened with `O_NOFOLLOW` from a
 /// descriptor of the root, so a symbolic link anywhere on the way is refused and nothing behind it is touched.

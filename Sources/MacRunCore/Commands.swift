@@ -472,7 +472,7 @@ struct WorkspacesOutput: Encodable {
         init(id: WorkspaceID, meta: WorkspaceMeta) {
             workspaceID = id.rawValue
             sourcePath = meta.sourcePath
-            client = meta.client ?? .agent
+            client = meta.recordedClient
             branch = meta.branch
             lastUsedAt = meta.lastUsedAt
         }

@@ -70,6 +70,9 @@ public struct WorkspaceMeta: Codable, Sendable, Equatable {
     /// Who the workspace belongs to; absent in metas written before clients existed, which means `agent`.
     public var client: ClientKind?
 
+    /// The owner of the workspace; an absent `client` means `agent`.
+    public var recordedClient: ClientKind { client ?? .agent }
+
     public init(
         sourcePath: String,
         branch: String?,

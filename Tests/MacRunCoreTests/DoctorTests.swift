@@ -153,8 +153,8 @@ import Testing
     }
 
     @Test func treatsOwnershipFlagAsIgnoredOnlyWhenSet() {
-        let ignored = MountFacts(mountPoint: "/Volumes/Build", device: "/dev/disk5s1", flags: UInt32(MNT_IGNORE_OWNERSHIP), freeBytes: 0)
-        let owned = MountFacts(mountPoint: "/Volumes/Build", device: "/dev/disk5s1", flags: UInt32(MNT_LOCAL), freeBytes: 0)
+        let ignored = MountFacts(mountPoint: "/Volumes/Build", device: "/dev/disk5s1", flags: UInt32(MNT_IGNORE_OWNERSHIP))
+        let owned = MountFacts(mountPoint: "/Volumes/Build", device: "/dev/disk5s1", flags: UInt32(MNT_LOCAL))
         #expect(ignored.isOwnershipIgnored)
         #expect(!owned.isOwnershipIgnored)
     }
@@ -191,9 +191,9 @@ import Testing
     }
 
     @Test func buildVolumeReportsEveryProblem() {
-        let good = MountFacts(mountPoint: "/Volumes/Build", device: "/dev/disk5s1", flags: 0, freeBytes: 0)
+        let good = MountFacts(mountPoint: "/Volumes/Build", device: "/dev/disk5s1", flags: 0)
         #expect(DoctorEvaluation.evaluateBuildVolume(mount: good, probeFailure: nil, spotlight: .disabled).isEmpty)
-        let bad = MountFacts(mountPoint: "/", device: "/dev/disk3s1", flags: UInt32(MNT_IGNORE_OWNERSHIP), freeBytes: 0)
+        let bad = MountFacts(mountPoint: "/", device: "/dev/disk3s1", flags: UInt32(MNT_IGNORE_OWNERSHIP))
         let problems = DoctorEvaluation.evaluateBuildVolume(mount: bad, probeFailure: "cannot create x", spotlight: .enabled)
         #expect(problems.count == 4)
         #expect(problems.contains { $0.fix.contains("diskutil enableOwnership") })

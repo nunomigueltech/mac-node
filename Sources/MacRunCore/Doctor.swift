@@ -93,7 +93,7 @@ public struct Doctor: Sendable {
 
     static let buildVolumePath = "/Volumes/Build"
     private static let simulatorsPath = "/Volumes/Build/sims"
-    private static let simulatorDevicesPath = "/Volumes/Build/sims/Devices"
+    static let simulatorDevicesPath = "/Volumes/Build/sims/Devices"
     private static let installedBinPath = "/usr/local/bin"
     private static let installedLibexecPath = "/usr/local/libexec/mac-node"
     private static let smartctlPath = "/opt/homebrew/bin/smartctl"
@@ -281,13 +281,13 @@ public struct Doctor: Sendable {
 
     private func checkFreeDisk() -> DoctorCheck {
         let problems = gathering {
-            DoctorEvaluation.evaluateFreeDisk(freeBytes: try DoctorProbe.readMount(of: paths.root.path).freeBytes)
+            DoctorEvaluation.evaluateFreeDisk(freeBytes: try GarbageCollector.readFreeDiskBytes(of: paths.root))
         }
         return DoctorCheck(name: "free-disk", passDetail: "At least 150 GB are free", problems: problems)
     }
 
     private func checkLastCleanup() -> DoctorCheck {
-        let gcLog = paths.root.appending(path: "gc.log")
+        let gcLog = paths.gcLogFile
         let problems = gathering {
             guard FileManager.default.fileExists(atPath: gcLog.path) else {
                 return DoctorEvaluation.evaluateLastCleanup(lastNightlyRun: nil, now: Date())
@@ -299,7 +299,7 @@ public struct Doctor: Sendable {
     }
 
     private func checkDrain() -> DoctorCheck {
-        let isDraining = FileManager.default.fileExists(atPath: paths.root.appending(path: "drain").path)
+        let isDraining = FileManager.default.fileExists(atPath: paths.drainFile.path)
         return DoctorCheck(
             name: "drain", passDetail: "The Mac is not draining",
             problems: DoctorEvaluation.evaluateDrain(isDraining: isDraining))
@@ -314,7 +314,6 @@ enum DoctorEvaluation {
     static let minimumIOSMajorVersion = 26
     static let weakWifiRSSIDbm = -65
     static let ssdWarningCelsius = 70
-    static let minimumFreeBytes: UInt64 = 150_000_000_000
     static let nightlyCleanupMaximumAge: TimeInterval = 26 * 3600
     static let authorizedKeysEditableNote = "Warning: builder can edit this file, so builder can remove the forced command."
 
@@ -480,8 +479,8 @@ enum DoctorEvaluation {
     static func evaluateSimulators(resolvedDeviceSet: String, isDeviceSetSymlink: Bool, deviceNames: [String], goldenNames: [String]) -> [DoctorProblem] {
         let fix = "Move the device set as docs/mac-run.md \"Where devices live\" says, then run 'mac-run sims-setup' as builder."
         var problems: [DoctorProblem] = []
-        if !isDeviceSetSymlink || resolvedDeviceSet != "/Volumes/Build/sims/Devices" {
-            problems.append(.fail("the device set resolves to \(resolvedDeviceSet), not a symlink to /Volumes/Build/sims/Devices", fix: fix))
+        if !isDeviceSetSymlink || resolvedDeviceSet != Doctor.simulatorDevicesPath {
+            problems.append(.fail("the device set resolves to \(resolvedDeviceSet), not a symlink to \(Doctor.simulatorDevicesPath)", fix: fix))
         }
         let missingGoldens = goldenNames.filter { !deviceNames.contains($0) }
         if !missingGoldens.isEmpty {
@@ -565,7 +564,8 @@ enum DoctorEvaluation {
         }
     }
 
-    static func evaluateFreeDisk(freeBytes: UInt64) -> [DoctorProblem] {
+    static func evaluateFreeDisk(freeBytes: Int) -> [DoctorProblem] {
+        let minimumFreeBytes = GarbageCollectionPolicy.minimumFreeBytes
         guard freeBytes < minimumFreeBytes else { return [] }
         return [.warn("\(freeBytes / 1_000_000_000) GB free, below \(minimumFreeBytes / 1_000_000_000) GB", fix: "Run 'mac-test gc'.")]
     }

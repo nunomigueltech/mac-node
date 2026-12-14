@@ -82,6 +82,11 @@ public struct GarbageCollector: Sendable {
         return Int(capacity)
     }
 
+    /// The part of a `gc.log` summary line that doctor looks for, for example `schedule=nightly dry_run=false`.
+    static func summaryMarker(schedule: GarbageCollectionSchedule, isDryRun: Bool) -> String {
+        "schedule=\(schedule.rawValue) dry_run=\(isDryRun)"
+    }
+
     /// Throws `GarbageCollectionError.alreadyRunning` when another gc holds `locks/gc.lock`.
     public func run(
         schedule: GarbageCollectionSchedule, isDryRun: Bool, goneWorkspaces: [WorkspaceID]
@@ -143,7 +148,7 @@ public struct GarbageCollector: Sendable {
             let directoryPrefix = layout.directory.path + "/"
             return WorkspaceSnapshot(
                 id: id.rawValue,
-                client: meta?.client ?? .agent,
+                client: meta?.recordedClient ?? .agent,
                 lastUsedAt: meta?.lastUsedAt,
                 totalBytes: try deletion.allocatedSize(of: "workspaces/\(id)"),
                 derivedDataBytes: try hasDerivedData ? deletion.allocatedSize(of: "workspaces/\(id)/DerivedData") : nil,
@@ -196,6 +201,7 @@ public struct GarbageCollector: Sendable {
     }
 
     /// The app paths of sessions that are not ended: their keeper runs, or it is still starting.
+    /// Reads the stored status and asks `isLockHeld` instead of `SessionStore.readStatus`, which creates lock files.
     private func readLiveSessionAppPaths(_ sessions: SessionStore) throws -> [String] {
         try sessions.listSessionIDs().compactMap { id in
             guard let status = try? sessions.readStoredStatus(id), status.state != .ended else { return nil }
@@ -292,7 +298,7 @@ public struct GarbageCollector: Sendable {
         let deleted = actions.filter { $0.decision == .delete }
         let freedBytes = deleted.reduce(0) { $0 + $1.bytes }
         let line =
-            "\(timestamp()) gc finished schedule=\(schedule.rawValue) dry_run=\(isDryRun) "
+            "\(timestamp()) gc finished \(Self.summaryMarker(schedule: schedule, isDryRun: isDryRun)) "
             + "deleted=\(deleted.count) skipped=\(actions.count - deleted.count) freed_bytes=\(freedBytes)"
         try LogFile.appendLine(line, to: paths.gcLogFile)
     }

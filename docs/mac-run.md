@@ -441,7 +441,7 @@ Exit 75 when another `gc` holds `locks/gc.lock`: `mac-run: Another gc is running
 
 #### The confined delete routine
 
-All of gc's deletion is one routine, `ConfinedDeletion`:
+All of gc's deletion is one routine, `ConfinedDeletion` (the files `<root>/drain` and doctor's `.doctor-probe` are removed directly by `drain --resume` and `doctor`):
 
 - It resolves the root once with `realpath`. A target is a path relative to the root; absolute paths, empty paths and `.` or `..` components are refused, and so are the root, `.trash`, the folders `jobs`, `sessions`, `workspaces`, `locks` and `packages` themselves (only what is inside them may go), and `ci` and everything inside it.
 - It walks from a descriptor of the root to the target's parent one component at a time with `openat(O_DIRECTORY | O_NOFOLLOW)`. A symbolic link on the way fails the walk and the target is refused, so nothing behind a link is touched.
@@ -469,7 +469,7 @@ A dry run writes only the summary line. `freed_bytes` is the sum of the `delete`
 
 #### Schedule
 
-The VM runs `gc`, `gc --nightly` and `gc --weekly` from timers and passes `--gone-workspace` for workspaces whose source directory it no longer has. The thresholds (7 days, 5 results, 14 days, 150 GB) are fixed.
+The VM runs `reap` every 10 minutes, `gc --nightly` at 03:00 and `gc --weekly` on Sundays at 04:00 from timers, and passes `--gone-workspace` for workspaces whose source directory it no longer has. The thresholds (7 days, 5 results, 14 days, 150 GB) are fixed.
 
 ### `drain [--resume]`
 

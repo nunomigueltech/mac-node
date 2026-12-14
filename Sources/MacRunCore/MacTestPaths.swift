@@ -16,7 +16,6 @@ public struct MacTestPaths: Sendable {
     public var xcodePackagesDirectory: URL { root.appending(path: "packages/xcode", directoryHint: .isDirectory) }
     public var swiftPMCacheDirectory: URL { root.appending(path: "packages/swiftpm", directoryHint: .isDirectory) }
 
-    public var trashDirectory: URL { root.appending(path: ".trash", directoryHint: .isDirectory) }
     public var gcLogFile: URL { root.appending(path: "gc.log") }
     public var gcLockFile: URL { locksDirectory.appending(path: "gc.lock") }
     /// While this file exists the Mac is draining: no new jobs or sessions start.

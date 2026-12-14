@@ -12,13 +12,11 @@ struct MountFacts: Equatable {
     let mountPoint: String
     let device: String
     let isOwnershipIgnored: Bool
-    let freeBytes: UInt64
 
-    init(mountPoint: String, device: String, flags: UInt32, freeBytes: UInt64) {
+    init(mountPoint: String, device: String, flags: UInt32) {
         self.mountPoint = mountPoint
         self.device = device
         self.isOwnershipIgnored = flags & UInt32(MNT_IGNORE_OWNERSHIP) != 0
-        self.freeBytes = freeBytes
     }
 }
 
@@ -99,8 +97,7 @@ enum DoctorProbe {
         let mountPoint = withUnsafeBytes(of: &info.f_mntonname) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
         let device = withUnsafeBytes(of: &info.f_mntfromname) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
         return MountFacts(
-            mountPoint: mountPoint, device: device, flags: info.f_flags,
-            freeBytes: UInt64(info.f_bavail) * UInt64(info.f_bsize))
+            mountPoint: mountPoint, device: device, flags: info.f_flags)
     }
 
     /// Creates and removes exactly `probeFile`.
@@ -309,11 +306,11 @@ enum DoctorProbe {
         return nil
     }
 
-    /// The time of the newest `schedule=nightly dry_run=false` line of `gc.log`.
+    /// The time of the newest finished real nightly run in `gc.log`.
     static func parseLastNightlyCleanup(gcLog: String) -> Date? {
         let formatter = ISO8601DateFormatter()
         return gcLog.split(separator: "\n")
-            .filter { $0.contains("schedule=nightly dry_run=false") }
+            .filter { $0.contains(GarbageCollector.summaryMarker(schedule: .nightly, isDryRun: false)) }
             .compactMap { $0.split(separator: " ").first.flatMap { formatter.date(from: String($0)) } }
             .max()
     }
