@@ -96,7 +96,7 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 | `--client` | no | `agent` | `agent` or `ci` |
 | `--lock-wait-seconds` | no | 1200 | whole number 0 to 7200 |
 
-`--kind package` runs `swift test` and requires `--platform macos` and none of `--workspace-file`, `--project`, `--scheme`, `--device`, `--only` (all 65). It runs without `--parallel`: XCTest's multi-process parallel mode made a client's tests flaky, and Swift Testing still parallelises within the process.
+`--kind package` runs `swift test` and requires `--platform macos` and none of `--workspace-file`, `--project`, `--scheme`, `--device`, `--only` (all 65). It passes `--parallel` because SwiftPM writes XCTest results to `--xunit-output` only in parallel mode; Swift Testing results go to `xunit-swift-testing.xml` next to it.
 
 Submit validates, checks that the workspace exists, creates the job (`queued`), and starts the runner process. If starting fails, the job is set to `failed` (outcome `error`, exit code 70, message containing the spawn error) and submit exits 70. A drain flag (`<root>/drain`, see Reserved) will make submit refuse; not implemented yet.
 

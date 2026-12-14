@@ -95,6 +95,7 @@ public enum XcodebuildInvocation {
             "--package-path", packageDirectory.path(percentEncoded: false),
             "--scratch-path", scratchDirectory.path(percentEncoded: false),
             "--cache-path", cacheDirectory.path(percentEncoded: false),
+            "--parallel",
             "--xunit-output", xunitOutput.path(percentEncoded: false),
         ]
         return base + (includePerformance ? [] : ["--skip", "Performance"])

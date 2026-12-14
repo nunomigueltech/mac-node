@@ -107,7 +107,7 @@ import Testing
 
     private let swiftTestBase = [
         "swift", "test", "--package-path", "/src/pkg", "--scratch-path", "/job/scratch",
-        "--cache-path", "/cache", "--xunit-output", "/job/x.xml",
+        "--cache-path", "/cache", "--parallel", "--xunit-output", "/job/x.xml",
     ]
 
     @Test func swiftTestSkipsPerformanceTestsByDefault() {
