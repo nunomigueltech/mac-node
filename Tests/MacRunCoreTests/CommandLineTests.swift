@@ -254,9 +254,12 @@ private struct Fixture {
     let launchedJobs = LaunchRecorder()
     var macRun: MacRun
 
-    init(launchError: Error? = nil, wifiStatus: WifiStatus? = nil) throws {
-        root = try makeTemporaryDirectory()
-        paths = MacTestPaths(root: root)
+    init(
+        root: URL? = nil, launchError: Error? = nil, wifiStatus: WifiStatus? = nil,
+        stopJob: @escaping @Sendable (JobID, Int32) throws -> Void = { _, _ in }
+    ) throws {
+        self.root = try root ?? makeTemporaryDirectory()
+        paths = MacTestPaths(root: self.root)
         let recorder = launchedJobs
         macRun = MacRun(
             paths: paths,
@@ -266,7 +269,7 @@ private struct Fixture {
                     if let launchError { throw launchError }
                     recorder.record(id)
                 },
-                stop: { _, _ in }
+                stop: stopJob
             ),
             readWifiStatus: { wifiStatus }
         )
@@ -564,6 +567,41 @@ struct CancelCommandTests {
         let result = try #require(try store.readResult(id))
         #expect(result.outcome == .cancelled)
         #expect(result.resultsDirectory.hasSuffix("\(workspace)/results/\(id)"))
+    }
+
+    @Test func cancelsAJobWhoseRunnerWasKilledMidway() throws {
+        let fixture = try Fixture()
+        let workspace = try fixture.initializeWorkspace()
+        let id = try fixture.createJob(workspace: workspace)
+        let store = JobStore(paths: fixture.paths)
+        try store.writeStatus(JobStatus(state: .testing, message: "Testing", updatedAt: fixedNow), for: id)
+
+        let output = try fixture.json(["cancel", id.rawValue])
+
+        #expect(output["state"] as? String == "cancelled")
+        #expect(output["outcome"] as? String == "cancelled")
+        let status = try store.readStoredStatus(id)
+        #expect(status.state == .cancelled)
+        #expect(status.exitCode == 5)
+        #expect(try store.readResult(id)?.outcome == .cancelled)
+    }
+
+    @Test func keepsTheCancelledStatusTheRunnerWroteItself() throws {
+        let root = try makeTemporaryDirectory()
+        let runnerStatus = JobStatus(
+            state: .cancelled, message: "Cancelled by the runner", updatedAt: fixedNow, outcome: .cancelled, exitCode: 5)
+        let fixture = try Fixture(root: root, stopJob: { id, _ in
+            try JobStore(paths: MacTestPaths(root: root)).writeStatus(runnerStatus, for: id)
+        })
+        let id = try fixture.createJob()
+        try JobStore(paths: fixture.paths).writeStatus(
+            JobStatus(state: .testing, message: "Testing", updatedAt: fixedNow), for: id)
+
+        let output = try fixture.json(["cancel", id.rawValue])
+
+        #expect(output["state"] as? String == "cancelled")
+        #expect(try JobStore(paths: fixture.paths).readStoredStatus(id).message == "Cancelled by the runner")
+        #expect(try JobStore(paths: fixture.paths).readResult(id) == nil)
     }
 
     @Test func leavesATerminalJobUnchanged() throws {

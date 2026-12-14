@@ -179,7 +179,7 @@ struct MacRun {
     // MARK: cancel
 
     private func cancelJob(_ id: JobID) throws -> CancelOutput {
-        let initialStatus = try jobStore.readStatus(id, now: clock())
+        let initialStatus = try jobStore.readStoredStatus(id)
         if initialStatus.state.isTerminal {
             return CancelOutput(jobID: id.rawValue, status: initialStatus)
         }
@@ -190,15 +190,18 @@ struct MacRun {
         var isKillSent = false
         var status = initialStatus
         _ = try poll(for: Self.cancelWaitSeconds, every: Self.jobPollSeconds) {
-            status = try jobStore.readStatus(id, now: clock())
-            if status.state.isTerminal { return true }
             let isRunnerAlive = LockAcquisition.isHeld(jobStore.runnerLock(for: id))
-            if isRunnerAlive, !isKillSent, Date().timeIntervalSince(termSentAt) >= Self.cancelKillAfterSeconds {
+            status = try jobStore.readStoredStatus(id)
+            if !isRunnerAlive {
+                if !status.state.isTerminal { status = try markCancelledWithoutRunner(id) }
+                return true
+            }
+            if status.state.isTerminal { return true }
+            if !isKillSent, Date().timeIntervalSince(termSentAt) >= Self.cancelKillAfterSeconds {
                 try jobLaunching.stop(id, SIGKILL)
                 isKillSent = true
             }
-            if !isRunnerAlive { status = try markCancelledWithoutRunner(id) }
-            return !isRunnerAlive
+            return false
         }
         return CancelOutput(jobID: id.rawValue, status: status)
     }
