@@ -341,6 +341,19 @@ struct SessionStartCommandTests {
         #expect(status.message.contains("Could not start the session keeper"))
     }
 
+    @Test func isRefusedAsBusyWhileDrainingAndCreatesNoSession() throws {
+        let fixture = try SessionCommandFixture()
+        let job = try fixture.makeJob()
+        _ = try fixture.json(["drain"])
+
+        let error = fixture.failure(["session-start", "--target", "mac", "--app-job", job.rawValue])
+
+        #expect(error?.exitCode == 75)
+        #expect(error?.description == "The Mac is draining for maintenance; run 'mac-test drain --resume' when done")
+        #expect(try fixture.environment.store.listSessionIDs().isEmpty)
+        #expect(fixture.recorder.launched.isEmpty)
+    }
+
     @Test func sweepsDeadSessionsBeforeCreatingTheNewOne() throws {
         let fixture = try SessionCommandFixture()
         let job = try fixture.makeJob()
@@ -351,6 +364,34 @@ struct SessionStartCommandTests {
         let status = try fixture.environment.store.readStoredStatus(dead)
         #expect(status.state == .ended)
         #expect(status.endReason == .keeperDied)
+    }
+}
+
+struct ReapCommandTests {
+    @Test func endsTheSessionsWhoseKeeperDiedAndLeavesTheOthers() throws {
+        let fixture = try SessionCommandFixture()
+        let dead = try fixture.makeSession(state: .active)
+        let alreadyEnded = try fixture.makeSession(state: .ended, reason: .endedByClient)
+
+        let output = try fixture.json(["reap"])
+
+        #expect(output["sessions_ended"] as? [String] == [dead.rawValue])
+        #expect(output["simulator_copies_removed"] as? [String] == [])
+        #expect(try fixture.environment.store.readStoredStatus(dead).endReason == .keeperDied)
+        #expect(try fixture.environment.store.readStoredStatus(alreadyEnded).endReason == .endedByClient)
+    }
+
+}
+
+struct DrainSessionCommandTests {
+    @Test func listsActiveSessionsAndIsNotSafeToRestart() throws {
+        let fixture = try SessionCommandFixture()
+        let starting = try fixture.makeSession(state: .starting)
+
+        let output = try fixture.json(["drain"])
+
+        #expect(output["active_sessions"] as? [String] == [starting.rawValue])
+        #expect(output["safe_to_restart"] as? Bool == false)
     }
 }
 

@@ -74,7 +74,92 @@ struct CommandParsingTests {
         let command = try CommandParser.parse(
             ["workspace-init", "--source-path", "/home/agent/app", "--branch", "main"], now: fixedNow)
 
-        #expect(command == .workspaceInit(sourcePath: "/home/agent/app", branch: "main"))
+        #expect(command == .workspaceInit(sourcePath: "/home/agent/app", branch: "main", client: nil))
+    }
+
+    @Test func parsesWorkspaceInitWithAClient() throws {
+        let command = try CommandParser.parse(
+            ["workspace-init", "--source-path", "/home/ci/app", "--client", "ci"], now: fixedNow)
+
+        #expect(command == .workspaceInit(sourcePath: "/home/ci/app", branch: nil, client: .ci))
+    }
+
+    @Test func workspaceInitRejectsAnUnknownClient() {
+        #expect(failureExitCode(["workspace-init", "--source-path", "/a", "--client", "robot"]) == 65)
+    }
+
+    @Test func parsesGarbageCollectionDefaultsToARegularRealRun() throws {
+        let command = try CommandParser.parse(["gc"], now: fixedNow)
+
+        #expect(command == .gc(GarbageCollectionRequest(schedule: .regular, isDryRun: false, goneWorkspaces: [])))
+    }
+
+    @Test func parsesGarbageCollectionWithEveryOption() throws {
+        let gone = try #require(WorkspaceID(validating: workspaceID))
+        let otherGone = try #require(WorkspaceID(validating: "fedcba9876543210"))
+
+        let nightly = try CommandParser.parse(
+            ["gc", "--dry-run", "--nightly", "--gone-workspace", workspaceID, "--gone-workspace", "fedcba9876543210"],
+            now: fixedNow)
+        let weekly = try CommandParser.parse(["gc", "--weekly"], now: fixedNow)
+
+        #expect(nightly == .gc(GarbageCollectionRequest(schedule: .nightly, isDryRun: true, goneWorkspaces: [gone, otherGone])))
+        #expect(weekly == .gc(GarbageCollectionRequest(schedule: .weekly, isDryRun: false, goneWorkspaces: [])))
+    }
+
+    @Test func garbageCollectionRejectsNightlyTogetherWithWeekly() {
+        #expect(failureExitCode(["gc", "--nightly", "--weekly"]) == 64)
+    }
+
+    @Test func garbageCollectionRejectsRepeatedFlagsAndUnknownArguments() {
+        #expect(failureExitCode(["gc", "--dry-run", "--dry-run"]) == 64)
+        #expect(failureExitCode(["gc", "--force"]) == 64)
+        #expect(failureExitCode(["gc", "extra"]) == 64)
+        #expect(failureExitCode(["gc", "--gone-workspace"]) == 64)
+    }
+
+    @Test(arguments: ["", "XYZ", "0123456789ABCDEF", "0123456789abcde", "../../etc"])
+    func garbageCollectionRejectsABadGoneWorkspaceNamingIt(value: String) {
+        let error = #expect(throws: CommandLineError.self) {
+            try CommandParser.parse(["gc", "--gone-workspace", workspaceID, "--gone-workspace", value], now: fixedNow)
+        }
+
+        #expect(error?.exitCode == 65)
+        #expect(error?.description.contains("\"\(value)\"") == true)
+        #expect(error?.description.contains("--gone-workspace") == true)
+    }
+
+    @Test func parsesDrainWithAndWithoutResume() throws {
+        #expect(try CommandParser.parse(["drain"], now: fixedNow) == .drain(isResume: false))
+        #expect(try CommandParser.parse(["drain", "--resume"], now: fixedNow) == .drain(isResume: true))
+    }
+
+    @Test func parsesDoctorWithAndWithoutInteractive() throws {
+        #expect(try CommandParser.parse(["doctor"], now: fixedNow) == .doctor(isInteractive: false))
+        #expect(try CommandParser.parse(["doctor", "--interactive"], now: fixedNow) == .doctor(isInteractive: true))
+    }
+
+    @Test func parsesWorkspacesAndReapWithoutArguments() throws {
+        #expect(try CommandParser.parse(["workspaces"], now: fixedNow) == .workspaces)
+        #expect(try CommandParser.parse(["reap"], now: fixedNow) == .reap)
+    }
+
+    @Test(arguments: [
+        ["workspaces", "--all"], ["reap", "--dry-run"], ["drain", "--resume", "--resume"], ["drain", "now"],
+        ["doctor", "--interactive", "--interactive"], ["doctor", "--fix"],
+    ])
+    func rejectsOptionsTheNewSubcommandsDoNotTake(arguments: [String]) {
+        #expect(failureExitCode(arguments) == 64)
+    }
+
+    @Test(arguments: ["workspaces", "gc", "drain", "reap", "doctor"])
+    func theNewSubcommandsHaveUsageTextAndAreListedGenerally(subcommand: String) throws {
+        guard case .help(let usage) = try CommandParser.parse([subcommand, "--help"], now: fixedNow) else {
+            Issue.record("expected help")
+            return
+        }
+        #expect(usage.hasPrefix("usage: mac-run \(subcommand)"))
+        #expect(Usage.general.contains("  \(subcommand) "))
     }
 
     @Test func parsesSubmitWithDefaults() throws {
@@ -387,6 +472,170 @@ struct WorkspaceInitCommandTests {
         #expect(meta["source_path"] as? String == "/home/agent/app")
         #expect(meta["branch"] as? String == "main")
         #expect(meta["created_at"] as? String == "2023-11-14T22:13:20Z")
+    }
+}
+
+struct WorkspacesCommandTests {
+    @Test func listsWorkspacesWithTheirClientBranchAndLastUse() throws {
+        let fixture = try Fixture()
+        _ = try fixture.json(["workspace-init", "--source-path", "/home/ci/app", "--branch", "main", "--client", "ci"])
+        _ = try fixture.json(["workspace-init", "--source-path", "/home/agent/app"])
+
+        let workspaces = try #require(fixture.json(["workspaces"])["workspaces"] as? [[String: Any]])
+
+        let byPath = Dictionary(uniqueKeysWithValues: workspaces.map { ($0["source_path"] as? String ?? "", $0) })
+        #expect(workspaces.count == 2)
+        #expect(byPath["/home/ci/app"]?["client"] as? String == "ci")
+        #expect(byPath["/home/ci/app"]?["branch"] as? String == "main")
+        #expect(byPath["/home/ci/app"]?["workspace_id"] as? String == WorkspaceID.forSourcePath("/home/ci/app").rawValue)
+        #expect(byPath["/home/ci/app"]?["last_used_at"] as? String == "2023-11-14T22:13:20Z")
+        #expect(byPath["/home/agent/app"]?["client"] as? String == "agent")
+        #expect(byPath["/home/agent/app"]?.keys.contains("branch") == false)
+    }
+
+    @Test func printsAgentForAMetaWrittenBeforeClientsExisted() throws {
+        let fixture = try Fixture()
+        let id = try fixture.initializeWorkspace()
+        let metaFile = WorkspaceStore(paths: fixture.paths).layout(for: try #require(WorkspaceID(validating: id))).metaFile
+        var meta = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: metaFile)) as? [String: Any])
+        meta.removeValue(forKey: "client")
+        try JSONSerialization.data(withJSONObject: meta).write(to: metaFile)
+
+        let workspaces = try #require(fixture.json(["workspaces"])["workspaces"] as? [[String: Any]])
+
+        #expect(workspaces.map { $0["client"] as? String } == ["agent"])
+    }
+
+    @Test func skipsAWorkspaceWhoseMetaCannotBeRead() throws {
+        let fixture = try Fixture()
+        _ = try fixture.initializeWorkspace(sourcePath: "/home/agent/app")
+        let brokenID = try fixture.initializeWorkspace(sourcePath: "/home/agent/broken")
+        let brokenMeta = WorkspaceStore(paths: fixture.paths)
+            .layout(for: try #require(WorkspaceID(validating: brokenID))).metaFile
+        try Data("not json".utf8).write(to: brokenMeta)
+
+        let workspaces = try #require(fixture.json(["workspaces"])["workspaces"] as? [[String: Any]])
+
+        #expect(workspaces.map { $0["source_path"] as? String } == ["/home/agent/app"])
+    }
+
+    @Test func printsAnEmptyListWithoutWorkspaces() throws {
+        let fixture = try Fixture()
+
+        #expect((try fixture.json(["workspaces"])["workspaces"] as? [Any])?.isEmpty == true)
+    }
+}
+
+struct DrainCommandTests {
+    private func submit(_ fixture: Fixture, workspace: String) -> Int32? {
+        fixture.failureExitCode(["submit", "--workspace", workspace, "--action", "build", "--platform", "macos"])
+    }
+
+    @Test func drainingCreatesTheDrainFileAndReportsSafeToRestartWhenIdle() throws {
+        let fixture = try Fixture()
+
+        let output = try fixture.json(["drain"])
+
+        #expect(output["draining"] as? Bool == true)
+        #expect(output["running_jobs"] as? [String] == [])
+        #expect(output["active_sessions"] as? [String] == [])
+        #expect(output["safe_to_restart"] as? Bool == true)
+        #expect(FileManager.default.fileExists(atPath: fixture.paths.drainFile.path))
+    }
+
+    @Test func drainingTwiceKeepsTheMacDraining() throws {
+        let fixture = try Fixture()
+        _ = try fixture.json(["drain"])
+
+        let output = try fixture.json(["drain"])
+
+        #expect(output["draining"] as? Bool == true)
+        #expect(FileManager.default.fileExists(atPath: fixture.paths.drainFile.path))
+    }
+
+    @Test func resumingRemovesTheDrainFileAndIsRepeatable() throws {
+        let fixture = try Fixture()
+        _ = try fixture.json(["drain"])
+
+        let resumed = try fixture.json(["drain", "--resume"])
+        let resumedAgain = try fixture.json(["drain", "--resume"])
+
+        #expect(resumed["draining"] as? Bool == false)
+        #expect(resumedAgain["draining"] as? Bool == false)
+        #expect(!FileManager.default.fileExists(atPath: fixture.paths.drainFile.path))
+    }
+
+    @Test func listsRunningJobsAndIsNotSafeToRestartWhileOneRuns() throws {
+        let fixture = try Fixture()
+        let running = try fixture.createJob()
+        let finished = try fixture.createJob()
+        try JobStore(paths: fixture.paths).writeStatus(
+            JobStatus(state: .finished, message: "Done", updatedAt: fixedNow, outcome: .passed, exitCode: 0), for: finished)
+
+        let output = try fixture.json(["drain"])
+
+        #expect(output["running_jobs"] as? [String] == [running.rawValue])
+        #expect(output["safe_to_restart"] as? Bool == false)
+    }
+
+    @Test func submitIsRefusedAsBusyWhileDrainingAndCreatesNoJob() throws {
+        let fixture = try Fixture()
+        let workspace = try fixture.initializeWorkspace()
+        _ = try fixture.json(["drain"])
+
+        let error = #expect(throws: CommandLineError.self) {
+            try fixture.macRun.run(arguments: ["submit", "--workspace", workspace, "--action", "build", "--platform", "macos"])
+        }
+
+        #expect(error?.exitCode == 75)
+        #expect(error?.description == "The Mac is draining for maintenance; run 'mac-test drain --resume' when done")
+        #expect(try JobStore(paths: fixture.paths).listJobIDs().isEmpty)
+        #expect(fixture.launchedJobs.recordedIDs.isEmpty)
+    }
+
+    @Test func submitWorksAgainAfterResuming() throws {
+        let fixture = try Fixture()
+        let workspace = try fixture.initializeWorkspace()
+        _ = try fixture.json(["drain"])
+        _ = try fixture.json(["drain", "--resume"])
+
+        #expect(submit(fixture, workspace: workspace) == nil)
+    }
+}
+
+struct DoctorCommandTests {
+    @Test func printsTheChecksAndExitsSuccessfullyEvenWhenSomeFail() throws {
+        let fixture = try Fixture()
+
+        let checks = try #require(fixture.json(["doctor"])["checks"] as? [[String: Any]])
+
+        #expect(checks.contains { $0["name"] as? String == "drain" })
+        #expect(checks.allSatisfy { ["pass", "warn", "fail", "skip"].contains($0["status"] as? String ?? "") })
+    }
+}
+
+struct GarbageCollectionCommandTests {
+    @Test func exitsBusyWhileAnotherGarbageCollectionHoldsItsLock() throws {
+        let fixture = try Fixture()
+        try FileManager.default.createDirectory(at: fixture.paths.locksDirectory, withIntermediateDirectories: true)
+        let held = try #require(
+            try LockAcquisition.tryAcquire(NamedLock(name: "gc", fileURL: fixture.paths.gcLockFile), holder: nil))
+        defer { held.release() }
+
+        let error = #expect(throws: CommandLineError.self) { try fixture.macRun.run(arguments: ["gc", "--dry-run"]) }
+
+        #expect(error?.exitCode == 75)
+    }
+
+    @Test func aDryRunPrintsTheReportContract() throws {
+        let fixture = try Fixture()
+
+        let output = try fixture.json(["gc", "--dry-run"])
+
+        #expect(output["dry_run"] as? Bool == true)
+        #expect(output["schedule"] as? String == "regular")
+        #expect(output["actions"] as? [Any] != nil)
+        #expect(output["reports"] as? [Any] != nil)
     }
 }
 

@@ -28,7 +28,7 @@ A session is run by a detached keeper process (`mac-run run-session <id>`), star
 
 Clients use SSH with a forced command, `mac-node-dispatch`. It allows exactly these commands:
 
-- `mac-run <subcommand>` with subcommand one of `workspace-init`, `submit`, `job`, `results`, `cancel`, `status`, `session-start`, `session`, `session-end`, `ui`. `run-job` and `run-session` (internal) and `sims-setup` (local only) are refused.
+- `mac-run <subcommand>` with subcommand one of `workspace-init`, `submit`, `job`, `results`, `cancel`, `status`, `session-start`, `session`, `session-end`, `ui`, `workspaces`, `gc`, `drain`, `reap`, `doctor`. `run-job` and `run-session` (internal) and `sims-setup` (local only) are refused.
 - `rsync --server ...`, executed through `rrsync` restricted to `<root>/workspaces/`. The rrsync is a copy configured to run Homebrew's rsync 3.5.2 (see `scripts/configure-rrsync.sh`; stock rrsync runs Apple's openrsync, which rejects options Homebrew clients send).
 
 `mac-run` is always the executable beside `mac-node-dispatch`; its path is never taken from argv or PATH.
@@ -49,7 +49,7 @@ Tools on the Mac: Xcode 27.2, Homebrew rsync 3.5.2, and for UI sessions `macui` 
 | 64 | Usage error: unknown subcommand or option, missing option or value, option given twice (unless repeatable), wrong number of positional arguments, missing `--kind` for a test |
 | 65 | Invalid or unknown input: a bad value (unsafe characters, wrong enum, number out of range), an inconsistent option combination, an unknown job or workspace |
 | 70 | Internal failure (disk errors, the runner could not be started, ...) |
-| 75 | Busy: trying again later may work. `ui` while the session is still starting (after waiting 20 s) or while another action runs in the session (after waiting 10 s); an AXe call that reports `busy` |
+| 75 | Busy: trying again later may work. `ui` while the session is still starting (after waiting 20 s) or while another action runs in the session (after waiting 10 s); an AXe call that reports `busy`; `submit` and `session-start` while the Mac is draining; `gc` while another `gc` runs |
 | 77 | Refused: `macui` refused to act because the target was not the app under test (wrong process, a point on another app's window, an element of another process) |
 
 `job --follow` is the exception: it exits with the job's exit code (see Outcomes). Exit code 4 is reserved for the client's own "Mac unreachable"; `mac-run` never uses it. The `ssh` client itself exits 255 when the connection fails.
@@ -65,9 +65,9 @@ Free-form values are `--scheme`, `--device`, each `--only`, `--workspace-file`, 
 
 ## Subcommands
 
-### `workspace-init --source-path <abs> [--branch <name>]`
+### `workspace-init --source-path <abs> [--branch <name>] [--client agent|ci]`
 
-Creates (or looks up) the workspace for a source directory on the VM. Idempotent: an existing workspace keeps its `created_at`, `last_result` and `source_path`; `last_used_at` is updated and `branch` is replaced when `--branch` is given.
+Creates (or looks up) the workspace for a source directory on the VM. Idempotent: an existing workspace keeps its `created_at`, `last_result` and `source_path`; `last_used_at` is updated, `branch` is replaced when `--branch` is given and `client` is replaced when `--client` is given. A new workspace without `--client` belongs to `agent`. `gc` treats the workspaces of `ci` differently (see `gc`).
 
 Output:
 
@@ -111,7 +111,7 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 
 `--kind package` runs `swift test` and requires `--platform macos` and none of `--workspace-file`, `--project`, `--scheme`, `--device`, `--only` (all 65). It passes `--parallel` because SwiftPM writes XCTest results to `--xunit-output` only in parallel mode; Swift Testing results go to `xunit-swift-testing.xml` next to it.
 
-Submit validates, checks that the workspace exists, creates the job (`queued`), and starts the runner process. If starting fails, the job is set to `failed` (outcome `error`, exit code 70, message containing the spawn error) and submit exits 70. A drain flag (`<root>/drain`, see Reserved) will make submit refuse; not implemented yet.
+Submit validates, checks that the workspace exists, creates the job (`queued`), and starts the runner process. If starting fails, the job is set to `failed` (outcome `error`, exit code 70, message containing the spawn error) and submit exits 70. While the Mac is draining (see `drain`) submit exits 75 before it creates anything.
 
 Output:
 
@@ -269,7 +269,7 @@ Output:
 
 The app job must be terminal with outcome `passed`, or `tests_failed` for a test job of kind `unit`, `ui` or `all` (a failed test run still builds the app). A `package` test job builds no app and is refused. Its platform must match the target: `macos` for `mac`, `ios-sim` for `ios`. Anything else is 65 with a message saying what is wrong. The app is the one the job's workspace last built (see UI sessions, The app); no app there is 65 `No app in <dir>; build it with mac_build first`.
 
-Session-start then sweeps dead sessions (see UI sessions), creates the session as `starting`, starts the keeper and returns at once. It does not wait for the keeper: whether the resource could be taken and the app launched is learned by polling `session`. If the keeper cannot be started the session is set to `ended` / `start_failed` and session-start exits 70.
+While the Mac is draining (see `drain`) session-start exits 75 before it looks at the job. Otherwise it sweeps dead sessions (see UI sessions), creates the session as `starting`, starts the keeper and returns at once. It does not wait for the keeper: whether the resource could be taken and the app launched is learned by polling `session`. If the keeper cannot be started the session is set to `ended` / `start_failed` and session-start exits 70.
 
 Output:
 
@@ -361,6 +361,159 @@ Output: one object with `session_id`, `action` and the action's result. Interact
   "screenshot": { "mime_type": "image/jpeg", "data": "<base64>", "width": 402, "height": 874, "scale": 1.0 }
 }
 ```
+
+### `workspaces`
+
+Read-only. It takes no options and lists every workspace folder whose `meta.json` can be read, in id order. A workspace whose meta cannot be read (for example while it is being created) is left out and named in a line on stderr.
+
+```json
+{
+  "workspaces": [
+    {
+      "workspace_id": "1a2b3c4d5e6f7a8b", "source_path": "/home/agent/app", "client": "agent",
+      "branch": "main", "last_used_at": "2026-01-31T14:03:09Z"
+    }
+  ]
+}
+```
+
+`client` is `agent` when the workspace's `meta.json` has none. `branch` is omitted when absent.
+
+### `gc [--dry-run] [--nightly | --weekly] [--gone-workspace <id>]...`
+
+Deletes what the Mac no longer needs, so the volume keeps its free space. The VM runs it on a schedule (see below); an agent can also call it. All deletion goes through one routine (see The confined delete routine).
+
+| Option | Meaning |
+| --- | --- |
+| `--dry-run` | Plans and reports; changes nothing (see Dry run) |
+| `--nightly` | The regular rules plus the nightly wipe. Exclusive with `--weekly` (64) |
+| `--weekly` | The regular rules plus the weekly wipe and reports. Exclusive with `--nightly` (64) |
+| `--gone-workspace <id>` | Repeatable. A workspace whose source directory no longer exists on the client. Each value must be 16 lowercase hex digits (65, naming the value, otherwise) |
+
+Without `--nightly` and `--weekly` the schedule is `regular`.
+
+#### Rules
+
+The regular rules run on every schedule, in this order:
+
+1. `gone-workspace`: delete each workspace named by `--gone-workspace`. It is re-checked first: the id must be an existing folder directly under `workspaces/` (not a link) and its client must not be `ci`; otherwise the action is a `skip` with the reason.
+2. `stale-workspace`: delete workspaces whose `last_used_at` is more than 7 days old. A workspace without a readable `meta.json` is never judged stale.
+3. `old-results`: in each remaining workspace keep the newest 5 `results/<job-id>` folders (job ids sort by time) and delete older ones, except a folder whose job did not end with outcome `passed` and finished less than 14 days ago, which is kept. A folder without a readable `result.json` counts as not a recent failure and is deleted when it is older than the newest 5.
+
+`--nightly` then adds `ci-derived-data`: delete `DerivedData` of every remaining workspace whose client is `ci`. `--weekly` adds `packages-wipe`: delete the contents (not the folder) of `packages/xcode` and `packages/swiftpm`; the action is a `skip` while the `build` lock is held, and the lock is held during the deletion. Then, on every schedule:
+
+4. `low-disk-derived-data`: while the estimated free space is below 150 GB (150 * 10^9 bytes), delete the `DerivedData` folder of the remaining workspaces, least recently used first, until the estimate reaches 150 GB. The estimate counts what the earlier rules free. A workspace whose `DerivedData` was already wiped is not counted twice.
+5. `old-records`: delete job folders under `jobs/` and session folders under `sessions/` that ended more than 14 days ago. A job has ended when its state is terminal and its `runner.lock` is not held; a session when its state is `ended` and its `session.lock` is not held. The age is the `updated_at` of its state. A record that is not ended, or whose state cannot be read, is never deleted.
+
+Any deletion inside a workspace (the workspace itself, its `DerivedData` or a `results` folder) takes that workspace's `.job.lock` without waiting and holds it for the whole deletion; if a job holds it, the action is a `skip` (reason `a job holds the workspace lock`). A workspace that a live session uses (a session that is not ended whose keeper runs or is still starting, with its app inside that workspace) is also skipped. Records are deleted without a lock because the rule only touches ended ones.
+
+`client: ci` marks a workspace as one the CI owns: `workspace-init --client ci`, usually passed by CI. `--gone-workspace` never deletes a `ci` workspace (it skips it); the stale, results, low-disk and nightly rules still apply to it. `<root>/ci/` is never touched by gc at all, at any depth, and is never emptied.
+
+#### Output
+
+```json
+{
+  "dry_run": false,
+  "schedule": "nightly",
+  "free_bytes_before": 600000000000,
+  "free_bytes_after": 640000000000,
+  "actions": [
+    { "rule": "stale-workspace", "path": "workspaces/1a2b3c4d5e6f7a8b", "bytes": 12000000000, "action": "delete", "reason": "unused for 9 days" },
+    { "rule": "old-results", "path": "workspaces/0123456789abcdef/results/20260101-101010-abcdef", "bytes": 4096, "action": "skip", "reason": "a job holds the workspace lock" }
+  ],
+  "reports": [
+    { "name": "diagnostic-reports", "path": "/Users/builder/Library/Logs/DiagnosticReports", "bytes": 1048576, "count": 3 }
+  ]
+}
+```
+
+- `rule` is one of `gone-workspace`, `stale-workspace`, `old-results`, `ci-derived-data`, `packages-wipe`, `low-disk-derived-data`, `old-records`.
+- `path` is relative to the root. For `packages-wipe` it names the package folder whose contents are deleted. `bytes` is the allocated size, measured without following links.
+- `action` is `delete` or `skip`. In a real run an action that could not be carried out (a lock was taken meanwhile, a deletion failed) is reported as a `skip` with the reason, and gc goes on with the next one.
+- `free_bytes_before` and `free_bytes_after` are the space available on the volume of the root. In a dry run `free_bytes_after` is an estimate: `free_bytes_before` plus the bytes of the `delete` actions.
+- `reports` is empty except with `--weekly`. It measures (bytes and number of direct entries; a missing folder is 0) four folders of builder's home and deletes nothing in them: `diagnostic-reports` (`~/Library/Logs/DiagnosticReports`), `xctest-devices` (`~/Library/Developer/XCTestDevices`), `xcode-derived-data` (`~/Library/Developer/Xcode/DerivedData`) and `coresimulator-caches` (`~/Library/Developer/CoreSimulator/Caches`). `path` is absolute here.
+
+Exit 75 when another `gc` holds `locks/gc.lock`: `mac-run: Another gc is running (it holds locks/gc.lock)`.
+
+#### Dry run
+
+`--dry-run` changes nothing under the root except `gc.log` and the lock file `locks/gc.lock`: nothing is moved or deleted, the trash is not emptied, and the locks on workspaces and `build` are only read, without taking them. A dry run therefore reports every action as it plans it and cannot show a `skip` that would only happen because a lock is taken meanwhile. It appends its summary line to `gc.log` with `dry_run=true`.
+
+#### The confined delete routine
+
+All of gc's deletion is one routine, `ConfinedDeletion`:
+
+- It resolves the root once with `realpath`. A target is a path relative to the root; absolute paths, empty paths and `.` or `..` components are refused, and so are the root, `.trash`, the folders `jobs`, `sessions`, `workspaces`, `locks` and `packages` themselves (only what is inside them may go), and `ci` and everything inside it.
+- It walks from a descriptor of the root to the target's parent one component at a time with `openat(O_DIRECTORY | O_NOFOLLOW)`. A symbolic link on the way fails the walk and the target is refused, so nothing behind a link is touched.
+- It does not delete in place. It renames the target into `<root>/.trash` as `<uuid>-<name>` with `renameat`, which moves a symbolic link itself and never what it points to. A rename across volumes (`EXDEV`) is refused. A target that is already gone is not an error.
+- It then empties `.trash` one descriptor-relative step at a time: entries are classified with `fstatat(AT_SYMLINK_NOFOLLOW)`, directories are opened with `O_NOFOLLOW` and emptied before `unlinkat(AT_REMOVEDIR)`, everything else, links included, is unlinked without being followed. `removefile(3)` is not used.
+- Every real run empties `.trash` first (leftovers of a crashed run) and again at the end. A dry run does neither.
+
+The weekly reports measure sizes with the same no-follow walk, from builder's home.
+
+#### gc.log
+
+`<root>/gc.log` is append-only text, one line per event, starting with the ISO 8601 UTC time. In a real run each action is logged as it is decided, then the summary line:
+
+```
+2026-01-31T03:00:01Z delete rule=stale-workspace path=workspaces/1a2b3c4d5e6f7a8b bytes=12000000000 reason=unused for 9 days
+2026-01-31T03:00:02Z skip rule=old-results path=workspaces/0123456789abcdef/results/20260101-101010-abcdef bytes=4096 reason=a job holds the workspace lock
+2026-01-31T03:00:03Z gc finished schedule=nightly dry_run=false deleted=1 skipped=1 freed_bytes=12000000000
+```
+
+A dry run writes only the summary line. `freed_bytes` is the sum of the `delete` actions. `doctor`'s `last-cleanup` check looks for a `schedule=nightly dry_run=false` line.
+
+#### Locking
+
+`gc` takes `locks/gc.lock` (flock, never deleted) without waiting, so two runs never overlap, and holds it to the end. Jobs and sessions need no knowledge of gc: gc only takes a workspace's `.job.lock` or the `build` lock for the time of one deletion, never both a workspace and a global resource at once.
+
+#### Schedule
+
+The VM runs `gc`, `gc --nightly` and `gc --weekly` from timers and passes `--gone-workspace` for workspaces whose source directory it no longer has. The thresholds (7 days, 5 results, 14 days, 150 GB) are fixed.
+
+### `drain [--resume]`
+
+Prepares the Mac for maintenance (a restart, an update). `drain` creates the file `<root>/drain` (atomically; already existing is fine); while it exists, `submit` and `session-start` exit 75 with `The Mac is draining for maintenance; run 'mac-test drain --resume' when done`. Jobs and sessions that already exist keep running. `drain --resume` removes the file (a missing file is fine). Both print the state after the change:
+
+```json
+{ "draining": true, "running_jobs": ["20260131-140309-a1b2c3"], "active_sessions": [], "safe_to_restart": false }
+```
+
+- `draining`: true after `drain`, false after `--resume`.
+- `running_jobs`: ids of the jobs that are not terminal (the queue `status` lists, oldest first). `active_sessions`: ids of the sessions that are not `ended`.
+- `safe_to_restart`: true when both lists are empty. Poll `drain` again until it is true.
+
+The only thing `drain --resume` removes is the one file `<root>/drain`, with `unlink`; it is not part of gc. `doctor` warns while the file exists.
+
+### `reap`
+
+Housekeeping the VM runs every 10 minutes. It takes no options.
+
+1. Sweeps dead sessions of every session (see UI sessions, Dead sessions): marks each one whose keeper died as `ended` / `keeper_died` and stops its macOS app when it is certainly the session's.
+2. Removes stale simulator copies (see Simulator pool, Stale copies). This runs `simctl`, like an iOS checkout does; a stuck simulator service makes `reap` exit 70 after the sessions were swept.
+
+```json
+{ "sessions_ended": ["20260131-141000-d4e5f6"], "simulator_copies_removed": ["mac-node copy sim-slot-1 job 20260131-140309-a1b2c3"] }
+```
+
+`sessions_ended` lists the sessions this call ended; `simulator_copies_removed` the names of the copies it deleted. Both are empty when there was nothing to do.
+
+### `doctor [--interactive]`
+
+Checks that the Mac is set up as the install expects and reports every check; the client decides what to do with a failure. Output, exit 0 whatever the results:
+
+```json
+{
+  "checks": [
+    { "name": "mac-ip", "status": "pass", "detail": "The Mac is at 192.168.1.210", "fix": "" },
+    { "name": "wifi", "status": "warn", "detail": "...", "fix": "..." }
+  ]
+}
+```
+
+`status` is `pass`, `warn`, `fail` or `skip` (a check that does not apply: only `ssd-temperature` when `smartctl` is not installed). `fix` says what to do and is the empty string for a pass. The checks, in this order: `mac-ip`, `build-volume`, `folders`, `console-user`, `screen-awake`, `display`, `automation-mode`, `wifi`, `xcode`, `ios-runtime`, `simulators`, `installed-tools`, `macui-permissions`, `authorized-key`, `ssd-temperature`, `memory-pressure`, `free-disk`, `last-cleanup`, `drain`.
+
+Doctor only reads the system: it never runs `simctl` and never talks to CoreSimulator (the runtimes and the device set are found on disk), and changes nothing except a short-lived probe file `.doctor-probe` in the root, created and removed to see that the volume is writable. `--interactive` additionally asks `macui` to prompt for its Accessibility and Screen Recording permissions; run it only at the Mac's console.
 
 ### `run-job <id>` (internal)
 
@@ -482,10 +635,13 @@ The session's state records the app's path, bundle identifier, executable and, o
   workspaces/<workspace-id>/
     src/  DerivedData/  results/<job-id>/  meta.json  .job.lock
   locks/
-    build.lock  mac-desktop.lock  sim-slot-1.lock  sim-slot-2.lock
+    build.lock  mac-desktop.lock  sim-slot-1.lock  sim-slot-2.lock  gc.lock
   packages/
     xcode/  swiftpm/
-  drain          (reserved)
+  drain          (exists only while draining)
+  gc.log
+  .trash/        (gc moves what it deletes here, then empties it)
+  ci/            (never touched by gc)
 /Volumes/Build/sims/
   Devices/       (builder's simulator device set; not under <root>, see Simulator pool)
 ```
@@ -493,7 +649,7 @@ The session's state records the app's path, bundle identifier, executable and, o
 All files are written atomically as JSON with sorted keys and ISO 8601 dates. Clients should read through `mac-run`, not these files.
 
 - `request.json`, `status.json`, `log.txt` are created by submit; `result.json` when the job ends (by the runner, or by `cancel` when no runner is left); `runner.pid` (the runner's process id) by submit; `runner.lock` is held (flock) by the live runner; `cancel-requested` is an empty marker.
-- `sessions/<id>/` files (session directories are never deleted):
+- `sessions/<id>/` files (`gc` deletes the directory of a session that ended more than 14 days ago, and the folder of a job likewise: see `gc`):
   - `request.json`: `{target, app_job_id, device?, client, submitted_at}`, written at creation.
   - `state.json`: the `session` output without `session_id` and `last_activity_at`, plus `appearance` (`light` or `dark`, macOS, once chosen); written by the keeper and by `ui` actions that change the app (its pid, the home generation).
   - `log.txt`: the keeper's own lines and its output. It never contains typed text or payloads.
@@ -541,11 +697,12 @@ All files are written atomically as JSON with sorted keys and ISO 8601 dates. Cl
 {
   "source_path": "/home/agent/app", "branch": "main",
   "created_at": "2026-01-30T09:00:00Z", "last_used_at": "2026-01-31T14:03:09Z",
-  "last_result": { "job_id": "...", "action": "test", "platform": "macos", "kind": "unit", "outcome": "passed", "finished_at": "2026-01-31T09:10:00Z" }
+  "last_result": { "job_id": "...", "action": "test", "platform": "macos", "kind": "unit", "outcome": "passed", "finished_at": "2026-01-31T09:10:00Z" },
+  "client": "ci"
 }
 ```
 
-`branch`, `last_result` and `last_result.kind` are omitted when absent.
+`branch`, `last_result`, `last_result.kind` and `client` are omitted when absent; a workspace without `client` belongs to `agent`.
 
 ### Results directory
 
@@ -617,7 +774,7 @@ slot lock, sweep stale copies, clone (or create), boot, test, shutdown, delete, 
 
 ### Stale copies
 
-A copy is stale when its owner is gone: for a job copy, the runner lock of the job in its name is not held (the runner was killed by SIGKILL from `cancel`, a crash, a reboot); for a session copy, `session.lock` of the session in its name is not held (its keeper died). The sweep is best-effort: a stale copy that cannot be deleted is logged and left for the next sweep, and the checkout goes on (a timeout of the simulator service still fails it). The sweep removes stale copies at the start of every checkout on either slot, so a copy left by a killed job disappears at the next iOS test job. `cancel` does not sweep, because a stuck simulator service would overrun its time limit. A scheduled cleanup (M5) will also remove stale copies.
+A copy is stale when its owner is gone: for a job copy, the runner lock of the job in its name is not held (the runner was killed by SIGKILL from `cancel`, a crash, a reboot); for a session copy, `session.lock` of the session in its name is not held (its keeper died). The sweep is best-effort: a stale copy that cannot be deleted is logged and left for the next sweep, and the checkout goes on (a timeout of the simulator service still fails it). The sweep removes stale copies at the start of every checkout on either slot, so a copy left by a killed job disappears at the next iOS test job. `cancel` does not sweep, because a stuck simulator service would overrun its time limit. `reap`, which the VM runs every 10 minutes, removes them too.
 
 ### Erase
 
@@ -639,5 +796,4 @@ The AXe release that iOS sessions use is pinned in `Sources/MacRunCore/AXePin.sw
 
 ## Reserved
 
-- A drain flag file `<root>/drain` will make `submit` refuse new jobs (for maintenance). Not implemented; the check belongs in `submit`.
 - Exit code 4 belongs to the client ("Mac unreachable").

@@ -44,6 +44,12 @@ extension ParsedOptions {
     }
 }
 
+struct GarbageCollectionRequest: Equatable {
+    let schedule: GarbageCollectionSchedule
+    let isDryRun: Bool
+    let goneWorkspaces: [WorkspaceID]
+}
+
 struct JobQuery: Equatable {
     let id: JobID
     let waitSeconds: Int
@@ -53,7 +59,8 @@ struct JobQuery: Equatable {
 
 enum Command: Equatable {
     case help(String)
-    case workspaceInit(sourcePath: String, branch: String?)
+    case workspaceInit(sourcePath: String, branch: String?, client: ClientKind?)
+    case workspaces
     case submit(workspace: WorkspaceID, request: JobRequest)
     case job(JobQuery)
     case followJob(JobID, logOffset: UInt64)
@@ -67,6 +74,10 @@ enum Command: Equatable {
     case sessionEnd(SessionID)
     case runSession(SessionID)
     case ui(UIRequest)
+    case gc(GarbageCollectionRequest)
+    case drain(isResume: Bool)
+    case reap
+    case doctor(isInteractive: Bool)
 }
 
 /// Pure translation of argv into a validated `Command`. Nothing here touches the disk.
@@ -102,6 +113,7 @@ enum CommandParser {
 
         switch subcommand {
         case "workspace-init": return try parseWorkspaceInit(options)
+        case "workspaces": return try parseWithoutArguments(options, subcommand: subcommand, command: .workspaces)
         case "submit": return try parseSubmit(options, now: now)
         case "job": return try parseJob(options)
         case "results": return .results(try parseJobID(options, subcommand: subcommand))
@@ -113,6 +125,10 @@ enum CommandParser {
         case "session-end": return .sessionEnd(try parseSessionID(options, subcommand: subcommand))
         case "run-session": return .runSession(try parseSessionID(options, subcommand: subcommand))
         case "ui": return try parseUI(options)
+        case "gc": return try parseGarbageCollection(options)
+        case "drain": return try parseDrain(options)
+        case "reap": return try parseWithoutArguments(options, subcommand: subcommand, command: .reap)
+        case "doctor": return try parseDoctor(options)
         default: return try parseWithoutArguments(options, subcommand: subcommand, command: .status)
         }
     }
@@ -125,12 +141,55 @@ enum CommandParser {
     }
 
     private static func parseWorkspaceInit(_ tokens: ArraySlice<String>) throws -> Command {
-        let spec = OptionSpec(valued: ["--source-path", "--branch"])
+        let spec = OptionSpec(valued: ["--source-path", "--branch", "--client"])
         let arguments = try ParsedOptions(tokens, spec: spec, subcommand: "workspace-init", positionalCount: 0)
         return .workspaceInit(
             sourcePath: try arguments.requiredAbsolutePath("--source-path"),
-            branch: try arguments.freeFormValue("--branch")
+            branch: try arguments.freeFormValue("--branch"),
+            client: try arguments.enumCase(ClientKind.self, "--client")
         )
+    }
+
+    private static func parseGarbageCollection(_ tokens: ArraySlice<String>) throws -> Command {
+        let spec = OptionSpec(
+            valued: ["--gone-workspace"], repeatable: ["--gone-workspace"],
+            flags: ["--dry-run", "--nightly", "--weekly"])
+        let arguments = try ParsedOptions(tokens, spec: spec, subcommand: "gc", positionalCount: 0)
+        if arguments.hasFlag("--nightly") && arguments.hasFlag("--weekly") {
+            throw CommandLineError.usage("--nightly and --weekly are mutually exclusive; pass only one")
+        }
+        let schedule: GarbageCollectionSchedule =
+            arguments.hasFlag("--nightly") ? .nightly : arguments.hasFlag("--weekly") ? .weekly : .regular
+        return .gc(
+            GarbageCollectionRequest(
+                schedule: schedule,
+                isDryRun: arguments.hasFlag("--dry-run"),
+                goneWorkspaces: try arguments.values("--gone-workspace").map {
+                    try parseWorkspaceID($0, option: "--gone-workspace")
+                }
+            )
+        )
+    }
+
+    private static func parseDrain(_ tokens: ArraySlice<String>) throws -> Command {
+        let arguments = try ParsedOptions(
+            tokens, spec: OptionSpec(flags: ["--resume"]), subcommand: "drain", positionalCount: 0)
+        return .drain(isResume: arguments.hasFlag("--resume"))
+    }
+
+    private static func parseDoctor(_ tokens: ArraySlice<String>) throws -> Command {
+        let arguments = try ParsedOptions(
+            tokens, spec: OptionSpec(flags: ["--interactive"]), subcommand: "doctor", positionalCount: 0)
+        return .doctor(isInteractive: arguments.hasFlag("--interactive"))
+    }
+
+    private static func parseWorkspaceID(_ text: String, option: String) throws -> WorkspaceID {
+        guard let workspace = WorkspaceID(validating: text) else {
+            throw CommandLineError.invalidInput(
+                "Invalid value \"\(text)\" for \(option): expected the 16 hex digits printed by 'mac-run workspace-init'"
+            )
+        }
+        return workspace
     }
 
     private static func parseSubmit(_ tokens: ArraySlice<String>, now: Date) throws -> Command {
@@ -144,12 +203,7 @@ enum CommandParser {
         )
         let arguments = try ParsedOptions(tokens, spec: spec, subcommand: "submit", positionalCount: 0)
 
-        let workspaceText = try arguments.requiredValue("--workspace")
-        guard let workspace = WorkspaceID(validating: workspaceText) else {
-            throw CommandLineError.invalidInput(
-                "Invalid value \"\(workspaceText)\" for --workspace: expected the 16 hex digits printed by 'mac-run workspace-init'"
-            )
-        }
+        let workspace = try parseWorkspaceID(try arguments.requiredValue("--workspace"), option: "--workspace")
         let request = JobRequest(
             workspaceID: workspace.rawValue,
             action: try arguments.requiredEnumCase(JobAction.self, "--action"),
@@ -249,7 +303,7 @@ enum Usage {
         "workspace-init": workspaceInit, "submit": submit, "job": job, "results": results,
         "cancel": cancel, "status": status, "sims-setup": simsSetup, "run-job": runJob,
         "session-start": sessionStart, "session": session, "session-end": sessionEnd, "run-session": runSession,
-        "ui": ui,
+        "ui": ui, "workspaces": workspaces, "gc": gc, "drain": drain, "reap": reap, "doctor": doctor,
     ]
 
     static let general = """
@@ -267,12 +321,42 @@ enum Usage {
           session         show a UI session's state, or wait for it to change
           session-end     end a UI session
           ui              act on the app of a UI session and return a screenshot
+          workspaces      list the workspaces with their client and last use
+          gc              delete old workspaces, results, records and caches to keep the disk free
+          drain           stop accepting jobs and sessions for maintenance, or resume
+          reap            end sessions whose keeper died and remove stale simulator copies
+          doctor          check that the Mac is set up correctly
 
         Each subcommand prints one JSON object on stdout. 'mac-run <subcommand> --help' shows its options.
         """
 
     static let workspaceInit = """
-        usage: mac-run workspace-init --source-path <absolute path> [--branch <name>]
+        usage: mac-run workspace-init --source-path <absolute path> [--branch <name>] [--client agent|ci]
+
+        An existing workspace keeps its client unless --client is given. Without it a new workspace belongs to agent.
+        """
+
+    static let workspaces = "usage: mac-run workspaces"
+
+    static let gc = """
+        usage: mac-run gc [--dry-run] [--nightly | --weekly] [--gone-workspace <id>]...
+
+        --dry-run lists what would be deleted and changes nothing. --nightly and --weekly add their own rules and
+        cannot be combined. --gone-workspace names a workspace whose source directory was deleted on the client.
+        """
+
+    static let drain = """
+        usage: mac-run drain [--resume]
+
+        Stops 'submit' and 'session-start' until 'mac-run drain --resume'. Prints the running jobs and active
+        sessions; safe_to_restart is true when there are none.
+        """
+
+    static let reap = "usage: mac-run reap"
+    static let doctor = """
+        usage: mac-run doctor [--interactive]
+
+        --interactive lets the macui permission check ask macOS to show its permission dialogs.
         """
 
     static let submit = """

@@ -12,6 +12,7 @@ struct DispatchPolicyTests {
 
     @Test(arguments: [
         "workspace-init", "submit", "job", "results", "cancel", "status", "session-start", "session", "session-end", "ui",
+        "workspaces", "gc", "drain", "reap", "doctor",
     ])
     func executesAllowedMacRunSubcommand(subcommand: String) {
         let decision = policy.decide(originalCommand: "mac-run \(subcommand) --id 'a b'")
@@ -31,7 +32,7 @@ struct DispatchPolicyTests {
             Issue.record("expected refusal")
             return
         }
-        #expect(reason.contains("workspace-init, submit, job, results, cancel, status, session-start, session, session-end, ui"))
+        #expect(reason.contains("workspace-init, submit, job, results, cancel, status, session-start, session, session-end, ui, workspaces, gc, drain, reap, doctor"))
         #expect(!reason.contains("run-session"))
     }
 

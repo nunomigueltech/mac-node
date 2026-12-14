@@ -62,31 +62,38 @@ struct DeadSessionSweeper {
     let observeProcess: @Sendable (Int32) -> ObservedProcess?
     let report: @Sendable (String) -> Void
 
-    func sweepAll() throws {
+    /// Returns the sessions it ended.
+    @discardableResult
+    func sweepAll() throws -> [SessionID] {
+        var endedSessions: [SessionID] = []
         for id in try store.listSessionIDs() {
             do {
-                try sweep(id)
+                if try sweep(id) { endedSessions.append(id) }
             } catch {
                 report("Cannot sweep session \(id): \(describeForUser(error))")
             }
         }
+        return endedSessions
     }
 
     /// Does nothing unless the session is not recorded as ended while its keeper is gone.
-    func sweep(_ id: SessionID) throws {
+    /// Returns whether it ended the session.
+    @discardableResult
+    func sweep(_ id: SessionID) throws -> Bool {
         let stored: SessionStatus
         do {
             stored = try store.readStoredStatus(id)
         } catch SessionStoreError.notFound {
-            return  // A session being created has its directory before its files.
+            return false  // A session being created has its directory before its files.
         }
-        guard stored.state != .ended else { return }
+        guard stored.state != .ended else { return false }
         let derived = try store.readStatus(id, now: now())
-        guard derived.state == .ended else { return }
+        guard derived.state == .ended else { return false }
 
         if stored.target == .mac { terminateLeftoverApp(of: stored, id: id) }
         try store.writeStatus(derived, for: id)
         try? store.appendLog("[mac-run] Swept: \(SessionEndReason.keeperDied.message)", to: id)
+        return true
     }
 
     private func terminateLeftoverApp(of stored: SessionStatus, id: SessionID) {
