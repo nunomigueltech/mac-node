@@ -97,10 +97,6 @@ let homebrewRsyncPath = "/opt/homebrew/bin/rsync"
 extension JobExecution {
     /// A macOS UI test runner built on the external volume asks for access to a removable volume and hangs
     /// until someone answers; run from a copy on the internal disk it does not ask.
-    func runsFromStage(_ kind: TestKind) -> Bool {
-        isMacUITestRun(kind)
-    }
-
     func isMacUITestRun(_ kind: TestKind) -> Bool {
         request.platform == .macos && (kind == .ui || kind == .all)
     }

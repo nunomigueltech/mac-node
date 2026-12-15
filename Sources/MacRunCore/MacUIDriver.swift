@@ -163,7 +163,7 @@ private struct CaptureOutput: Decodable {
     let window: Frame
 }
 
-private struct TreeOutput: Decodable {
+struct TreeOutput: Decodable {
     /// The frontmost window, which the screenshot shows; absent when the app has none on screen.
     let window: Frame?
     let tree: [AccessibilityNode]

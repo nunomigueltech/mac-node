@@ -124,7 +124,7 @@ struct SessionStore: Sendable {
     func deleteInternalFiles(of id: SessionID) throws {
         guard FileManager.default.fileExists(atPath: paths.stageRoot.path(percentEncoded: false)) else { return }
         let stageDeletion = try ConfinedDeletion(root: paths.stageRoot)
-        _ = try stageDeletion.moveToTrash("\(MacTestPaths.sessionStagesFolderName)/\(id)")
+        _ = try stageDeletion.moveToTrash(MacTestPaths.sessionStageRelativePath(id: id.rawValue))
         try stageDeletion.emptyTrash()
     }
 

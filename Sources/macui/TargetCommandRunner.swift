@@ -46,6 +46,12 @@ struct TargetCommandRunner {
         return screenPoint
     }
 
+    /// The two checks before a click at `screenPoint`: it lies on the target's window, and the element there is the target's.
+    private func checkScreenPoint(_ screenPoint: Point) throws {
+        try TargetGuard.checkPoint(screenPoint, windows: WindowListing.currentWindows(), expected: target)
+        try AccessibilityAdapter(target: target).checkElementAtPoint(screenPoint)
+    }
+
     private static func screenPoint(of action: TargetAction, in windowFrame: Frame) -> Point {
         let windowPoint: Point?
         switch action {
@@ -105,9 +111,7 @@ struct TargetCommandRunner {
         case .pressed:
             return TargetCommandOutput(action: "press", method: "ax_press")
         case .needsClick(let center):
-            let windows = WindowListing.currentWindows()
-            try TargetGuard.checkPoint(center, windows: windows, expected: target)
-            try AccessibilityAdapter(target: target).checkElementAtPoint(center)
+            try checkScreenPoint(center)
             try EventPosting.click(at: center)
             return TargetCommandOutput(action: "press", method: "click")
         }

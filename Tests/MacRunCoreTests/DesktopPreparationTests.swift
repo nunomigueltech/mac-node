@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UICore
 
 @testable import MacRunCore
 
@@ -77,7 +78,7 @@ import Testing
 
     @Test func saysASystemDialogCannotBeDismissed() {
         let desktop = FakeDesktop(eventLog: EventLog())
-        desktop.setSystemDialogs([SystemDialog(x: 100, y: 200, width: 400, height: 300)])
+        desktop.setSystemDialogs([Frame(x: 100, y: 200, width: 400, height: 300)])
         var logged: [String] = []
 
         desktop.preparation.hideOtherApps(except: nil) { logged.append($0) }
@@ -98,14 +99,14 @@ import Testing
     }
 
     @Test func doctorWarnsAboutVisibleAppsAndAboutASystemDialogSeparately() {
-        let dialog = SystemDialog(x: 0, y: 0, width: 10, height: 10)
+        let dialog = Frame(x: 0, y: 0, width: 10, height: 10)
 
         let problems = DoctorEvaluation.evaluateDesktop(apps: [terminal, settings], systemDialogs: [dialog])
 
         #expect(problems.map(\.status) == [.warn, .warn])
         #expect(problems.map(\.detail) == [
             "Terminal, System Settings are visible on builder's desktop; macOS UI test runs and sessions hide them",
-            "A system dialog is on builder's desktop; someone at the Mac must answer it",
+            DesktopPreparation.describeUnanswerableDialog(dialog),
         ])
         #expect(DoctorEvaluation.evaluateDesktop(apps: [terminal], systemDialogs: []).first?.detail.hasPrefix("Terminal is visible") == true)
     }

@@ -60,10 +60,9 @@ enum MacUISignature: Equatable {
     case identity(authority: String, teamIdentifier: String?)
 }
 
-/// A row of the TCC database: `macui` asked for access to files and was answered (`authValue` 0 is denied, 2 is allowed).
+/// A row of the TCC database: `macui` asked for access to files and was answered.
 struct FileAccessRequest: Equatable {
     let service: String
-    let authValue: String
     let lastModified: String
 }
 
@@ -204,8 +203,7 @@ enum DoctorProbe {
         return parseFileAccessRequests(sqliteOutput: output, client: macui)
     }
 
-    static func readMacUIPermissions(prompting: Bool) throws -> MacUIPermissions {
-        let macui = try readMacUIPath()
+    static func readMacUIPermissions(of macui: String, prompting: Bool) throws -> MacUIPermissions {
         if prompting {
             _ = try run(macui, ["permissions", "--prompt"])
         }
@@ -221,7 +219,7 @@ enum DoctorProbe {
     private static var fileAccessQuery: String {
         let services = fileAccessServices.map { "'\($0)'" }.joined(separator: ",")
         let lastModifiedAsText = "case typeof(last_modified) when 'integer' then datetime(last_modified,'unixepoch','localtime') else last_modified end"
-        return "select service,client,auth_value,\(lastModifiedAsText) from access where service in (\(services))"
+        return "select service,client,\(lastModifiedAsText) from access where service in (\(services))"
     }
 
     // MARK: Pure parsers
@@ -347,12 +345,12 @@ enum DoctorProbe {
         lines.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
     }
 
-    /// The rows of the fixed TCC query (tab-separated service, client, auth_value, time) whose client is `client`.
+    /// The rows of the fixed TCC query (tab-separated service, client, time) whose client is `client`.
     static func parseFileAccessRequests(sqliteOutput: String, client: String) -> [FileAccessRequest] {
         sqliteOutput.split(separator: "\n").compactMap { line in
             let fields = line.components(separatedBy: "\t")
-            guard fields.count == 4, fields[1] == client, fileAccessServices.contains(fields[0]) else { return nil }
-            return FileAccessRequest(service: fields[0], authValue: fields[2], lastModified: fields[3])
+            guard fields.count == 3, fields[1] == client, fileAccessServices.contains(fields[0]) else { return nil }
+            return FileAccessRequest(service: fields[0], lastModified: fields[2])
         }
     }
 

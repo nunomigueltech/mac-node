@@ -7,7 +7,6 @@ import UICore
 struct AppControl {
     static let macLaunchTimeoutSeconds: TimeInterval = 30
     static let macTerminateTimeoutSeconds: TimeInterval = 15
-    static let macTreeTimeoutSeconds: TimeInterval = MacUIDriver.toolTimeoutSeconds
     static let macCopyTimeoutSeconds: TimeInterval = 120
     static let axeVersionTimeoutSeconds: TimeInterval = 20
     /// After a launch the app is polled for until it is the frontmost app on iOS, or has a window on screen on
@@ -84,7 +83,7 @@ struct AppControl {
             )
         }
         desktop.hideOtherApps(except: app.bundleID, log: log)
-        desktop.bringToFront(pid: launched.pid)
+        desktop.activateApp(launched.pid)
         waitUntilMacAppHasWindow(app, pid: launched.pid, log: log)
         return launched.pid
     }
@@ -110,8 +109,8 @@ struct AppControl {
 
     private func hasWindowOnScreen(_ app: SessionApp) throws -> Bool {
         let output = try runMacUI(
-            ["tree", "--max-depth", "1"] + macUITargetArguments(for: app), timeoutSeconds: Self.macTreeTimeoutSeconds)
-        return try JSONDecoder().decode(MacUIWindowReport.self, from: output).window != nil
+            ["tree", "--max-depth", "1"] + macUITargetArguments(for: app), timeoutSeconds: MacUIDriver.toolTimeoutSeconds)
+        return try JSONDecoder().decode(TreeOutput.self, from: output).window != nil
     }
 
     /// Terminates the app recorded in the session. macui checks the process identity again, so a pid that
@@ -258,9 +257,4 @@ private struct MacUILaunchResult: Decodable {
         case pid
         case bundleID = "bundle_id"
     }
-}
-
-/// What `macui tree` reports about the window; absent while the app has none on screen.
-private struct MacUIWindowReport: Decodable {
-    let window: Frame?
 }

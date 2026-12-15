@@ -377,24 +377,24 @@ import Testing
 
     @Test func parsesFileAccessRowsOfTheGivenClientOnly() {
         let output = [
-            "kTCCServiceSystemPolicyAllFiles\t\(Self.macuiPath)\t0\t2026-12-15 16:18:50",
-            "kTCCServiceSystemPolicyRemovableVolumes\t\(Self.macuiPath)\t2\t2026-12-16 09:00:00",
-            "kTCCServiceSystemPolicyAllFiles\t/usr/local/libexec/mac-node/macui\t2\t2026-12-15 16:18:50",
-            "kTCCServiceAccessibility\t\(Self.macuiPath)\t2\t2026-12-15 16:18:50",
+            "kTCCServiceSystemPolicyAllFiles\t\(Self.macuiPath)\t2026-12-15 16:18:50",
+            "kTCCServiceSystemPolicyRemovableVolumes\t\(Self.macuiPath)\t2026-12-16 09:00:00",
+            "kTCCServiceSystemPolicyAllFiles\t/usr/local/libexec/mac-node/macui\t2026-12-15 16:18:50",
+            "kTCCServiceAccessibility\t\(Self.macuiPath)\t2026-12-15 16:18:50",
             "garbled line",
         ].joined(separator: "\n")
 
         let requests = DoctorProbe.parseFileAccessRequests(sqliteOutput: output, client: Self.macuiPath)
 
         #expect(requests == [
-            FileAccessRequest(service: "kTCCServiceSystemPolicyAllFiles", authValue: "0", lastModified: "2026-12-15 16:18:50"),
-            FileAccessRequest(service: "kTCCServiceSystemPolicyRemovableVolumes", authValue: "2", lastModified: "2026-12-16 09:00:00"),
+            FileAccessRequest(service: "kTCCServiceSystemPolicyAllFiles", lastModified: "2026-12-15 16:18:50"),
+            FileAccessRequest(service: "kTCCServiceSystemPolicyRemovableVolumes", lastModified: "2026-12-16 09:00:00"),
         ])
         #expect(DoctorProbe.parseFileAccessRequests(sqliteOutput: "", client: Self.macuiPath).isEmpty)
     }
 
     @Test func fileAccessRequestWarnsWithTheDateAndTheInternalDiskAdvice() {
-        let request = FileAccessRequest(service: "kTCCServiceSystemPolicyAllFiles", authValue: "0", lastModified: "2026-12-15 16:18:50")
+        let request = FileAccessRequest(service: "kTCCServiceSystemPolicyAllFiles", lastModified: "2026-12-15 16:18:50")
 
         let problems = DoctorEvaluation.evaluateFileAccessRequests([request])
 

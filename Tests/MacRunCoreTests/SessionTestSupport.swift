@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UICore
 
 @testable import MacRunCore
 
@@ -40,7 +41,7 @@ final class FakeDesktop: @unchecked Sendable {
     private let stateLock = NSLock()
     private var apps: [DesktopApp]
     private var stubbornPIDs: Set<Int32> = []
-    private var dialogs: [SystemDialog] = []
+    private var dialogs: [Frame] = []
     private let eventLog: EventLog
 
     init(apps: [DesktopApp] = [], eventLog: EventLog) {
@@ -50,7 +51,7 @@ final class FakeDesktop: @unchecked Sendable {
 
     func setApps(_ newApps: [DesktopApp]) { stateLock.withLock { apps = newApps } }
     func setStubbornPIDs(_ pids: Set<Int32>) { stateLock.withLock { stubbornPIDs = pids } }
-    func setSystemDialogs(_ newDialogs: [SystemDialog]) { stateLock.withLock { dialogs = newDialogs } }
+    func setSystemDialogs(_ newDialogs: [Frame]) { stateLock.withLock { dialogs = newDialogs } }
 
     var preparation: DesktopPreparation {
         DesktopPreparation(

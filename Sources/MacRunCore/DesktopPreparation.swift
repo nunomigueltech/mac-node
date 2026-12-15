@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import UICore
 
 /// A running app as the desktop shows it. `bundleID` is nil for a process without a bundle.
 struct DesktopApp: Equatable, Sendable {
@@ -9,14 +10,6 @@ struct DesktopApp: Equatable, Sendable {
     let bundleID: String?
     let isRegular: Bool
     let isHidden: Bool
-}
-
-/// A window of the system's permission and notification dialogs, which no app of ours owns.
-struct SystemDialog: Equatable, Sendable {
-    let x: Int
-    let y: Int
-    let width: Int
-    let height: Int
 }
 
 /// Clears builder's desktop for a macOS UI run: the other regular apps are hidden, never quit, and the app
@@ -28,7 +21,7 @@ struct DesktopPreparation: Sendable {
     static let systemDialogOwnerName = "UserNotificationCenter"
 
     var readApps: @Sendable () -> [DesktopApp]
-    var readSystemDialogs: @Sendable () -> [SystemDialog]
+    var readSystemDialogs: @Sendable () -> [Frame]
     var hideApp: @Sendable (Int32) -> Void
     /// Asks the app itself, not the list from `readApps`. An app that has exited counts as hidden.
     var isAppHidden: @Sendable (Int32) -> Bool
@@ -50,10 +43,6 @@ struct DesktopPreparation: Sendable {
         readSystemDialogs().forEach { log(Self.describeUnanswerableDialog($0)) }
     }
 
-    func bringToFront(pid: Int32) {
-        activateApp(pid)
-    }
-
     // MARK: Pure parts
 
     /// The regular apps that are not hidden yet, leaving out the app under test. Finder is one of them:
@@ -66,9 +55,9 @@ struct DesktopPreparation: Sendable {
         "Hid " + apps.map(describe).joined(separator: ", ")
     }
 
-    static func describeUnanswerableDialog(_ dialog: SystemDialog) -> String {
-        "A system dialog (\(systemDialogOwnerName)) is on builder's desktop at \(dialog.x),\(dialog.y) "
-            + "\(dialog.width)x\(dialog.height); mac-node cannot dismiss it, and clicks under it do not reach the app"
+    static func describeUnanswerableDialog(_ dialog: Frame) -> String {
+        "A system dialog (\(systemDialogOwnerName)) is on builder's desktop at \(Int(dialog.x)),\(Int(dialog.y)) "
+            + "\(Int(dialog.width))x\(Int(dialog.height)); mac-node cannot dismiss it, and clicks under it do not reach the app"
     }
 
     private static func describe(_ app: DesktopApp) -> String {
@@ -98,7 +87,7 @@ extension DesktopPreparation {
         }
     }
 
-    private static func readOnScreenSystemDialogs() -> [SystemDialog] {
+    private static func readOnScreenSystemDialogs() -> [Frame] {
         let windows =
             CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
         return windows.compactMap { window in
@@ -106,8 +95,7 @@ extension DesktopPreparation {
                 let boundsEntry = window[kCGWindowBounds as String] as? NSDictionary,
                 let bounds = CGRect(dictionaryRepresentation: boundsEntry as CFDictionary)
             else { return nil }
-            return SystemDialog(
-                x: Int(bounds.minX), y: Int(bounds.minY), width: Int(bounds.width), height: Int(bounds.height))
+            return Frame(x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height)
         }
     }
 }

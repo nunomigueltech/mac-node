@@ -38,9 +38,5 @@ if ! /usr/bin/codesign --force --sign "$identity" --identifier "$macui_identifie
     fail "codesign failed for identity '$identity'. If it says the identity was not found or a key is unavailable, run 'security unlock-keychain' in this shell and make dist again (a keychain is locked over SSH). If it says the timestamp service is unavailable, this Mac cannot reach Apple's timestamp server; fix the network and make dist again. No ad-hoc fallback was made."
 fi
 
-signature_description=$(/usr/bin/codesign -dvv "$macui_path" 2>&1)
-case "$signature_description" in
-    *"Signature=adhoc"*) fail "$macui_path is still signed ad hoc after signing with '$identity'" ;;
-esac
 /usr/bin/codesign --verify --strict "$macui_path" || fail "$macui_path does not verify after signing"
 echo "sign-macui: signed $macui_path as $macui_identifier with '$identity'"

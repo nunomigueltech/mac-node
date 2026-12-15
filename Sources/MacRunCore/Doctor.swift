@@ -1,4 +1,5 @@
 import Foundation
+import UICore
 
 public enum DoctorStatus: String, Encodable, Sendable {
     case pass
@@ -245,17 +246,18 @@ public struct Doctor: Sendable {
     }
 
     private func checkMacUIPermissions() -> DoctorCheck {
+        let macuiPath = Result { try DoctorProbe.readMacUIPath() }
         var problems = gathering {
-            DoctorEvaluation.evaluateMacUIPermissions(try DoctorProbe.readMacUIPermissions(prompting: isInteractive))
+            DoctorEvaluation.evaluateMacUIPermissions(try DoctorProbe.readMacUIPermissions(of: try macuiPath.get(), prompting: isInteractive))
         }
         var signatureDescription = ""
         problems += gathering {
-            let signature = try DoctorProbe.readMacUISignature(of: try DoctorProbe.readMacUIPath())
+            let signature = try DoctorProbe.readMacUISignature(of: try macuiPath.get())
             signatureDescription = DoctorEvaluation.describeMacUISignature(signature)
             return DoctorEvaluation.evaluateMacUISignature(signature)
         }
         problems += gathering {
-            DoctorEvaluation.evaluateFileAccessRequests(try DoctorProbe.readFileAccessRequests(of: try DoctorProbe.readMacUIPath()))
+            DoctorEvaluation.evaluateFileAccessRequests(try DoctorProbe.readFileAccessRequests(of: try macuiPath.get()))
         }
         return DoctorCheck(
             name: "macui-permissions",
@@ -652,7 +654,7 @@ enum DoctorEvaluation {
         ]
     }
 
-    static func evaluateDesktop(apps: [DesktopApp], systemDialogs: [SystemDialog]) -> [DoctorProblem] {
+    static func evaluateDesktop(apps: [DesktopApp], systemDialogs: [Frame]) -> [DoctorProblem] {
         var problems: [DoctorProblem] = []
         let visibleApps = DesktopPreparation.chooseAppsToHide(from: apps, keeping: DesktopPreparation.finderBundleID)
         if !visibleApps.isEmpty {
@@ -666,7 +668,7 @@ enum DoctorEvaluation {
         if !systemDialogs.isEmpty {
             problems.append(
                 .warn(
-                    "A system dialog is on builder's desktop; someone at the Mac must answer it",
+                    systemDialogs.map(DesktopPreparation.describeUnanswerableDialog).joined(separator: "; "),
                     fix: "Answer the dialog over Screen Sharing; mac-node never clicks it."))
         }
         return problems

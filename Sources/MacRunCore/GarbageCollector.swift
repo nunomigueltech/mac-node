@@ -219,7 +219,7 @@ public struct GarbageCollector: Sendable {
             let isSessionLive =
                 LockAcquisition.isHeldWithoutCreatingFile(sessions.sessionLock(for: id))
                 || (status != nil && status?.state != .ended)
-            let path = "\(MacTestPaths.sessionStagesFolderName)/\(id)"
+            let path = MacTestPaths.sessionStageRelativePath(id: id.rawValue)
             return SessionStageSnapshot(
                 sessionID: id.rawValue, bytes: try stageDeletion?.allocatedSize(of: path) ?? 0, isSessionLive: isSessionLive)
         }

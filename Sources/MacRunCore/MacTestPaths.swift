@@ -43,8 +43,12 @@ public struct MacTestPaths: Sendable {
 
     /// Where the files of a session that `macui` or the app touch live, on the internal disk.
     public func sessionStageDirectory(id: String) -> URL {
-        stageRoot.appending(path: Self.sessionStagesFolderName, directoryHint: .isDirectory)
-            .appending(path: id, directoryHint: .isDirectory)
+        stageRoot.appending(path: Self.sessionStageRelativePath(id: id), directoryHint: .isDirectory)
+    }
+
+    /// The session's stage folder relative to `stageRoot`, the form `ConfinedDeletion` takes.
+    public static func sessionStageRelativePath(id: String) -> String {
+        "\(sessionStagesFolderName)/\(id)"
     }
 
     public func workspaceDirectory(id: String) -> URL {

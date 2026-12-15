@@ -97,6 +97,7 @@ struct DeadSessionSweeper {
         return true
     }
 
+    /// A dead keeper's app copy is freed now, not only by the nightly gc: the next session start or reap needs the space.
     private func deleteInternalFiles(of id: SessionID) {
         do {
             try store.deleteInternalFiles(of: id)

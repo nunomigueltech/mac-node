@@ -292,7 +292,7 @@ struct GarbageCollectionPlanner {
 
     private mutating func planSessionStagesOfEndedSessions() {
         for sessionStage in snapshot.sessionStages where !sessionStage.isSessionLive {
-            let path = "\(MacTestPaths.sessionStagesFolderName)/\(sessionStage.sessionID)"
+            let path = MacTestPaths.sessionStageRelativePath(id: sessionStage.sessionID)
             delete(
                 .sessionStageOfEndedSession, path, root: .stage, bytes: sessionStage.bytes,
                 "its session is ended or gone")

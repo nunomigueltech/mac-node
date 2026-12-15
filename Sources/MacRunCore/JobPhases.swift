@@ -133,7 +133,7 @@ extension JobExecution {
         let builtXctestrun = try buildForTesting(project)
         let targets = try TestPlanning.testTargets(fromXctestrun: Data(contentsOf: builtXctestrun))
         let onlyTesting = try TestPlanning.onlyTesting(kind: kind, targets: targets, only: request.only)
-        let xctestrun = runsFromStage(kind) ? try stageTestProducts(forXctestrun: builtXctestrun) : builtXctestrun
+        let xctestrun = isMacUITestRun(kind) ? try stageTestProducts(forXctestrun: builtXctestrun) : builtXctestrun
 
         let testLock = try acquireLock(testResourceLocks())
         defer { testLock.release() }
