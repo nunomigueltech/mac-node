@@ -980,6 +980,26 @@ struct StatusCommandTests {
 
         #expect(try fixture.json(["status"])["memory_pressure"] is NSNull)
     }
+
+    @Test func reportsInternalDiskFreeBytesAndNoStageBytesWithoutStages() throws {
+        let fixture = try Fixture()
+
+        let output = try fixture.json(["status"])
+
+        #expect((output["internal_disk_free_bytes"] as? Int ?? 0) > 0)
+        #expect(output["stage_bytes"] as? Int == 0)
+    }
+
+    @Test func reportsTheAllocatedBytesOfAllStages() throws {
+        let fixture = try Fixture()
+        let stage = fixture.paths.stageRoot.appending(path: "aaaaaaaaaaaaaaaa", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+        try Data(repeating: 1, count: 100_000).write(to: stage.appending(path: "product"))
+
+        let output = try fixture.json(["status"])
+
+        #expect((output["stage_bytes"] as? Int ?? 0) >= 100_000)
+    }
 }
 
 struct SimsSetupCommandTests {

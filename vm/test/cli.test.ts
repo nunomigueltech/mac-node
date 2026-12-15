@@ -262,6 +262,8 @@ describe("status", () => {
       xcode_version: "26.1",
       wifi: { rssi_dbm: -25, noise_dbm: -90, transmit_rate_mbps: 2401 },
       memory_pressure: "normal",
+      internal_disk_free_bytes: 104_000_000_000,
+      stage_bytes: 700_000,
     };
     const { exitCode, out } = await run(["status"], { status: () => status });
     assert.equal(exitCode, 0);
@@ -270,6 +272,7 @@ describe("status", () => {
     assert.ok(out.includes("Queue: 1 job"));
     assert.ok(out.includes("  20260101-000001-abcdef waiting_for_lock: Waiting for mac-desktop"));
     assert.ok(out.includes("Disk free: 123.4 GB"));
+    assert.ok(out.includes("Internal disk: 104.0 GB free, test stages 700.0 kB"));
     assert.ok(out.includes("Xcode: 26.1"));
     assert.ok(out.includes("Wi-Fi: RSSI -25 dBm, 2401 Mbit/s"));
     assert.ok(out.includes("Memory pressure: normal"));
@@ -291,6 +294,11 @@ describe("status", () => {
   it("reportsUnreadableMemoryPressureAsUnknown", async () => {
     const { out } = await run(["status"]);
     assert.ok(out.includes("Memory pressure: unknown"));
+  });
+
+  it("omitsTheInternalDiskLineWhenMacRunDoesNotReportIt", async () => {
+    const { out } = await run(["status"]);
+    assert.ok(!out.some((line) => line.startsWith("Internal disk:")));
   });
 
   it("reportsNoWifiAsNotConnected", async () => {
@@ -332,6 +340,15 @@ describe("gc", () => {
     });
     assert.equal(exitCode, 0);
     assert.deepEqual(gcCalls, [{ isDryRun: true, schedule: "nightly", goneWorkspaceIds: ["0123456789abcdef"] }]);
+  });
+
+  it("printsStageActionsWithTheStagePrefix", async () => {
+    const stageAction = { rule: "stale-stage", root: "stage", path: "0123456789abcdef", bytes: 700_000, action: "delete", reason: "unused for 9 days" };
+    const { out } = await run(["gc", "--dry-run"], {
+      workspaces: twoWorkspaces,
+      gc: () => ({ ...gcResult, actions: [...gcResult.actions, stageAction] }),
+    });
+    assert.ok(out.includes("DELETE stale-stage stage/0123456789abcdef (700.0 kB): unused for 9 days"));
   });
 
   it("printsActionsReportsTotalsAndFreeSpace", async () => {

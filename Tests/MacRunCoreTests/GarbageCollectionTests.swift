@@ -37,11 +37,21 @@ private func makeWorkspace(
 private func makeSnapshot(
     schedule: GarbageCollectionSchedule = .regular, freeBytes: Int = plentyOfFreeBytes,
     goneWorkspaceIDs: [String] = [], workspaces: [WorkspaceSnapshot] = [],
-    packageFolders: [PackageFolderSnapshot] = [], isBuildLockHeld: Bool = false, records: [RecordSnapshot] = []
+    packageFolders: [PackageFolderSnapshot] = [], isBuildLockHeld: Bool = false, records: [RecordSnapshot] = [],
+    stages: [StageSnapshot] = []
 ) -> GarbageCollectionSnapshot {
     GarbageCollectionSnapshot(
         now: now, schedule: schedule, freeBytes: freeBytes, goneWorkspaceIDs: goneWorkspaceIDs,
-        workspaces: workspaces, packageFolders: packageFolders, isBuildLockHeld: isBuildLockHeld, records: records)
+        workspaces: workspaces, packageFolders: packageFolders, isBuildLockHeld: isBuildLockHeld, records: records,
+        stages: stages)
+}
+
+private func makeStage(
+    _ id: String = "aaaaaaaaaaaaaaaa", bytes: Int = 700, lastUsedDaysAgo: Double? = 1, isJobLockHeld: Bool = false
+) -> StageSnapshot {
+    StageSnapshot(
+        workspaceID: id, bytes: bytes, lastUsedAt: lastUsedDaysAgo.map(daysAgo) ?? .distantPast,
+        isJobLockHeld: isJobLockHeld)
 }
 
 private func plan(_ snapshot: GarbageCollectionSnapshot) -> GarbageCollectionPlan {
@@ -336,5 +346,78 @@ private extension GarbageCollectionPlan {
         #expect(Set(object.keys) == ["rule", "path", "bytes", "action", "reason"])
         #expect(object["rule"] as? String == "old-records")
         #expect(object["action"] as? String == "delete")
+    }
+}
+
+@Suite struct StageRuleTests {
+    @Test func deletesTheStageOfAWorkspaceDeletedInThisPlan() {
+        let result = plan(
+            makeSnapshot(
+                workspaces: [makeWorkspace(lastUsedDaysAgo: 30)], stages: [makeStage(lastUsedDaysAgo: 0)]))
+
+        #expect(result.paths(.delete, rule: .stageOfRemovedWorkspace) == ["aaaaaaaaaaaaaaaa"])
+        #expect(result.actions.last?.root == .stage)
+    }
+
+    @Test func deletesTheStageOfAWorkspaceWhoseFolderIsGone() {
+        let result = plan(makeSnapshot(stages: [makeStage("bbbbbbbbbbbbbbbb", lastUsedDaysAgo: 0)]))
+
+        #expect(result.paths(.delete, rule: .stageOfRemovedWorkspace) == ["bbbbbbbbbbbbbbbb"])
+        #expect(result.actions.first?.reason == "its workspace folder no longer exists")
+    }
+
+    @Test func deletesAStageUnusedForMoreThanSevenDays() {
+        let result = plan(
+            makeSnapshot(
+                workspaces: [makeWorkspace()],
+                stages: [makeStage(lastUsedDaysAgo: 8), makeStage("bbbbbbbbbbbbbbbb", lastUsedDaysAgo: 6)]))
+        let staleOnly = makeSnapshot(workspaces: [makeWorkspace(), makeWorkspace("bbbbbbbbbbbbbbbb")], stages: [makeStage("bbbbbbbbbbbbbbbb", lastUsedDaysAgo: 6)])
+
+        #expect(result.paths(.delete, rule: .staleStage) == ["aaaaaaaaaaaaaaaa"])
+        #expect(plan(staleOnly).actions.isEmpty)
+    }
+
+    @Test func treatsAStageWithoutALastUsedMarkerAsStale() {
+        let result = plan(makeSnapshot(workspaces: [makeWorkspace()], stages: [makeStage(lastUsedDaysAgo: nil)]))
+
+        #expect(result.paths(.delete, rule: .staleStage) == ["aaaaaaaaaaaaaaaa"])
+    }
+
+    @Test func plansAStageOnceWhenBothRulesApply() {
+        let result = plan(makeSnapshot(stages: [makeStage(lastUsedDaysAgo: 30)]))
+
+        #expect(result.actions.map(\.rule) == [.stageOfRemovedWorkspace])
+    }
+
+    @Test func skipsAStageWhoseWorkspaceLockIsHeld() {
+        let result = plan(
+            makeSnapshot(workspaces: [makeWorkspace()], stages: [makeStage(lastUsedDaysAgo: 30, isJobLockHeld: true)]))
+
+        #expect(result.paths(.delete).isEmpty)
+        #expect(result.paths(.skip, rule: .staleStage) == ["aaaaaaaaaaaaaaaa"])
+        #expect(result.actions.first?.reason == "a job holds the workspace lock")
+    }
+
+    @Test func doesNotCountStageBytesAsFreedSpaceOnTheBuildVolume() {
+        let result = plan(
+            makeSnapshot(freeBytes: 1_000, stages: [makeStage(bytes: 5_000, lastUsedDaysAgo: 30)]))
+
+        #expect(result.paths(.delete).count == 1)
+        #expect(result.estimatedFreeBytesAfter == 1_000)
+    }
+
+    @Test func encodesTheRootOnlyForStageActions() throws {
+        let stageAction = PlannedAction(
+            rule: .staleStage, root: .stage, path: "aaaaaaaaaaaaaaaa", bytes: 5, decision: .delete, reason: "unused")
+        let recordAction = PlannedAction(rule: .oldRecords, path: "jobs/x", bytes: 5, decision: .delete, reason: "old")
+
+        let stageJSON = try #require(
+            JSONSerialization.jsonObject(with: ContractJSON.makeEncoder().encode(stageAction)) as? [String: Any])
+        let recordJSON = try #require(
+            JSONSerialization.jsonObject(with: ContractJSON.makeEncoder().encode(recordAction)) as? [String: Any])
+
+        #expect(Set(stageJSON.keys) == ["rule", "root", "path", "bytes", "action", "reason"])
+        #expect(stageJSON["root"] as? String == "stage")
+        #expect(!recordJSON.keys.contains("root"))
     }
 }

@@ -5,8 +5,8 @@ import Testing
 
 private let gigabyte = 1_000_000_000
 
-private func stage(_ id: String, gigabytes: Int, ageRank: Int) -> OtherStage {
-    OtherStage(
+private func stage(_ id: String, gigabytes: Int, ageRank: Int) -> StageUsage {
+    StageUsage(
         workspaceID: id, bytes: gigabytes * gigabyte, lastUsedAt: Date(timeIntervalSince1970: Double(ageRank) * 1_000))
 }
 
@@ -52,7 +52,7 @@ private func stage(_ id: String, gigabytes: Int, ageRank: Int) -> OtherStage {
     }
 
     @Test func unusedStageCountsAsOldest() {
-        let neverUsed = OtherStage(workspaceID: "never", bytes: 4 * gigabyte, lastUsedAt: .distantPast)
+        let neverUsed = StageUsage(workspaceID: "never", bytes: 4 * gigabyte, lastUsedAt: .distantPast)
 
         let plan = TestStagePlanner.plan(
             productBytes: 4 * gigabyte, currentStageBytes: 0, freeBytes: 22 * gigabyte,

@@ -98,7 +98,10 @@ public struct GarbageCollector: Sendable {
         defer { heldGCLock.release() }
 
         let deletion = try ConfinedDeletion.macTestRoot(paths.root)
-        if !isDryRun { try deletion.emptyTrash() }
+        if !isDryRun {
+            try deletion.emptyTrash()
+            try emptyStageTrash()
+        }
 
         let freeBytesBefore = try readFreeBytes(paths.root)
         let snapshot = try readSnapshot(
@@ -115,6 +118,7 @@ public struct GarbageCollector: Sendable {
         } else {
             actions = try carryOut(plan.actions, using: deletion)
             try deletion.emptyTrash()
+            try emptyStageTrash()
             freeBytesAfter = try readFreeBytes(paths.root)
         }
 
@@ -135,7 +139,17 @@ public struct GarbageCollector: Sendable {
             workspaces: try readWorkspaces(deletion: deletion, liveSessionAppPaths: readLiveSessionAppPaths(sessions)),
             packageFolders: try schedule == .weekly ? readPackageFolders(deletion: deletion) : [],
             isBuildLockHeld: isLockHeld(LockTable(paths: paths).lock(for: .build)),
-            records: try readJobRecords(deletion: deletion) + readSessionRecords(sessions, deletion: deletion))
+            records: try readJobRecords(deletion: deletion) + readSessionRecords(sessions, deletion: deletion),
+            stages: try readStages())
+    }
+
+    private func readStages() throws -> [StageSnapshot] {
+        let locks = LockTable(paths: paths)
+        return try StageFolders.read(in: paths.stageRoot).map { usage in
+            StageSnapshot(
+                workspaceID: usage.workspaceID, bytes: usage.bytes, lastUsedAt: usage.lastUsedAt,
+                isJobLockHeld: isLockHeld(locks.workspaceLock(workspaceID: usage.workspaceID)))
+        }
     }
 
     private func readWorkspaces(deletion: ConfinedDeletion, liveSessionAppPaths: [String]) throws -> [WorkspaceSnapshot] {
@@ -234,6 +248,11 @@ public struct GarbageCollector: Sendable {
 
     // MARK: Carrying out
 
+    private func emptyStageTrash() throws {
+        guard FileManager.default.fileExists(atPath: paths.stageRoot.path(percentEncoded: false)) else { return }
+        try ConfinedDeletion.stageRoot(paths.stageRoot).emptyTrash()
+    }
+
     private func carryOut(_ actions: [PlannedAction], using deletion: ConfinedDeletion) throws -> [PlannedAction] {
         try actions.map { action in
             let outcome = action.decision == .delete ? performDeletion(action, using: deletion) : action
@@ -242,9 +261,11 @@ public struct GarbageCollector: Sendable {
         }
     }
 
-    /// Holds the workspace's job lock (or the build lock for the package wipe) for the whole deletion.
-    private func performDeletion(_ action: PlannedAction, using deletion: ConfinedDeletion) -> PlannedAction {
+    /// Holds the workspace's job lock (or the build lock for the package wipe) for the whole deletion. A stage
+    /// action deletes in the stage root; everything else deletes in the mac-test root.
+    private func performDeletion(_ action: PlannedAction, using macTestDeletion: ConfinedDeletion) -> PlannedAction {
         do {
+            let deletion = action.root == .stage ? try ConfinedDeletion.stageRoot(paths.stageRoot) : macTestDeletion
             var heldLock: HeldLock?
             if let lock = lockToHold(for: action) {
                 guard let acquired = try LockAcquisition.tryAcquire(lock, holder: nil) else {
@@ -269,6 +290,8 @@ public struct GarbageCollector: Sendable {
             return LockTable(paths: paths).workspaceLock(workspaceID: String(workspaceID))
         case .packagesWipe:
             return LockTable(paths: paths).lock(for: .build)
+        case .stageOfRemovedWorkspace, .staleStage:
+            return LockTable(paths: paths).workspaceLock(workspaceID: action.path)
         case .oldRecords:
             return nil
         }
@@ -288,7 +311,7 @@ public struct GarbageCollector: Sendable {
     // MARK: gc.log
 
     private func describe(_ action: PlannedAction) -> String {
-        "\(timestamp()) \(action.decision.rawValue) rule=\(action.rule.rawValue) path=\(action.path) "
+        "\(timestamp()) \(action.decision.rawValue) rule=\(action.rule.rawValue) path=\(action.displayPath) "
             + "bytes=\(action.bytes) reason=\(action.reason)"
     }
 

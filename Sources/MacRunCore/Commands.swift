@@ -317,7 +317,9 @@ struct MacRun {
             diskFreeBytes: try GarbageCollector.readFreeDiskBytes(of: paths.root),
             xcodeVersion: readXcodeVersion(),
             wifi: readWifiStatus(),
-            memoryPressure: readMemoryPressure()
+            memoryPressure: readMemoryPressure(),
+            internalDiskFreeBytes: try InternalDisk.readFreeBytes(stageRoot: paths.stageRoot),
+            stageBytes: try InternalDisk.readStageBytes(stageRoot: paths.stageRoot)
         )
     }
 
@@ -661,6 +663,8 @@ struct StatusOutput: Encodable {
     let xcodeVersion: String?
     let wifi: WifiStatus?
     let memoryPressure: MemoryPressure?
+    let internalDiskFreeBytes: Int
+    let stageBytes: Int
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
@@ -671,6 +675,8 @@ struct StatusOutput: Encodable {
         try container.encode(xcodeVersion, forKey: .xcodeVersion)  // null when xcodebuild fails, never omitted
         try container.encode(wifi, forKey: .wifi)  // null without an associated Wi-Fi interface, never omitted
         try container.encode(memoryPressure, forKey: .memoryPressure)  // null when the sysctl is unreadable, never omitted
+        try container.encode(internalDiskFreeBytes, forKey: .internalDiskFreeBytes)
+        try container.encode(stageBytes, forKey: .stageBytes)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -678,6 +684,8 @@ struct StatusOutput: Encodable {
         case diskFreeBytes = "disk_free_bytes"
         case xcodeVersion = "xcode_version"
         case memoryPressure = "memory_pressure"
+        case internalDiskFreeBytes = "internal_disk_free_bytes"
+        case stageBytes = "stage_bytes"
     }
 }
 

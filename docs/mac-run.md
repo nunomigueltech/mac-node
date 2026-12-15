@@ -107,7 +107,7 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 | `--only` | no | none | repeatable; `Target`, `Target/Class` or `Target/Class/method`. Overrides what `--kind` would select |
 | `--include-performance` | no | off | flag, takes no value |
 | `--client` | no | `agent` | `agent` or `ci` |
-| `--lock-wait-seconds` | no | 1200 | whole number 0 to 7200 |
+| `--lock-wait-seconds` | no | 1200 | whole number 0 to 7200. One budget for all of the job's lock waits, counted from submission (see Resources and locking) |
 
 `--kind package` runs `swift test` and requires `--platform macos` and none of `--workspace-file`, `--project`, `--scheme`, `--device`, `--only` (all 65). It passes `--parallel` because SwiftPM writes XCTest results to `--xunit-output` only in parallel mode; Swift Testing results go to `xunit-swift-testing.xml` next to it.
 
@@ -225,7 +225,9 @@ Output:
   "disk_free_bytes": 999787929600,
   "xcode_version": "Xcode 27.2",
   "wifi": { "rssi_dbm": -25, "noise_dbm": -95, "transmit_rate_mbps": 2401.0 },
-  "memory_pressure": "normal"
+  "memory_pressure": "normal",
+  "internal_disk_free_bytes": 104000000000,
+  "stage_bytes": 700000
 }
 ```
 
@@ -236,6 +238,8 @@ Output:
 - `xcode_version` (string or `null`): first line of `/usr/bin/xcodebuild -version`; `null` if it fails.
 - `wifi` (object or `null`): signal of the Mac's Wi-Fi interface from CoreWLAN, in dBm and Mbit/s; `null` when there is no Wi-Fi interface or it is not associated.
 - `memory_pressure` (string or `null`): the kernel's memory pressure level, read from the sysctl `kern.memorystatus_vm_pressure_level`: `normal` (green), `warning` (yellow) or `critical` (red). `null` when the sysctl cannot be read or reports an unknown level.
+- `internal_disk_free_bytes` (integer): space available on the internal disk, read from the volume of the stage root, or of builder's home folder while the stage root does not exist.
+- `stage_bytes` (integer): allocated size of all test stages together; 0 when there are none (see The test stage).
 
 ### `sims-setup`
 
@@ -381,7 +385,7 @@ Read-only. It takes no options and lists every workspace folder whose `meta.json
 
 ### `gc [--dry-run] [--nightly | --weekly] [--gone-workspace <id>]...`
 
-Deletes what the Mac no longer needs, so the volume keeps its free space. The VM runs it on a schedule (see below); an agent can also call it. All deletion goes through one routine (see The confined delete routine).
+Deletes what the Mac no longer needs, so the volume keeps its free space. The VM runs it on a schedule (see below); an agent can also call it. All deletion goes through one routine (see The confined delete routine), under the mac-test root and, for test stages, the stage root.
 
 | Option | Meaning |
 | --- | --- |
@@ -405,6 +409,13 @@ The regular rules run on every schedule, in this order:
 4. `low-disk-derived-data`: while the estimated free space is below 150 GB (150 * 10^9 bytes), delete the `DerivedData` folder of the remaining workspaces, least recently used first, until the estimate reaches 150 GB. The estimate counts what the earlier rules free. A workspace whose `DerivedData` was already wiped is not counted twice.
 5. `old-records`: delete job folders under `jobs/` and session folders under `sessions/` that ended more than 14 days ago. A job has ended when its state is terminal and its `runner.lock` is not held; a session when its state is `ended` and its `session.lock` is not held. The age is the `updated_at` of its state. A record that is not ended, or whose state cannot be read, is never deleted.
 
+Then, on every schedule, the rules for test stages (see The test stage), which delete in the stage root on the internal disk. Their paths are the workspace id, and their JSON actions carry `"root": "stage"`:
+
+6. `stage-of-removed-workspace`: delete the stage of a workspace that an earlier rule of this plan deletes, or whose folder under `workspaces/` no longer exists.
+7. `stale-stage`: delete a stage unused for more than 7 days (the same limit as `stale-workspace`). Its last use is the modification time of its `.last-used` file; a stage without that file counts as never used.
+
+A stage is planned by at most one of the two rules. Stage bytes are on another disk, so they do not count toward the estimate of free space. A stage is deleted under its workspace's `.job.lock`, taken without waiting; if a job holds it, the action is a `skip` (reason `a job holds the workspace lock`).
+
 Any deletion inside a workspace (the workspace itself, its `DerivedData` or a `results` folder) takes that workspace's `.job.lock` without waiting and holds it for the whole deletion; if a job holds it, the action is a `skip` (reason `a job holds the workspace lock`). A workspace that a live session uses (a session that is not ended whose keeper runs or is still starting, with its app inside that workspace) is also skipped. Records are deleted without a lock because the rule only touches ended ones.
 
 `client: ci` marks a workspace as one the CI owns: `workspace-init --client ci`, usually passed by CI. `--gone-workspace` never deletes a `ci` workspace (it skips it); the stale, results, low-disk and nightly rules still apply to it. `<root>/ci/` is never touched by gc at all, at any depth, and is never emptied.
@@ -427,8 +438,8 @@ Any deletion inside a workspace (the workspace itself, its `DerivedData` or a `r
 }
 ```
 
-- `rule` is one of `gone-workspace`, `stale-workspace`, `old-results`, `ci-derived-data`, `packages-wipe`, `low-disk-derived-data`, `old-records`.
-- `path` is relative to the root. For `packages-wipe` it names the package folder whose contents are deleted. `bytes` is the allocated size, measured without following links.
+- `rule` is one of `gone-workspace`, `stale-workspace`, `old-results`, `ci-derived-data`, `packages-wipe`, `low-disk-derived-data`, `old-records`, `stage-of-removed-workspace`, `stale-stage`.
+- `path` is relative to the mac-test root, or, for an action with `"root": "stage"` (the field is absent otherwise), to the stage root. For `packages-wipe` it names the package folder whose contents are deleted. `bytes` is the allocated size, measured without following links.
 - `action` is `delete` or `skip`. In a real run an action that could not be carried out (a lock was taken meanwhile, a deletion failed) is reported as a `skip` with the reason, and gc goes on with the next one.
 - `free_bytes_before` and `free_bytes_after` are the space available on the volume of the root. In a dry run `free_bytes_after` is an estimate: `free_bytes_before` plus the bytes of the `delete` actions.
 - `reports` is empty except with `--weekly`. It measures (bytes and number of direct entries; a missing folder is 0) four folders of builder's home and deletes nothing in them: `diagnostic-reports` (`~/Library/Logs/DiagnosticReports`), `xctest-devices` (`~/Library/Developer/XCTestDevices`), `xcode-derived-data` (`~/Library/Developer/Xcode/DerivedData`) and `coresimulator-caches` (`~/Library/Developer/CoreSimulator/Caches`). `path` is absolute here.
@@ -449,6 +460,8 @@ All of gc's deletion is one routine, `ConfinedDeletion` (the files `<root>/drain
 - It then empties `.trash` one descriptor-relative step at a time: entries are classified with `fstatat(AT_SYMLINK_NOFOLLOW)`, directories are opened with `O_NOFOLLOW` and emptied before `unlinkat(AT_REMOVEDIR)`, everything else, links included, is unlinked without being followed. `removefile(3)` is not used.
 - Every real run empties `.trash` first (leftovers of a crashed run) and again at the end. A dry run does neither.
 
+The stage root has its own instance of the routine with the same walk, rename and emptying; only its protected names differ: `.trash` is off limits and no folder is protected, because its entries are the workspace folders themselves. This is the one place outside `/Volumes/Build` where `mac-run` deletes. The owner approved the exception: a UI test runner built on the external volume asks macOS for access to a removable volume and hangs until someone answers, so macOS UI test products run from a copy on the internal disk (see The test stage), and that copy has to be pruned there. A real run empties the stage root's `.trash` at the same times as the mac-test one.
+
 The weekly reports measure sizes with the same no-follow walk, from builder's home.
 
 #### gc.log
@@ -458,10 +471,11 @@ The weekly reports measure sizes with the same no-follow walk, from builder's ho
 ```
 2026-01-31T03:00:01Z delete rule=stale-workspace path=workspaces/1a2b3c4d5e6f7a8b bytes=12000000000 reason=unused for 9 days
 2026-01-31T03:00:02Z skip rule=old-results path=workspaces/0123456789abcdef/results/20260101-101010-abcdef bytes=4096 reason=a job holds the workspace lock
+2026-01-31T03:00:02Z delete rule=stale-stage path=stage/0123456789abcdef bytes=700000 reason=unused for 9 days
 2026-01-31T03:00:03Z gc finished schedule=nightly dry_run=false deleted=1 skipped=1 freed_bytes=12000000000
 ```
 
-A dry run writes only the summary line. `freed_bytes` is the sum of the `delete` actions. `doctor`'s `last-cleanup` check looks for a `schedule=nightly dry_run=false` line.
+Stage actions are logged with the path `stage/<workspace-id>`. A dry run writes only the summary line. `freed_bytes` is the sum of the `delete` actions. `doctor`'s `last-cleanup` check looks for a `schedule=nightly dry_run=false` line.
 
 #### Locking
 
@@ -511,7 +525,7 @@ Checks that the Mac is set up as the install expects and reports every check; th
 }
 ```
 
-`status` is `pass`, `warn`, `fail` or `skip` (a check that does not apply: only `ssd-temperature` when `smartctl` is not installed). `fix` says what to do and is the empty string for a pass. The checks, in this order: `mac-ip`, `build-volume`, `folders`, `console-user`, `screen-awake`, `display`, `automation-mode`, `wifi`, `xcode`, `ios-runtime`, `simulators`, `installed-tools`, `macui-permissions`, `authorized-key`, `ssd-temperature`, `memory-pressure`, `free-disk`, `last-cleanup`, `drain`.
+`status` is `pass`, `warn`, `fail` or `skip` (a check that does not apply: only `ssd-temperature` when `smartctl` is not installed). `fix` says what to do and is the empty string for a pass. The checks, in this order: `mac-ip`, `build-volume`, `folders`, `console-user`, `screen-awake`, `display`, `automation-mode`, `wifi`, `xcode`, `ios-runtime`, `simulators`, `installed-tools`, `macui-permissions`, `authorized-key`, `ssd-temperature`, `memory-pressure`, `free-disk`, `internal-disk`, `last-cleanup`, `drain`. `internal-disk` passes with `<free> free on the internal disk; test stages use <total>` and warns when the internal disk has less than 20 GB free (the floor of the test stage), with a fix that names what to free and `mac-test gc`.
 
 Doctor only reads the system: it never runs `simctl` and never talks to CoreSimulator (the runtimes and the device set are found on disk), and changes nothing except a short-lived probe file `.doctor-probe` in the root, created and removed to see that the volume is writable. `--interactive` additionally asks `macui` to prompt for its Accessibility and Screen Recording permissions; run it only at the Mac's console.
 
@@ -644,6 +658,10 @@ The session's state records the app's path, bundle identifier, executable and, o
   ci/            (never touched by gc)
 /Volumes/Build/sims/
   Devices/       (builder's simulator device set; not under <root>, see Simulator pool)
+~/Library/Caches/mac-node/stage/      (the stage root, on the internal disk; see The test stage)
+  <workspace-id>/
+    <product folder>/  <name>.xctestrun  .last-used
+  .trash/        (gc and eviction move what they delete here, then empty it)
 ```
 
 All files are written atomically as JSON with sorted keys and ISO 8601 dates. Clients should read through `mac-run`, not these files.
@@ -735,11 +753,22 @@ Locks are flock files under `locks/` (the kernel drops them when a process dies)
 - For the test phase the job releases `build` and takes `mac-desktop` (every macOS `xcodebuild` test kind) or a free `sim-slot` (iOS simulator).
 - A job never holds two global resources at once. (`sims-setup` is the exception: it holds both sim slots.)
 - A UI session keeper holds one global resource for the whole session (`mac-desktop` or a `sim-slot`), without waiting for it (see UI sessions, Locks). A job and a session therefore exclude each other on `mac-desktop` and on a slot.
-- A job that cannot get a lock waits up to `lock_wait_seconds`, setting its message to `Waiting for <lock>: <client> job <id> since HH:MM…` (naming the current holder), then ends with outcome `lock_timeout`.
+- A job that cannot get a lock polls for it, setting its message to `Waiting for <lock>: <client> job <id> since HH:MM…` (naming the current holder). The wait is one budget: every lock the job takes (the workspace lock, `build`, then `mac-desktop` or a `sim-slot`) shares the deadline `submitted_at + lock_wait_seconds`, so time spent waiting for one lock, or queued before the runner started, is not available to the next. When the deadline has passed, the job ends with outcome `lock_timeout`.
 - Performance tests (test names containing `Performance`) are skipped unless `--include-performance` is given.
 - macOS UI and `all` test kinds run serially (no parallel testing); macOS unit tests may run in parallel. iOS simulator tests always run serially (`-parallel-testing-enabled NO`): parallel testing would clone the destination into `~/Library/Developer/XCTestDevices`, outside the simulator pool.
 - An iOS test job holds its sim slot for the whole test phase, and runs on a simulator copy that the pool creates after the slot is taken and removes before the slot is released (see Simulator pool).
 - xcodebuild runs with signing overridden: macOS ad-hoc (`CODE_SIGN_IDENTITY=-`, manual style, empty team and provisioning profile), iOS simulator `CODE_SIGNING_ALLOWED=NO`.
+
+## The test stage
+
+A macOS UI test runner built into `DerivedData` on `/Volumes/Build` asks macOS for access to a removable volume once per build and hangs until someone answers. A runner copied to the internal disk does not ask. So for macOS `ui` and `all` test jobs, the runner copies the test products to a stage and runs the tests from there. Unit and package tests and iOS simulator tests run in place.
+
+- Where: `~/Library/Caches/mac-node/stage/<workspace-id>/`, one stage per workspace. It holds the product folders that the `.xctestrun` names (for example `Debug/`), the `.xctestrun`, and an empty `.last-used` file whose modification time is the stage's last use.
+- When: after the build, inside the job's workspace lock. Both the test enumeration and `test-without-building` use the staged `.xctestrun`.
+- Kept and synced: the stage stays after the job and the next job updates it with Homebrew `rsync -a --delete --delete-excluded`, so unchanged files are not copied again and product folders or `.xctestrun` files that the new build no longer has are removed. `.last-used` is rewritten after each copy.
+- Eviction: before copying, the runner evicts the stages of other workspaces, least recently used first (a stage without `.last-used` is the oldest), until staging leaves at least 20 GB free on the internal disk and all stages together are at most 20 GB. A stage whose workspace lock is held is left alone and the plan is made again without it. Each eviction is logged in the job log and in `gc.log` (`rule=stage-eviction`).
+- Refusals: the job ends with outcome `error` when the products alone are larger than the 20 GB cap, or when evicting every other stage still would not leave 20 GB free. The message names the free space and the floor.
+- `gc` also prunes stages (see `gc`, rules 6 and 7); `status` reports `internal_disk_free_bytes` and `stage_bytes`; `doctor` has the `internal-disk` check.
 
 ## Simulator pool
 

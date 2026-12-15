@@ -87,7 +87,7 @@ public struct Doctor: Sendable {
             checkMacIP(), checkBuildVolume(), checkFolders(), checkConsoleUser(), checkScreenAwake(),
             checkDisplay(), checkAutomationMode(), checkWifi(), checkXcode(), checkIOSRuntime(),
             checkSimulators(), checkInstalledTools(), checkMacUIPermissions(), checkAuthorizedKey(),
-            checkSSDTemperature(), checkMemoryPressure(), checkFreeDisk(), checkLastCleanup(), checkDrain(),
+            checkSSDTemperature(), checkMemoryPressure(), checkFreeDisk(), checkInternalDisk(), checkLastCleanup(), checkDrain(),
         ])
     }
 
@@ -291,6 +291,19 @@ public struct Doctor: Sendable {
             DoctorEvaluation.evaluateFreeDisk(freeBytes: try GarbageCollector.readFreeDiskBytes(of: paths.root))
         }
         return DoctorCheck(name: "free-disk", passDetail: "At least 150 GB are free", problems: problems)
+    }
+
+    private func checkInternalDisk() -> DoctorCheck {
+        var passDetail = ""
+        let problems = gathering {
+            let freeBytes = try InternalDisk.readFreeBytes(stageRoot: paths.stageRoot, homeDirectory: homeDirectory)
+            let stageBytes = try InternalDisk.readStageBytes(stageRoot: paths.stageRoot)
+            passDetail =
+                "\(TestStagePlanner.describe(bytes: freeBytes)) free on the internal disk; "
+                + "test stages use \(TestStagePlanner.describe(bytes: stageBytes))"
+            return DoctorEvaluation.evaluateInternalDisk(freeBytes: freeBytes, stageBytes: stageBytes)
+        }
+        return DoctorCheck(name: "internal-disk", passDetail: passDetail, problems: problems)
     }
 
     private func checkLastCleanup() -> DoctorCheck {
@@ -578,6 +591,19 @@ enum DoctorEvaluation {
         let minimumFreeBytes = GarbageCollectionPolicy.minimumFreeBytes
         guard freeBytes < minimumFreeBytes else { return [] }
         return [.warn("\(freeBytes / 1_000_000_000) GB free, below \(minimumFreeBytes / 1_000_000_000) GB", fix: "Run 'mac-test gc'.")]
+    }
+
+    static func evaluateInternalDisk(freeBytes: Int, stageBytes: Int) -> [DoctorProblem] {
+        let minimumFreeBytes = TestStagePlanner.minimumFreeBytesAfterStaging
+        guard freeBytes < minimumFreeBytes else { return [] }
+        let free = TestStagePlanner.describe(bytes: freeBytes)
+        let minimum = TestStagePlanner.describe(bytes: minimumFreeBytes)
+        let stages = TestStagePlanner.describe(bytes: stageBytes)
+        return [
+            .warn(
+                "\(free) free on the internal disk, below \(minimum); test stages use \(stages)",
+                fix: "Free space on the Mac's internal disk (caches, old downloads, Xcode archives), or run 'mac-test gc' to delete old test stages.")
+        ]
     }
 
     static func evaluateLastCleanup(lastNightlyRun: Date?, now: Date) -> [DoctorProblem] {

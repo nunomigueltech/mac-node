@@ -50,7 +50,7 @@ Job runners and session keepers are started from the SSH session as their own se
 3. It runs `mac-run status` and stops with `workspace_busy` if a job of that workspace is still queued or running.
 4. It runs `rsync -a --delete` into `<id>/src/`, skipping `.git`, secrets and build output (see Security notes). `rrsync` accepts only paths under the workspaces folder.
 5. It runs `mac-run submit --workspace <id> --action test ...`. The Mac creates `jobs/<job-id>/` (`request.json`, `status.json`, `log.txt`), starts `mac-run run-job <job-id>` detached and answers at once. `mac_test` returns the `job_id` with state `queued`.
-6. The runner takes the workspace lock, then the `build` lock, and runs `xcodebuild build-for-testing`. It releases `build` and takes `mac-desktop` (macOS) or a free `sim-slot` (iOS). It then runs the tests with `test-without-building`. On iOS it first checks out a throwaway copy of a golden simulator, and it deletes the copy before releasing the slot. Progress goes to `status.json` and `log.txt`.
+6. The runner takes the workspace lock, then the `build` lock, and runs `xcodebuild build-for-testing`. It releases `build` and takes `mac-desktop` (macOS) or a free `sim-slot` (iOS). On macOS UI runs it first copies the test products to a stage on the Mac's internal disk and runs them from there, because a runner built on the external volume hangs on a privacy prompt. It then runs the tests with `test-without-building`. On iOS it first checks out a throwaway copy of a golden simulator, and it deletes the copy before releasing the slot. Progress goes to `status.json` and `log.txt`.
 7. The agent calls `mac_job`, which runs `mac-run job <job-id> --wait-seconds N --log-offset M` and returns the state and the new log lines. `mac_job` waits at most 40 seconds per call.
 8. The runner writes the summary and attachments to `workspaces/<id>/results/<job-id>/`, then `result.json` and a terminal state.
 9. The agent calls `mac_results`. It runs `mac-run results <job-id>`, then rsyncs the results folder (without `*.xcresult`) to `~/screenshots/mac-test/<workspace-id>/<job-id>/` on the VM and returns the summary, the failures and the local paths of the screenshots.
@@ -94,6 +94,7 @@ Systemd timers on the VM run `mac-test reap` every 10 minutes, `mac-test gc --ni
 
 - VM: the installed code in `/usr/local/lib/mac-node` and the wrappers in `/usr/local/bin`; the systemd units; the `mac-builder` alias in `~/.ssh/config`; downloaded results in `~/screenshots/mac-test/`. Poll positions of `mac_job` live in the memory of `mac-node-mcp`.
 - Mac, under `/Volumes/Build/mac-test`: `jobs/<job-id>/` (status, log, result), `sessions/<session-id>/`, `workspaces/<id>/` (`src/`, `DerivedData/`, `results/`, `meta.json`), `locks/`, the `drain` marker and `gc.log`. The simulator device set (goldens and per-run copies) is in `/Volumes/Build/sims`.
+- Mac, internal disk: the test stages in `~/Library/Caches/mac-node/stage/<workspace-id>/` (kept between runs, pruned by `gc` and by the next stage that needs room).
 - Mac, elsewhere: the installed binaries in `/usr/local/libexec/mac-node` and the dispatch log in `~/Library/Logs/mac-node/dispatch.log`.
 
 The full layout is in [`docs/mac-run.md`](docs/mac-run.md) (On-disk layout).
@@ -145,7 +146,7 @@ Finally, as `paseo` on the VM: `mac-test doctor`.
 
 | Tool | What it does |
 |---|---|
-| `mac_status` | Is the Mac reachable, who holds each resource, queue, free disk, Xcode version, Wi-Fi, memory pressure |
+| `mac_status` | Is the Mac reachable, who holds each resource, queue, free disk, internal disk and test stages, Xcode version, Wi-Fi, memory pressure |
 | `mac_build` | `path`, `platform` (`macos`, `ios-sim`), optional `scheme`, `device`. Syncs, queues a build, returns `job_id` |
 | `mac_test` | As `mac_build`, plus `kind` (`package`, `unit`, `ui`, `all`) and optional `only` |
 | `mac_job` | `job_id`, `wait_seconds` (0 to 60): state and new log lines |
@@ -174,7 +175,7 @@ mac-test reap
 mac-test doctor [--interactive]
 ```
 
-Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait limit (jobs wait up to 20 minutes for a lock), 4 Mac unreachable, 5 cancelled, 64 usage error, 65 invalid input, 70 error, 130 interrupted. For `doctor`: 0 when no check fails, 1 when one fails, 4 when the Mac is unreachable. Results are copied to `~/screenshots/mac-test/<workspace-id>/<run-id>/`.
+Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait limit (jobs wait up to 20 minutes for a lock), 4 Mac unreachable, 5 cancelled, 64 usage error, 65 invalid input, 70 error, 130 interrupted. For `doctor`: 0 when no check fails, 1 when one fails, 4 when the Mac is unreachable. Results are copied to `~/screenshots/mac-test/<workspace-id>/<job-id>/`.
 
 ## Scheduled cleanup
 
@@ -186,7 +187,7 @@ Three systemd timers on the VM (units in `install/systemd`) call `mac-test`, whi
 | `mac-node-gc-nightly` | every day at 03:00 | `mac-test gc --nightly` | The regular rules plus the wipe of the CI `DerivedData` folders |
 | `mac-node-gc-weekly` | Sundays at 04:00 | `mac-test gc --weekly` | The regular rules plus the package wipe and the crash-log and Xcode-leftover reports |
 
-The timers are `Persistent=true`, so a run missed while the VM was off happens at the next start.
+The two gc timers are `Persistent=true`, so a run missed while the VM was off happens at the next start. The reap timer is not: it starts 5 minutes after boot and then runs every 10 minutes.
 
 **This departs from the brief**, which asked for LaunchAgents on the Mac. macOS privacy protection (TCC) blocks launchd jobs from reading `/Volumes/Build`, and a Full Disk Access grant for `mac-run` would lapse at every reinstall. Processes started from an SSH session are not blocked, so the VM triggers the cleanup. It also lets the VM tell the Mac which workspaces' worktrees are gone, which only the VM knows.
 
@@ -204,6 +205,7 @@ Nothing in this repository installs or tests this route. If you use it, disable 
 
 - `gc` runs on the timers above: the regular rules on every run, the nightly run adds the wipe of `DerivedData` in CI workspaces (those created with `--client ci`, as the template does), the weekly run adds the package wipe.
 - Crash logs and Xcode leftovers in builder's `~/Library` are reported (size and entry count), never deleted. `/Volumes/Build/mac-test/ci` is never touched.
+- `gc` also deletes the test stages of removed workspaces and stages unused for 7 days.
 - A workspace in use is skipped, and every deletion or skip is appended to `/Volumes/Build/mac-test/gc.log`. `mac-test gc --dry-run` (or `mac_gc` with `dry_run` true) changes nothing but `gc.log`.
 - `mac-test doctor` checks the VM, then the Mac when it answers, and prints a fix for each problem. `--interactive` also makes `macui` show its Accessibility and Screen Recording dialogs, so run it only while watching the Mac's console over Screen Sharing.
 
@@ -219,7 +221,7 @@ Enforced:
 
 - The dispatcher allows only the `mac-run` subcommands in `DispatchPolicy`, and `rrsync` limited to the workspaces folder. It never runs the client's command through a shell and logs every request.
 - The VM syncs only paths that resolve, after symlinks, under `~/.paseo/worktrees`, `~/dev` or `~/projects`, and skips `.git`, `.claude/worktrees`, `.env*`, `*.pem`, `*.p12`, `*.key`, `id_*`, `DerivedData`, `.build`, `build/` and `node_modules`.
-- Deletion in `/Volumes/Build/mac-test` goes through one routine confined to that folder: it checks the real path, follows no symlinks and moves the target into a trash folder on the same volume before removing it. Simulator copies under `/Volumes/Build/sims` are removed only through the simulator pool (`simctl delete` of pool copies whose data lies inside the device set).
+- Deletion in `/Volumes/Build/mac-test` goes through one routine confined to that folder, with one owner-approved exception: the test stages in `~/Library/Caches/mac-node/stage` on the internal disk, which `mac-run` and `gc` prune through the same kind of routine confined to that folder (macOS UI test runners on the external volume hang on a privacy prompt, so they run from there). Both routines check the real path, follow no symlinks and move the target into a trash folder on the same volume before removing it. Simulator copies under `/Volumes/Build/sims` are removed only through the simulator pool (`simctl delete` of pool copies whose data lies inside the device set).
 - `macui` acts only on the app under test; installed binaries are root-owned; external tools are pinned to exact versions.
 
 Not fixed here; the owner should know:

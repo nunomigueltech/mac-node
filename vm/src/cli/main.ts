@@ -290,6 +290,9 @@ function printStatusSummary(status: StatusResult, io: CliIo): void {
     io.out(`  ${session.session_id} ${session.target} ${session.state}: ${session.message}`);
   }
   io.out(`Disk free: ${(status.disk_free_bytes / 1e9).toFixed(1)} GB`);
+  if (status.internal_disk_free_bytes !== undefined && status.stage_bytes !== undefined) {
+    io.out(`Internal disk: ${formatBytes(status.internal_disk_free_bytes)} free, test stages ${formatBytes(status.stage_bytes)}`);
+  }
   io.out(`Xcode: ${status.xcode_version ?? "unknown"}`);
   io.out(
     status.wifi === null
@@ -323,7 +326,8 @@ function printCleanupSummary({ gc, goneWorkspaceIds, warnings }: CleanupReport, 
     io.out(`Workspaces whose source folder is gone: ${goneWorkspaceIds.join(", ")}`);
   }
   for (const action of gc.actions) {
-    io.out(`${action.action.toUpperCase()} ${action.rule} ${action.path} (${formatBytes(action.bytes)}): ${action.reason}`);
+    const path = action.root === "stage" ? `stage/${action.path}` : action.path;
+    io.out(`${action.action.toUpperCase()} ${action.rule} ${path} (${formatBytes(action.bytes)}): ${action.reason}`);
   }
   for (const report of gc.reports) {
     io.out(`Report ${report.name}: ${formatBytes(report.bytes)} in ${report.count} entries (${report.path})`);

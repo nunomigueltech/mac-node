@@ -71,6 +71,8 @@ export function createMacNodeServer(node: MacNode): McpServer {
           xcode_version: status.xcode_version,
           wifi: status.wifi,
           memory_pressure: status.memory_pressure,
+          internal_disk_free_bytes: status.internal_disk_free_bytes,
+          stage_bytes: status.stage_bytes,
         };
       } catch (error) {
         if (error instanceof MacUnreachableError) return { reachable: false, reason: error.reason };

@@ -133,6 +133,19 @@ private struct CollectorFixture {
         return id
     }
 
+    /// A stage folder with one product file and a `.last-used` marker last modified `lastUsedDaysAgo` days ago.
+    func addStage(_ id: WorkspaceID, lastUsedDaysAgo: Double) throws {
+        let stage = paths.stageRoot.appending(path: id.rawValue, directoryHint: .isDirectory)
+        try write("product", to: "Debug/App", under: stage)
+        try write("", to: ".last-used", under: stage)
+        try FileManager.default.setAttributes(
+            [.modificationDate: daysAgo(lastUsedDaysAgo)], ofItemAtPath: stage.appending(path: ".last-used").path)
+    }
+
+    func stageExists(_ id: WorkspaceID) -> Bool {
+        FileManager.default.fileExists(atPath: paths.stageRoot.appending(path: id.rawValue).path)
+    }
+
     func hold(_ lock: NamedLock) throws -> HeldLock {
         try #require(try LockAcquisition.tryAcquire(lock, holder: nil))
     }
@@ -144,6 +157,76 @@ private func deletedPaths(_ report: GarbageCollectionReport) -> [String] {
 
 private func skippedPaths(_ report: GarbageCollectionReport) -> [String] {
     report.actions.filter { $0.decision == .skip }.map(\.path)
+}
+
+@Suite struct GarbageCollectorStageTests {
+    @Test func aDryRunListsAStaleStageAndLeavesIt() throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        let id = try fixture.addWorkspace("/src/app")
+        try fixture.addStage(id, lastUsedDaysAgo: 10)
+
+        let report = try fixture.makeCollector().run(schedule: .regular, isDryRun: true, goneWorkspaces: [])
+
+        let action = try #require(report.actions.first { $0.rule == .staleStage })
+        #expect(action.root == .stage)
+        #expect(action.path == id.rawValue)
+        #expect(action.decision == .delete)
+        #expect(fixture.stageExists(id))
+    }
+
+    @Test func aRealRunDeletesAStaleStageAndLogsItUnderTheStageRoot() throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        let id = try fixture.addWorkspace("/src/app")
+        let fresh = try fixture.addWorkspace("/src/fresh")
+        try fixture.addStage(id, lastUsedDaysAgo: 10)
+        try fixture.addStage(fresh, lastUsedDaysAgo: 1)
+
+        let report = try fixture.makeCollector().run(schedule: .regular, isDryRun: false, goneWorkspaces: [])
+
+        #expect(!fixture.stageExists(id))
+        #expect(fixture.stageExists(fresh))
+        #expect(deletedPaths(report) == [id.rawValue])
+        #expect(fixture.logLines.contains { $0.contains("delete rule=stale-stage path=stage/\(id) ") })
+        #expect(
+            (try? FileManager.default.contentsOfDirectory(atPath: fixture.paths.stageRoot.appending(path: ".trash").path))?
+                .isEmpty ?? true)
+    }
+
+    @Test func aRealRunDeletesTheStageOfAFolderlessWorkspace() throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        let orphan = WorkspaceID.forSourcePath("/src/orphan")
+        try fixture.addStage(orphan, lastUsedDaysAgo: 0)
+
+        _ = try fixture.makeCollector().run(schedule: .regular, isDryRun: false, goneWorkspaces: [])
+
+        #expect(!fixture.stageExists(orphan))
+    }
+
+    @Test func aRealRunSkipsAStageWhoseWorkspaceLockIsHeld() throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        let id = try fixture.addWorkspace("/src/app")
+        try fixture.addStage(id, lastUsedDaysAgo: 10)
+        let held = try fixture.hold(fixture.locks.workspaceLock(workspaceID: id.rawValue))
+        defer { held.release() }
+
+        let report = try fixture.makeCollector().run(schedule: .regular, isDryRun: false, goneWorkspaces: [])
+
+        #expect(skippedPaths(report) == [id.rawValue])
+        #expect(fixture.stageExists(id))
+    }
+
+    @Test func aMissingStageRootMeansNoStages() throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+
+        let report = try fixture.makeCollector().run(schedule: .regular, isDryRun: false, goneWorkspaces: [])
+
+        #expect(report.actions.isEmpty)
+    }
 }
 
 @Suite struct GarbageCollectorDeletionTests {
@@ -444,7 +527,9 @@ private func skippedPaths(_ report: GarbageCollectionReport) -> [String] {
     private func populate(_ fixture: CollectorFixture) throws -> WorkspaceID {
         let gone = try fixture.addWorkspace("/src/gone")
         try fixture.addWorkspace("/src/stale", lastUsedDaysAgo: 9)
-        try fixture.addWorkspace("/src/ci", client: .ci)
+        let ci = try fixture.addWorkspace("/src/ci", client: .ci)
+        try fixture.addStage(gone, lastUsedDaysAgo: 0)
+        try fixture.addStage(ci, lastUsedDaysAgo: 9)
         let busy = try fixture.addWorkspace("/src/busy")
         for number in 1...7 {
             try fixture.addResultsFolder(of: busy, jobNumber: number, finishedDaysAgo: 20)

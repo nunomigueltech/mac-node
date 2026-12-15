@@ -348,6 +348,15 @@ import Testing
         #expect(DoctorEvaluation.evaluateFreeDisk(freeBytes: 149_999_999_999).first?.status == .warn)
     }
 
+    @Test func internalDiskWarnsBelowTheStagingFloorAndNamesTheFix() {
+        let floor = TestStagePlanner.minimumFreeBytesAfterStaging
+        #expect(DoctorEvaluation.evaluateInternalDisk(freeBytes: floor, stageBytes: 0).isEmpty)
+
+        let problem = DoctorEvaluation.evaluateInternalDisk(freeBytes: floor - 1, stageBytes: 700_000_000).first
+        #expect(problem?.status == .warn)
+        #expect(problem?.fix.contains("mac-test gc") == true)
+    }
+
     @Test func lastCleanupWarnsAfter26HoursOrWhenMissing() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         #expect(DoctorEvaluation.evaluateLastCleanup(lastNightlyRun: now.addingTimeInterval(-25 * 3600), now: now).isEmpty)
@@ -372,7 +381,7 @@ import Testing
         #expect(report.checks.map(\.name) == [
             "mac-ip", "build-volume", "folders", "console-user", "screen-awake", "display", "automation-mode",
             "wifi", "xcode", "ios-runtime", "simulators", "installed-tools", "macui-permissions",
-            "authorized-key", "ssd-temperature", "memory-pressure", "free-disk", "last-cleanup", "drain",
+            "authorized-key", "ssd-temperature", "memory-pressure", "free-disk", "internal-disk", "last-cleanup", "drain",
         ])
         #expect(report.checks.filter { $0.status == .pass }.allSatisfy { $0.fix.isEmpty })
         #expect(report.checks.first { $0.name == "authorized-key" }?.status == .warn)

@@ -238,8 +238,10 @@ export type GcSchedule = "regular" | "nightly" | "weekly";
 
 export interface GcAction {
   rule: string;
-  /** Relative to the mac-test root on the Mac. */
+  /** Relative to the mac-test root on the Mac, or to the stage root when `root` is "stage". */
   path: string;
+  /** Present only for "stage": the test stages on the Mac's internal disk. */
+  root?: "stage";
   bytes: number;
   action: "delete" | "skip";
   reason: string;
@@ -304,6 +306,9 @@ export interface StatusResult {
   xcode_version: string | null;
   wifi: WifiStatus | null;
   memory_pressure: MemoryPressure | null;
+  /** Missing from a mac-run older than the test stage. */
+  internal_disk_free_bytes?: number;
+  stage_bytes?: number;
 }
 
 export interface SubmitRequest {

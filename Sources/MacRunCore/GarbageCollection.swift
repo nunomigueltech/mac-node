@@ -14,6 +14,15 @@ public enum GarbageCollectionRule: String, Codable, Sendable, CaseIterable {
     case packagesWipe = "packages-wipe"
     case lowDiskDerivedData = "low-disk-derived-data"
     case oldRecords = "old-records"
+    case stageOfRemovedWorkspace = "stage-of-removed-workspace"
+    case staleStage = "stale-stage"
+}
+
+/// The folder an action's path is relative to.
+public enum GarbageCollectionRoot: String, Codable, Sendable {
+    case macTest = "mac-test"
+    /// The per-workspace test stages on the internal disk.
+    case stage
 }
 
 public enum GarbageCollectionDecision: String, Codable, Sendable {
@@ -21,21 +30,51 @@ public enum GarbageCollectionDecision: String, Codable, Sendable {
     case skip
 }
 
-/// One thing gc does or declines to do. `path` is relative to the mac-test root. For `packages-wipe` it names
+/// One thing gc does or declines to do. `path` is relative to `root`. For `packages-wipe` it names
 /// the package folder whose contents are deleted, never the folder itself.
 public struct PlannedAction: Encodable, Sendable, Equatable {
     public let rule: GarbageCollectionRule
+    public let root: GarbageCollectionRoot
     public let path: String
     public let bytes: Int
     public let decision: GarbageCollectionDecision
     public let reason: String
 
+    init(
+        rule: GarbageCollectionRule, root: GarbageCollectionRoot = .macTest, path: String, bytes: Int,
+        decision: GarbageCollectionDecision, reason: String
+    ) {
+        self.rule = rule
+        self.root = root
+        self.path = path
+        self.bytes = bytes
+        self.decision = decision
+        self.reason = reason
+    }
+
+    /// The path as logs name it: stage paths start with `stage/`.
+    var displayPath: String {
+        root == .stage ? "stage/\(path)" : path
+    }
+
     func skipped(because reason: String) -> PlannedAction {
-        PlannedAction(rule: rule, path: path, bytes: bytes, decision: .skip, reason: reason)
+        PlannedAction(rule: rule, root: root, path: path, bytes: bytes, decision: .skip, reason: reason)
+    }
+
+    /// `root` is written only for the stage, so the output for mac-test actions stays as it was.
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(rule, forKey: .rule)
+        if root == .stage { try container.encode(root, forKey: .root) }
+        try container.encode(path, forKey: .path)
+        try container.encode(bytes, forKey: .bytes)
+        try container.encode(decision, forKey: .decision)
+        try container.encode(reason, forKey: .reason)
     }
 
     private enum CodingKeys: String, CodingKey {
         case rule
+        case root
         case path
         case bytes
         case decision = "action"
@@ -78,6 +117,15 @@ struct WorkspaceSnapshot: Equatable {
     let hasLiveSession: Bool
 }
 
+/// A workspace's stage on the internal disk.
+struct StageSnapshot: Equatable {
+    let workspaceID: String
+    let bytes: Int
+    /// `.distantPast` for a stage without a `.last-used` file.
+    let lastUsedAt: Date
+    let isJobLockHeld: Bool
+}
+
 struct PackageFolderSnapshot: Equatable {
     let path: String
     let bytes: Int
@@ -101,6 +149,7 @@ struct GarbageCollectionSnapshot {
     let packageFolders: [PackageFolderSnapshot]
     let isBuildLockHeld: Bool
     let records: [RecordSnapshot]
+    let stages: [StageSnapshot]
 }
 
 struct GarbageCollectionPlan: Equatable {
@@ -110,7 +159,7 @@ struct GarbageCollectionPlan: Equatable {
 
 /// The rules of gc as a pure function of what is on disk. Rules run in this order: gone workspaces, stale
 /// workspaces, old results, the nightly wipe of ci DerivedData, the weekly package wipe, the low-disk wipe of
-/// DerivedData, old records. The low-disk rule comes after the wipes so it counts what they free.
+/// DerivedData, old records, stages of removed workspaces, stale stages. The low-disk rule comes after the wipes so it counts what they free.
 struct GarbageCollectionPlanner {
     static func plan(_ snapshot: GarbageCollectionSnapshot) -> GarbageCollectionPlan {
         var planner = GarbageCollectionPlanner(snapshot: snapshot)
@@ -121,6 +170,8 @@ struct GarbageCollectionPlanner {
         if snapshot.schedule == .weekly { planner.planPackagesWipe() }
         planner.planLowDiskDerivedDataWipe()
         planner.planOldRecords()
+        planner.planStagesOfRemovedWorkspaces()
+        planner.planStaleStages()
         return GarbageCollectionPlan(actions: planner.actions, estimatedFreeBytesAfter: planner.estimatedFreeBytes)
     }
 
@@ -129,6 +180,7 @@ struct GarbageCollectionPlanner {
     private var estimatedFreeBytes: Int
     private var removedWorkspaceIDs: Set<String> = []
     private var wipedDerivedDataIDs: Set<String> = []
+    private var plannedStageIDs: Set<String> = []
 
     private init(snapshot: GarbageCollectionSnapshot) {
         self.snapshot = snapshot
@@ -216,6 +268,28 @@ struct GarbageCollectionPlanner {
         }
     }
 
+    private mutating func planStagesOfRemovedWorkspaces() {
+        let existingWorkspaceIDs = Set(snapshot.workspaces.map(\.id))
+        for stage in snapshot.stages {
+            let isWorkspaceRemoved = removedWorkspaceIDs.contains(stage.workspaceID)
+            guard isWorkspaceRemoved || !existingWorkspaceIDs.contains(stage.workspaceID) else { continue }
+            let reason = isWorkspaceRemoved ? "its workspace is deleted" : "its workspace folder no longer exists"
+            removeStage(stage, rule: .stageOfRemovedWorkspace, reason: reason)
+        }
+    }
+
+    private mutating func planStaleStages() {
+        for stage in snapshot.stages where !plannedStageIDs.contains(stage.workspaceID) {
+            let unusedSeconds = snapshot.now.timeIntervalSince(stage.lastUsedAt)
+            guard unusedSeconds > GarbageCollectionPolicy.staleWorkspaceAgeSeconds else { continue }
+            let hasLastUsedMarker = stage.lastUsedAt != .distantPast
+            let reason =
+                hasLastUsedMarker
+                ? "unused for \(GarbageCollectionPolicy.wholeDays(unusedSeconds)) days" : "it has no last-used marker"
+            removeStage(stage, rule: .staleStage, reason: reason)
+        }
+    }
+
     // MARK: Workspace actions
 
     private func isRecentFailure(_ folder: ResultsFolderSnapshot) -> Bool {
@@ -241,6 +315,15 @@ struct GarbageCollectionPlanner {
         removedWorkspaceIDs.insert(workspace.id)
     }
 
+    private mutating func removeStage(_ stage: StageSnapshot, rule: GarbageCollectionRule, reason: String) {
+        plannedStageIDs.insert(stage.workspaceID)
+        if stage.isJobLockHeld {
+            skip(rule, stage.workspaceID, root: .stage, bytes: stage.bytes, "a job holds the workspace lock")
+        } else {
+            delete(rule, stage.workspaceID, root: .stage, bytes: stage.bytes, reason)
+        }
+    }
+
     private mutating func removeInsideWorkspace(
         _ workspace: WorkspaceSnapshot, rule: GarbageCollectionRule, path: String, bytes: Int, reason: String
     ) {
@@ -260,13 +343,18 @@ struct GarbageCollectionPlanner {
 
     // MARK: Recording
 
-    private mutating func delete(_ rule: GarbageCollectionRule, _ path: String, bytes: Int, _ reason: String) {
-        actions.append(PlannedAction(rule: rule, path: path, bytes: bytes, decision: .delete, reason: reason))
-        estimatedFreeBytes += bytes
+    /// Stage bytes are on the internal disk, so they do not count toward the estimate of free space on the build volume.
+    private mutating func delete(
+        _ rule: GarbageCollectionRule, _ path: String, root: GarbageCollectionRoot = .macTest, bytes: Int, _ reason: String
+    ) {
+        actions.append(PlannedAction(rule: rule, root: root, path: path, bytes: bytes, decision: .delete, reason: reason))
+        if root == .macTest { estimatedFreeBytes += bytes }
     }
 
-    private mutating func skip(_ rule: GarbageCollectionRule, _ path: String, bytes: Int, _ reason: String) {
-        actions.append(PlannedAction(rule: rule, path: path, bytes: bytes, decision: .skip, reason: reason))
+    private mutating func skip(
+        _ rule: GarbageCollectionRule, _ path: String, root: GarbageCollectionRoot = .macTest, bytes: Int, _ reason: String
+    ) {
+        actions.append(PlannedAction(rule: rule, root: root, path: path, bytes: bytes, decision: .skip, reason: reason))
     }
 
     private static func workspacePath(_ id: String) -> String {

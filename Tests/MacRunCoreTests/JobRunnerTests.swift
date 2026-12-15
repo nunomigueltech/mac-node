@@ -576,7 +576,7 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         let copy = try #require(harness.tools.calls.first { $0.executable == "/opt/homebrew/bin/rsync" })
         #expect(
             copy.arguments == [
-                "-a", "--delete", "--include=/Debug/***", "--include=/Fixture_macosx27.2-arm64.xctestrun",
+                "-a", "--delete", "--delete-excluded", "--include=/Debug/***", "--include=/Fixture_macosx27.2-arm64.xctestrun",
                 "--exclude=*", products.path + "/", stage.path + "/",
             ])
         let stagedXctestrun = stage.appending(path: "Fixture_macosx27.2-arm64.xctestrun")

@@ -1,6 +1,7 @@
 import Foundation
 
-struct OtherStage: Equatable {
+/// One workspace's stage as found on disk.
+struct StageUsage: Equatable {
     let workspaceID: String
     let bytes: Int
     /// `.distantPast` for a stage without a `.last-used` file, so it counts as the oldest.
@@ -19,7 +20,7 @@ enum TestStagePlanner {
     static let maximumTotalStageBytes = 20 * 1_000_000_000
 
     static func plan(
-        productBytes: Int, currentStageBytes: Int, freeBytes: Int, otherStages: [OtherStage]
+        productBytes: Int, currentStageBytes: Int, freeBytes: Int, otherStages: [StageUsage]
     ) -> TestStagePlan {
         guard productBytes <= maximumTotalStageBytes else {
             return .refuse(
@@ -57,9 +58,44 @@ enum TestStagePlanner {
     }
 }
 
+// MARK: - Stages on disk
+
+enum StageFolders {
+    /// Every folder under the stage root named like a workspace id; other names, such as `.trash`, are ignored.
+    /// A missing stage root has no stages.
+    static func read(in stageRoot: URL) throws -> [StageUsage] {
+        guard let entryNames = try? FileManager.default.contentsOfDirectory(atPath: stageRoot.path(percentEncoded: false))
+        else { return [] }
+        let stageDeletion = try ConfinedDeletion.stageRoot(stageRoot)
+        return try entryNames.compactMap { WorkspaceID(validating: $0) }.map { id in
+            StageUsage(
+                workspaceID: id.rawValue, bytes: try stageDeletion.allocatedSize(of: id.rawValue),
+                lastUsedAt: readLastUsedAt(of: id, in: stageRoot))
+        }
+    }
+
+    private static func readLastUsedAt(of id: WorkspaceID, in stageRoot: URL) -> Date {
+        let marker = stageRoot.appending(path: "\(id)/\(lastUsedFileName)")
+        let modificationDate = try? marker.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        return modificationDate ?? .distantPast
+    }
+}
+
+enum InternalDisk {
+    /// Free bytes of the volume holding the stage root, or of the home folder's volume while no stage root exists.
+    static func readFreeBytes(stageRoot: URL, homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) throws -> Int {
+        let hasStageRoot = FileManager.default.fileExists(atPath: stageRoot.path(percentEncoded: false))
+        return try GarbageCollector.readFreeDiskBytes(of: hasStageRoot ? stageRoot : homeDirectory)
+    }
+
+    static func readStageBytes(stageRoot: URL) throws -> Int {
+        try StageFolders.read(in: stageRoot).reduce(0) { $0 + $1.bytes }
+    }
+}
+
 // MARK: - Staging in a job
 
-private let lastUsedFileName = ".last-used"
+fileprivate let lastUsedFileName = ".last-used"
 private let homebrewRsyncPath = "/opt/homebrew/bin/rsync"
 
 extension JobExecution {
@@ -108,7 +144,7 @@ extension JobExecution {
         let includes = productFolders.map { "--include=/\($0)/***" } + ["--include=/\(xctestrun.lastPathComponent)"]
         let source = productsDirectory.path + "/"
         let destination = stageDirectory.path + "/"
-        let arguments = ["-a", "--delete"] + includes + ["--exclude=*", source, destination]
+        let arguments = ["-a", "--delete", "--delete-excluded"] + includes + ["--exclude=*", source, destination]
         _ = try captureOutput(homebrewRsyncPath, arguments)
     }
 
@@ -119,7 +155,8 @@ extension JobExecution {
     private func makeRoomForStage(productBytes: Int, currentStageBytes: Int, using stageDeletion: ConfinedDeletion) throws {
         var busyWorkspaceIDs = Set<String>()
         while true {
-            let otherStages = try readOtherStages(using: stageDeletion).filter { !busyWorkspaceIDs.contains($0.workspaceID) }
+            let otherStages = try StageFolders.read(in: paths.stageRoot)
+                .filter { $0.workspaceID != workspaceID.rawValue && !busyWorkspaceIDs.contains($0.workspaceID) }
             let plan = TestStagePlanner.plan(
                 productBytes: productBytes, currentStageBytes: currentStageBytes,
                 freeBytes: try readFreeBytes(paths.stageRoot), otherStages: otherStages)
@@ -155,23 +192,5 @@ extension JobExecution {
             "\(now().formatted(.iso8601)) delete rule=stage-eviction path=stage/\(evictedID) bytes=\(bytes) "
                 + "reason=room for the test products of workspace \(workspaceID)",
             to: paths.gcLogFile)
-    }
-
-    private func readOtherStages(using stageDeletion: ConfinedDeletion) throws -> [OtherStage] {
-        let entryNames = try FileManager.default.contentsOfDirectory(atPath: paths.stageRoot.path(percentEncoded: false))
-        return try entryNames
-            .compactMap { WorkspaceID(validating: $0) }
-            .filter { $0 != workspaceID }
-            .map { id in
-                OtherStage(
-                    workspaceID: id.rawValue, bytes: try stageDeletion.allocatedSize(of: id.rawValue),
-                    lastUsedAt: readLastUsedAt(of: id))
-            }
-    }
-
-    private func readLastUsedAt(of id: WorkspaceID) -> Date {
-        let marker = paths.stageRoot.appending(path: "\(id)/\(lastUsedFileName)")
-        let modificationDate = try? marker.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-        return modificationDate ?? .distantPast
     }
 }
