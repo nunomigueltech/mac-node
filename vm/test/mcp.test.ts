@@ -154,6 +154,13 @@ describe("mac-node-mcp server", () => {
     assert.equal(output.error, "path_not_allowed");
   });
 
+  it("rejectsATestTimeoutOutsideOneToSixHundredSeconds", async () => {
+    for (const test_timeout_seconds of [0, 601, 1.5]) {
+      const { isError } = await callTool("mac_test", { path: "/x", platform: "macos", kind: "ui", test_timeout_seconds });
+      assert.equal(isError, true);
+    }
+  });
+
   it("reports an unreachable Mac in mac_status without an error", async () => {
     await setMacMode("unreachable");
 

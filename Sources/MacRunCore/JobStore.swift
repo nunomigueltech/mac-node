@@ -128,6 +128,8 @@ public struct JobRequest: Codable, Sendable, Equatable {
     public var device: String?
     public var only: [String]
     public var includePerformance: Bool
+    /// Per-test time limit for UI test runs; nil means `XcodebuildInvocation.defaultTestTimeoutSeconds`.
+    public var testTimeoutSeconds: Int?
     public var client: ClientKind
     public var lockWaitSeconds: Int
     public var submittedAt: Date
@@ -144,6 +146,7 @@ public struct JobRequest: Codable, Sendable, Equatable {
         device: String?,
         only: [String],
         includePerformance: Bool,
+        testTimeoutSeconds: Int? = nil,
         client: ClientKind,
         lockWaitSeconds: Int,
         submittedAt: Date
@@ -159,6 +162,7 @@ public struct JobRequest: Codable, Sendable, Equatable {
         self.device = device
         self.only = only
         self.includePerformance = includePerformance
+        self.testTimeoutSeconds = testTimeoutSeconds
         self.client = client
         self.lockWaitSeconds = lockWaitSeconds
         self.submittedAt = submittedAt
@@ -176,6 +180,7 @@ public struct JobRequest: Codable, Sendable, Equatable {
         case device
         case only
         case includePerformance = "include_performance"
+        case testTimeoutSeconds = "test_timeout_seconds"
         case client
         case lockWaitSeconds = "lock_wait_seconds"
         case submittedAt = "submitted_at"

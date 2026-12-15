@@ -24,6 +24,7 @@ test("submitPassesEveryOptionAsSeparateWords", async () => {
     scheme: "My App",
     device: "iPhone 17",
     only: ["AppTests/Login", "AppTests/Logout/testOut()"],
+    testTimeoutSeconds: 90,
   });
 
   assert.equal(result.state, "queued");
@@ -32,6 +33,7 @@ test("submitPassesEveryOptionAsSeparateWords", async () => {
       "submit", "--workspace", "1a2b3c4d5e6f7a8b", "--action", "test", "--platform", "ios-sim",
       "--kind", "ui", "--subdir", "App Dir", "--scheme", "My App", "--device", "iPhone 17",
       "--only", "AppTests/Login", "--only", "AppTests/Logout/testOut()",
+      "--test-timeout", "90",
     ],
     timeoutMs: 60_000,
   });

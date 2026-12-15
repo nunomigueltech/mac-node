@@ -320,6 +320,7 @@ export interface SubmitRequest {
   scheme?: string;
   device?: string;
   only?: string[];
+  testTimeoutSeconds?: number;
 }
 
 export interface JobQuery {
@@ -416,6 +417,9 @@ export function createMacRunClient(run: RunMacRun) {
       }
       for (const only of request.only ?? []) {
         args.push("--only", only);
+      }
+      if (request.testTimeoutSeconds !== undefined) {
+        args.push("--test-timeout", String(request.testTimeoutSeconds));
       }
       return call<SubmitResult>("submit", args, submitTimeoutMs);
     },

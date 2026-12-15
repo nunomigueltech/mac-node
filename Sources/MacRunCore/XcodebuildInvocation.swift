@@ -23,6 +23,8 @@ public struct XcodebuildContext: Sendable {
 public enum XcodebuildInvocation {
     public static let xcodebuildPath = "/usr/bin/xcodebuild"
     public static let xcrunPath = "/usr/bin/xcrun"
+    public static let defaultTestTimeoutSeconds = 300
+    public static let testTimeoutSecondsRange = 1...600
 
     public static func signingOverrides(for platform: Platform) -> [String] {
         switch platform {
@@ -68,7 +70,7 @@ public enum XcodebuildInvocation {
 
     public static func testWithoutBuilding(
         xctestrun: URL, destination: String, resultBundle: URL,
-        onlyTesting: [String], skipTesting: [String], isSerial: Bool
+        onlyTesting: [String], skipTesting: [String], isSerial: Bool, testTimeoutSeconds: Int?
     ) -> [String] {
         let base = [
             "test-without-building",
@@ -84,6 +86,17 @@ public enum XcodebuildInvocation {
             + onlyTesting.map { "-only-testing:\($0)" }
             + skipTesting.map { "-skip-testing:\($0)" }
             + serialFlags
+            + testTimeoutFlags(testTimeoutSeconds)
+    }
+
+    /// A test that runs past its allowance fails by name; the maximum caps what a test can ask for itself.
+    private static func testTimeoutFlags(_ testTimeoutSeconds: Int?) -> [String] {
+        guard let testTimeoutSeconds else { return [] }
+        return [
+            "-test-timeouts-enabled", "YES",
+            "-default-test-execution-time-allowance", String(testTimeoutSeconds),
+            "-maximum-test-execution-time-allowance", String(testTimeoutSecondsRange.upperBound),
+        ]
     }
 
     public static func swiftTest(

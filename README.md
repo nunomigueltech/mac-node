@@ -55,7 +55,7 @@ Job runners and session keepers are started from the SSH session as their own se
 8. The runner writes the summary and attachments to `workspaces/<id>/results/<job-id>/`, then `result.json` and a terminal state.
 9. The agent calls `mac_results`. It runs `mac-run results <job-id>`, then rsyncs the results folder (without `*.xcresult`) to `~/screenshots/mac-test/<workspace-id>/<job-id>/` on the VM and returns the summary, the failures and the local paths of the screenshots.
 
-`mac-test test` does the same steps in one process: it starts the job, polls it until it ends, downloads the results and exits with the job's exit code. Ctrl-C cancels the job (`mac-run cancel`) and exits 130.
+`mac-test test` (with `--kind`, `--platform`, optional `--scheme`, `--device`, `--only`, `--test-timeout <seconds>`) does the same steps in one process: it starts the job, polls it until it ends, downloads the results and exits with the job's exit code. Ctrl-C cancels the job (`mac-run cancel`) and exits 130.
 
 ### When the connection drops
 
@@ -150,7 +150,7 @@ Finally, as `paseo` on the VM: `mac-test doctor`.
 |---|---|
 | `mac_status` | Is the Mac reachable, who holds each resource, queue, free disk, internal disk and test stages, Xcode version, Wi-Fi, memory pressure |
 | `mac_build` | `path`, `platform` (`macos`, `ios-sim`), optional `scheme`, `device`. Syncs, queues a build, returns `job_id` |
-| `mac_test` | As `mac_build`, plus `kind` (`package`, `unit`, `ui`, `all`) and optional `only` |
+| `mac_test` | As `mac_build`, plus `kind` (`package`, `unit`, `ui`, `all`) and optional `only` and `test_timeout_seconds` (1 to 600, default 300: the time limit of each UI test; `ui` and `all` only) |
 | `mac_job` | `job_id`, `wait_seconds` (0 to 60): state and new log lines |
 | `mac_results` | Summary, failures with file and line, failure screenshots |
 | `mac_cancel` | Stops a job |

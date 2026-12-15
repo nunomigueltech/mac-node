@@ -84,6 +84,17 @@ private func jsonObject(at file: URL) throws -> [String: Any] {
         #expect(store.exists(id))
     }
 
+    @Test func testTimeoutSurvivesTheRequestRoundTrip() throws {
+        let (store, root) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var request = makeRequest()
+        request.testTimeoutSeconds = 90
+        let id = try store.create(request, now: submittedAt)
+
+        #expect(try store.readRequest(id).testTimeoutSeconds == 90)
+        #expect(try jsonObject(at: store.files(for: id).request)["test_timeout_seconds"] as? Int == 90)
+    }
+
     @Test func requestAndStatusJSONUseSnakeCaseKeys() throws {
         let (store, root) = try makeStore()
         defer { try? FileManager.default.removeItem(at: root) }

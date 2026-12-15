@@ -472,11 +472,24 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
     }
 
     @Test func performanceTestsAreSkippedUnlessRequested() throws {
-        let skipped = try testWithoutBuildingArguments(includePerformance: false)
-        let notSkipped = try testWithoutBuildingArguments(includePerformance: true)
+        let skipped = try testWithoutBuildingArguments(kind: .ui)
+        let notSkipped = try testWithoutBuildingArguments(kind: .ui) { $0.includePerformance = true }
 
         #expect(skipped.filter { $0.hasPrefix("-skip-testing:") } == ["-skip-testing:UITests/UITests/testLaunchPerformance()"])
         #expect(notSkipped.contains { $0.hasPrefix("-skip-testing:") } == false)
+    }
+
+    @Test func uiTestsGetATimeLimitDefaultingTo300SecondsAndUnitTestsDoNot() throws {
+        let defaultLimit = try testWithoutBuildingArguments(kind: .ui)
+        let customLimit = try testWithoutBuildingArguments(kind: .ui) { $0.testTimeoutSeconds = 60 }
+        let allKinds = try testWithoutBuildingArguments(kind: .all)
+        let unit = try testWithoutBuildingArguments(kind: .unit)
+
+        #expect(argument(after: "-default-test-execution-time-allowance", in: defaultLimit) == "300")
+        #expect(argument(after: "-default-test-execution-time-allowance", in: customLimit) == "60")
+        #expect(argument(after: "-maximum-test-execution-time-allowance", in: customLimit) == "600")
+        #expect(argument(after: "-test-timeouts-enabled", in: allKinds) == "YES")
+        #expect(!unit.contains("-test-timeouts-enabled"))
     }
 
     @Test func iosTestsRunOnACopyThatIsShutDownAndDeletedAfterwards() throws {
@@ -802,13 +815,15 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         }
     }
 
-    private func testWithoutBuildingArguments(includePerformance: Bool) throws -> [String] {
+    private func testWithoutBuildingArguments(
+        kind: TestKind, edit: (inout JobRequest) -> Void = { _ in }
+    ) throws -> [String] {
         let harness = try Harness(appendBehavior: { arguments, paths in
             if isBuildForTesting(arguments) { paths.writeXctestrun(platform: .macos) }
             return 0
         })
         defer { try? FileManager.default.removeItem(at: harness.root) }
-        let id = try harness.submit(action: .test, kind: .ui) { $0.includePerformance = includePerformance }
+        let id = try harness.submit(action: .test, kind: kind, edit: edit)
         _ = harness.runner.run(id)
         return try #require(harness.tools.calls(startingWith: "test-without-building").last).arguments
     }

@@ -106,6 +106,7 @@ function requestInSub(): StartJobRequest {
   return {
     path: path.join(sourceRoot, "Sub"), action: "test", platform: "ios-sim",
     kind: "unit", scheme: "App", device: "iPhone 17", only: ["T/C/m"],
+    testTimeoutSeconds: 90,
   };
 }
 
@@ -123,7 +124,7 @@ describe("startJob", () => {
     assert.deepEqual(fake.rsyncArgvs[0], buildUploadArgv({ remoteShell, sourceRoot, srcPath: `${workspaceId}/src/` }));
     assert.deepEqual(fake.macRunArgs.submit[0], [{
       workspaceId, action: "test", platform: "ios-sim", kind: "unit", subdir: "Sub",
-      scheme: "App", device: "iPhone 17", only: ["T/C/m"],
+      scheme: "App", device: "iPhone 17", only: ["T/C/m"], testTimeoutSeconds: 90,
     }]);
     assert.equal(submitted.job_id, jobId);
   });

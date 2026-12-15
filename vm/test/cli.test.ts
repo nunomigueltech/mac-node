@@ -113,6 +113,10 @@ describe("usage errors", () => {
     missingKind: ["test", "/x", "--platform", "macos"],
     badKind: ["test", "/x", "--platform", "macos", "--kind", "some"],
     missingPath: ["build", "--platform", "macos"],
+    testTimeoutZero: ["test", "/x", "--platform", "macos", "--kind", "ui", "--test-timeout", "0"],
+    testTimeoutTooLong: ["test", "/x", "--platform", "macos", "--kind", "ui", "--test-timeout", "601"],
+    testTimeoutNotAnInteger: ["test", "/x", "--platform", "macos", "--kind", "ui", "--test-timeout", "1.5"],
+    testTimeoutWithoutValue: ["test", "/x", "--platform", "macos", "--kind", "ui", "--test-timeout"],
     kindOnBuild: ["build", "/x", "--platform", "macos", "--kind", "unit"],
     argumentsOnStatus: ["status", "now"],
     gcNightlyAndWeekly: ["gc", "--nightly", "--weekly"],
@@ -133,6 +137,18 @@ describe("usage errors", () => {
     const { exitCode, out } = await run(["--help"]);
     assert.equal(exitCode, 0);
     assert.match(out.join("\n"), /mac-test build/);
+  });
+});
+
+describe("test timeout", () => {
+  it("passesTheTimeoutToTheSubmittedJob", async () => {
+    const submitted: unknown[] = [];
+    const { exitCode } = await run([...testArgs(), "--test-timeout", "60"], {
+      submit: (request) => { submitted.push(request); return { job_id: jobId, workspace_id: workspaceId, state: "queued" }; },
+      job: inSequence(finishedJob("passed")),
+    });
+    assert.equal(exitCode, 0);
+    assert.equal((submitted[0] as { testTimeoutSeconds?: number }).testTimeoutSeconds, 60);
   });
 });
 

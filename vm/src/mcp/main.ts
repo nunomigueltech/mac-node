@@ -103,10 +103,11 @@ export function createMacNodeServer(node: MacNode): McpServer {
         ...startJobShape,
         kind: z.enum(["package", "unit", "ui", "all"]).describe("Which tests to run."),
         only: z.array(z.string()).optional().describe("Test identifiers to run instead of the whole kind."),
+        test_timeout_seconds: z.number().int().min(1).max(600).optional().describe("ui and all only: the time limit of each UI test in seconds, default 300; a test that runs longer fails by name."),
       }),
     },
-    respondTo(({ path, kind, platform, scheme, device, only }) =>
-      startJobOnMac({ path, action: "test", kind, platform, scheme, device, only }),
+    respondTo(({ path, kind, platform, scheme, device, only, test_timeout_seconds }) =>
+      startJobOnMac({ path, action: "test", kind, platform, scheme, device, only, testTimeoutSeconds: test_timeout_seconds }),
     ),
   );
 

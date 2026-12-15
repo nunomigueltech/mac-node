@@ -77,7 +77,7 @@ const testKinds = ["package", "unit", "ui", "all"] as const;
 const usage = `Usage:
   mac-test status
   mac-test build <path> --platform macos|ios-sim [--scheme S] [--device D]
-  mac-test test <path> --kind package|unit|ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]...
+  mac-test test <path> --kind package|unit|ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]... [--test-timeout SECONDS]
   mac-test gc [--dry-run] [--nightly | --weekly]
   mac-test drain [--resume]
   mac-test reap
@@ -85,6 +85,7 @@ const usage = `Usage:
   mac-test --help
 
 --device (ios-sim): iphone (default), ipad, or a simulator model name such as "iPhone 16e"; each run uses its own copy, deleted afterwards.
+--test-timeout (ui and all): time limit of each UI test in seconds, 1 to 600, default 300; a test that runs longer fails by name.
 
 gc deletes old workspaces, results and build folders on the Mac; --dry-run lists what it would do. drain stops new jobs and waits until the Mac can be updated or restarted; drain --resume accepts jobs again. reap ends sessions whose keeper died and removes stale simulator copies. doctor checks the VM and the Mac and prints a fix for each problem.
 
@@ -111,6 +112,7 @@ const testOptions = {
   ...sharedOptions,
   kind: { type: "string" },
   only: { type: "string", multiple: true },
+  "test-timeout": { type: "string" },
 } as const;
 
 const gcOptions = {
@@ -125,6 +127,17 @@ function requireOneOf<Value extends string>(optionName: string, value: string | 
     throw new UsageError(`--${optionName} must be one of ${allowed.join("|")}`);
   }
   return match;
+}
+
+function parseTestTimeoutSeconds(text: string | undefined): number | undefined {
+  if (text === undefined) {
+    return undefined;
+  }
+  const seconds = Number(text);
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 600) {
+    throw new UsageError("--test-timeout must be a whole number of seconds from 1 to 600");
+  }
+  return seconds;
 }
 
 function parseCommand(args: string[]): Command {
@@ -168,6 +181,7 @@ function parseCommand(args: string[]): Command {
         request: {
           path: path.resolve(positionals[0] ?? ""), action: "test", platform, kind,
           scheme: values.scheme, device: values.device, only: values.only,
+          testTimeoutSeconds: parseTestTimeoutSeconds(values["test-timeout"]),
         },
       };
     }

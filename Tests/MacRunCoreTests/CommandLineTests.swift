@@ -40,6 +40,7 @@ private let malformedCommandLines: [[String]] = [
     ["submit", "--workspace", workspaceID, "--platform", "macos"],
     ["job", "20260101-101010-abcdef", "--follow", "--wait-seconds", "1"],
     Array(testArguments(kind: "unit").dropLast(2)),
+    testArguments(kind: "ui", ["--test-timeout"]),
 ]
 
 private let invalidCommandLines: [[String]] = [
@@ -59,6 +60,12 @@ private let invalidCommandLines: [[String]] = [
     buildArguments + ["--lock-wait-seconds", "7201"],
     buildArguments + ["--lock-wait-seconds", "-1"],
     buildArguments + ["--lock-wait-seconds", "soon"],
+    testArguments(kind: "ui", ["--test-timeout", "0"]),
+    testArguments(kind: "ui", ["--test-timeout", "601"]),
+    testArguments(kind: "ui", ["--test-timeout", "soon"]),
+    testArguments(kind: "unit", ["--test-timeout", "60"]),
+    testArguments(kind: "package", ["--test-timeout", "60"]),
+    buildArguments + ["--test-timeout", "60"],
     ["submit", "--workspace", "XYZ", "--action", "build", "--platform", "macos"],
     ["job", "not-a-job"],
     ["job", "20260101-101010-abcdef", "--wait-seconds", "61"],
@@ -256,6 +263,24 @@ struct CommandParsingTests {
     @Test func acceptsTheRangeBoundaries() throws {
         #expect(try parseSubmit(["--lock-wait-seconds", "0"]).lockWaitSeconds == 0)
         #expect(try parseSubmit(["--lock-wait-seconds", "7200"]).lockWaitSeconds == 7200)
+    }
+
+    @Test func parsesTheTestTimeoutForUIAndAllRuns() throws {
+        for kind in ["ui", "all"] {
+            let request = try parseTestSubmit(kind: kind, ["--test-timeout", "60"])
+            #expect(request.testTimeoutSeconds == 60)
+        }
+        #expect(try parseTestSubmit(kind: "ui", ["--test-timeout", "1"]).testTimeoutSeconds == 1)
+        #expect(try parseTestSubmit(kind: "ui", ["--test-timeout", "600"]).testTimeoutSeconds == 600)
+        #expect(try parseTestSubmit(kind: "ui").testTimeoutSeconds == nil)
+    }
+
+    private func parseTestSubmit(kind: String, _ extra: [String] = []) throws -> JobRequest {
+        guard case .submit(_, let request) = try CommandParser.parse(testArguments(kind: kind, extra), now: fixedNow)
+        else {
+            throw CommandLineError.internalFailure("not a submit command")
+        }
+        return request
     }
 
     @Test func packageTestsAcceptOnlyPlatformFreeOptions() throws {

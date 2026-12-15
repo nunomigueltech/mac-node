@@ -196,7 +196,7 @@ enum CommandParser {
         let spec = OptionSpec(
             valued: [
                 "--workspace", "--action", "--platform", "--kind", "--subdir", "--workspace-file", "--project",
-                "--scheme", "--device", "--only", "--client", "--lock-wait-seconds",
+                "--scheme", "--device", "--only", "--test-timeout", "--client", "--lock-wait-seconds",
             ],
             repeatable: ["--only"],
             flags: ["--include-performance"]
@@ -216,6 +216,8 @@ enum CommandParser {
             device: try arguments.freeFormValue("--device"),
             only: try arguments.freeFormValues("--only"),
             includePerformance: arguments.hasFlag("--include-performance"),
+            testTimeoutSeconds: try arguments.integer(
+                "--test-timeout", in: XcodebuildInvocation.testTimeoutSecondsRange),
             client: try arguments.enumCase(ClientKind.self, "--client") ?? .agent,
             lockWaitSeconds: try arguments.integer("--lock-wait-seconds", in: lockWaitSecondsRange)
                 ?? defaultLockWaitSeconds,
@@ -239,6 +241,9 @@ enum CommandParser {
         }
         if request.workspaceFile != nil && request.project != nil {
             throw CommandLineError.invalidInput("--workspace-file and --project are mutually exclusive; pass only one")
+        }
+        if request.testTimeoutSeconds != nil && request.kind != .ui && request.kind != .all {
+            throw CommandLineError.invalidInput("--test-timeout only applies to --kind ui or all; remove it")
         }
         if request.device != nil && request.platform != .iosSimulator {
             throw CommandLineError.invalidInput("--device only applies to --platform ios-sim; remove it for macos")
@@ -364,11 +369,13 @@ enum Usage {
                               [--kind package|unit|ui|all] [--subdir <relative path>]
                               [--workspace-file <relative path> | --project <relative path>]
                               [--scheme <name>] [--device <name>] [--only <Target[/Class[/method]]>]...
-                              [--include-performance] [--client agent|ci] [--lock-wait-seconds 0..7200]
+                              [--include-performance] [--test-timeout 1..600]
+                              [--client agent|ci] [--lock-wait-seconds 0..7200]
 
         --kind is required for --action test and not allowed for build. --kind package needs
         --platform macos and none of --workspace-file, --project, --scheme, --device, --only.
-        --device needs --platform ios-sim. Default --client agent, default --lock-wait-seconds 1200.
+        --device needs --platform ios-sim. --test-timeout is the per-test time limit in seconds for
+        --kind ui and all (default 300). Default --client agent, default --lock-wait-seconds 1200.
         """
 
     static let job = """

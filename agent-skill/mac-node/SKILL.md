@@ -15,6 +15,8 @@ Order your checks `package`, then `unit`, then `ui`:
 2. `mac_test` with `kind: unit`.
 3. `mac_test` with `kind: ui`, on macOS, and on `ios-sim` when the change touches iOS.
 
+A UI test that runs longer than its time limit (300 s by default) fails by name; raise the limit per call with `test_timeout_seconds`, up to 600 s.
+
 `mac_build` is for a build without tests. Pass `path` (a folder under `~/.paseo/worktrees`, `~/dev` or `~/projects`), `platform` (`macos` or `ios-sim`) and, when needed, `scheme`, `device` (`iphone` by default, `ipad`) and `only` (narrows a test run).
 
 ## Follow a job

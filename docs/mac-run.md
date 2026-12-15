@@ -90,7 +90,7 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
        [--kind package|unit|ui|all] [--subdir <rel>]
        [--workspace-file <rel> | --project <rel>] [--scheme S] [--device D]
        [--only <Target[/Class[/method]]>]... [--include-performance]
-       [--client agent|ci] [--lock-wait-seconds N]
+       [--test-timeout N] [--client agent|ci] [--lock-wait-seconds N]
 ```
 
 | Option | Required | Default | Constraint |
@@ -106,6 +106,7 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 | `--device` | no | `iphone` | only with `--platform ios-sim`, and only used by iOS test jobs. `iphone`, `ipad`, a golden's model name (`iPhone 17`, `iPad (A16)`), or any other model the newest iOS runtime supports, which gets a fresh device instead of a clone of a golden. UDIDs are not accepted. Anything else fails the job with the list of accepted values. See Simulator pool |
 | `--only` | no | none | repeatable; `Target`, `Target/Class` or `Target/Class/method`. Overrides what `--kind` would select |
 | `--include-performance` | no | off | flag, takes no value |
+| `--test-timeout` | no | 300 | whole number 1 to 600: the time limit in seconds of each UI test. Only for `--kind ui` or `all`, else 65 |
 | `--client` | no | `agent` | `agent` or `ci` |
 | `--lock-wait-seconds` | no | 1200 | whole number 0 to 7200. One budget for all of the job's lock waits, counted from submission (see Resources and locking) |
 
@@ -700,12 +701,12 @@ All files are written atomically as JSON with sorted keys and ISO 8601 dates. Cl
 {
   "workspace_id": "1a2b3c4d5e6f7a8b", "action": "test", "platform": "macos", "kind": "unit",
   "subdir": "App", "scheme": "App",
-  "only": ["AppTests/Login"], "include_performance": false, "client": "agent",
+  "only": ["AppTests/Login"], "include_performance": false, "test_timeout_seconds": 120, "client": "agent",
   "lock_wait_seconds": 1200, "submitted_at": "2026-01-31T14:03:09Z"
 }
 ```
 
-`kind`, `subdir`, `workspace_file`, `project`, `scheme`, `device` are omitted when not given. `only` is always an array.
+`kind`, `subdir`, `workspace_file`, `project`, `scheme`, `device`, `test_timeout_seconds` are omitted when not given. `only` is always an array.
 
 ### status.json
 
@@ -767,6 +768,7 @@ Locks are flock files under `locks/` (the kernel drops them when a process dies)
 - A UI session keeper holds one global resource for the whole session (`mac-desktop` or a `sim-slot`), without waiting for it (see UI sessions, Locks). A job and a session therefore exclude each other on `mac-desktop` and on a slot.
 - A job that cannot get a lock polls for it, setting its message to `Waiting for <lock>: <client> job <id> since HH:MM…` (naming the current holder). The wait is one budget: every lock the job takes (the workspace lock, `build`, then `mac-desktop` or a `sim-slot`) shares the deadline `submitted_at + lock_wait_seconds`, so time spent waiting for one lock, or queued before the runner started, is not available to the next. When the deadline has passed, the job ends with outcome `lock_timeout`.
 - Performance tests (test names containing `Performance`) are skipped unless `--include-performance` is given.
+- UI tests (`--kind ui` and the UI part of `all`, on both platforms) run with a per-test time limit: `-test-timeouts-enabled YES -default-test-execution-time-allowance <N> -maximum-test-execution-time-allowance 600`, where N is `--test-timeout` (default 300). A test that runs longer fails by name in the results summary, with xcresult's timeout message as the failure message. xcodebuild rounds the allowance up to whole minutes. `all` runs unit and UI tests in one xcodebuild invocation, so its limit covers the unit tests too. `unit` and `package` runs get no limit: a hanging unit test is rare, and a one-minute granularity suits UI tests.
 - macOS UI and `all` test kinds run serially (no parallel testing); macOS unit tests may run in parallel. iOS simulator tests always run serially (`-parallel-testing-enabled NO`): parallel testing would clone the destination into `~/Library/Developer/XCTestDevices`, outside the simulator pool.
 - An iOS test job holds its sim slot for the whole test phase, and runs on a simulator copy that the pool creates after the slot is taken and removes before the slot is released (see Simulator pool).
 - xcodebuild runs with signing overridden: macOS ad-hoc (`CODE_SIGN_IDENTITY=-`, manual style, empty team and provisioning profile), iOS simulator `CODE_SIGNING_ALLOWED=NO`.

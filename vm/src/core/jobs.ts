@@ -62,6 +62,8 @@ export interface StartJobRequest {
   scheme?: string;
   device?: string;
   only?: string[];
+  /** Per-test time limit of a UI run, 1 to 600; the Mac applies 300 when absent. */
+  testTimeoutSeconds?: number;
 }
 
 export interface CallOptions {
@@ -107,6 +109,7 @@ export async function startJob(node: MacNode, request: StartJobRequest, options:
     scheme: request.scheme,
     device: request.device,
     only: request.only,
+    testTimeoutSeconds: request.testTimeoutSeconds,
   });
 }
 
