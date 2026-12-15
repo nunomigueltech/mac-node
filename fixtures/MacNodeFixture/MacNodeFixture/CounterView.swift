@@ -10,6 +10,8 @@ struct CounterView: View {
             Button("Increment") {
                 counter.increment()
             }
+            // Large text (17 pt semibold) needs less contrast, which the accessibility audit asks for.
+            .font(.headline)
             .accessibilityIdentifier("incrementButton")
         }
         .padding()
