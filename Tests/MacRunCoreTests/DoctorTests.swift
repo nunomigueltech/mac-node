@@ -115,6 +115,23 @@ import Testing
         #expect(DoctorProbe.parseDeviceName(devicePlist: Data("junk".utf8)) == nil)
     }
 
+    @Test func readsDeviceNamesThroughTheResolvedDeviceSetLink() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "doctor-device-set-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let deviceSet = folder.appending(path: "Devices")
+        let deviceFolder = deviceSet.appending(path: "ABC-123")
+        try FileManager.default.createDirectory(at: deviceFolder, withIntermediateDirectories: true)
+        let plist = "<plist version=\"1.0\"><dict><key>name</key><string>mac-node golden iPhone 17</string></dict></plist>"
+        try Data(plist.utf8).write(to: deviceFolder.appending(path: "device.plist"))
+        let link = folder.appending(path: "Link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: deviceSet)
+
+        let resolvedPath = DoctorProbe.resolveSymlinks(link.path)
+
+        let names = try DoctorProbe.readDeviceNames(inDeviceSet: URL(filePath: resolvedPath, directoryHint: .isDirectory))
+        #expect(names == ["mac-node golden iPhone 17"])
+    }
+
     @Test func parsesMacUIPermissions() throws {
         let output = #"{"accessibility":true,"responsibility":"disclaimed","screen_recording":false}"#
         #expect(try DoctorProbe.parseMacUIPermissions(output) == MacUIPermissions(accessibility: true, screenRecording: false, responsibility: "disclaimed"))

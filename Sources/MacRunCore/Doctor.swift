@@ -207,11 +207,12 @@ public struct Doctor: Sendable {
 
     private func checkSimulators() -> DoctorCheck {
         let deviceSet = homeDirectory.appending(path: "Library/Developer/CoreSimulator/Devices")
+        let resolvedDeviceSet = DoctorProbe.resolveSymlinks(deviceSet.path)
         let problems = gathering {
             DoctorEvaluation.evaluateSimulators(
-                resolvedDeviceSet: DoctorProbe.resolveSymlinks(deviceSet.path),
+                resolvedDeviceSet: resolvedDeviceSet,
                 isDeviceSetSymlink: (try? FileManager.default.destinationOfSymbolicLink(atPath: deviceSet.path)) != nil,
-                deviceNames: try DoctorProbe.readDeviceNames(inDeviceSet: deviceSet),
+                deviceNames: try DoctorProbe.readDeviceNames(inDeviceSet: URL(filePath: resolvedDeviceSet, directoryHint: .isDirectory)),
                 goldenNames: SimulatorPoolConfiguration.production.goldens.map(\.deviceName))
         }
         return DoctorCheck(name: "simulators", passDetail: "The device set is on \(Self.buildVolumePath) and has both golden devices", problems: problems)
