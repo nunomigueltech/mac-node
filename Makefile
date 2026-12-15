@@ -20,6 +20,9 @@ endif
 clean-dist:
 	rm -rf dist
 
+# `make dist SIGN_IDENTITY="Developer ID Application: Name (TEAMID)"` signs macui with that identity, so its macOS
+# privacy grants survive an upgrade (scripts/sign-macui.sh). Without SIGN_IDENTITY macui stays ad-hoc signed by the
+# linker, and so do mac-run and mac-node-dispatch, which hold no privacy grant.
 # AXe is fetched into dist/axe-fetch (fetch-axe.sh refuses an existing destination), then its payload,
 # the directory holding axe and Frameworks/, becomes dist/mac/AXe.
 dist-mac:
@@ -30,6 +33,7 @@ dist-mac:
 	for product in mac-run mac-node-dispatch macui; do \
 	    /usr/bin/install -m 755 "$$bin_path/$$product" "dist/mac/$$product"; \
 	done
+	[ "$${SIGN_IDENTITY+set}" != set ] || scripts/sign-macui.sh dist/mac/macui "$$SIGN_IDENTITY"
 	scripts/configure-rrsync.sh dist/mac
 	scripts/fetch-axe.sh dist/axe-fetch
 	payload=; \

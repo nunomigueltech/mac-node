@@ -245,10 +245,22 @@ public struct Doctor: Sendable {
     }
 
     private func checkMacUIPermissions() -> DoctorCheck {
-        let problems = gathering {
+        var problems = gathering {
             DoctorEvaluation.evaluateMacUIPermissions(try DoctorProbe.readMacUIPermissions(prompting: isInteractive))
         }
-        return DoctorCheck(name: "macui-permissions", passDetail: "macui has Accessibility and Screen Recording and is its own responsible process", problems: problems)
+        var signatureDescription = ""
+        problems += gathering {
+            let signature = try DoctorProbe.readMacUISignature(of: try DoctorProbe.readMacUIPath())
+            signatureDescription = DoctorEvaluation.describeMacUISignature(signature)
+            return DoctorEvaluation.evaluateMacUISignature(signature)
+        }
+        problems += gathering {
+            DoctorEvaluation.evaluateFileAccessRequests(try DoctorProbe.readFileAccessRequests(of: try DoctorProbe.readMacUIPath()))
+        }
+        return DoctorCheck(
+            name: "macui-permissions",
+            passDetail: "macui has Accessibility and Screen Recording, is its own responsible process, is \(signatureDescription) and has not asked for file access",
+            problems: problems)
     }
 
     private func checkAuthorizedKey() -> DoctorCheck {
@@ -551,6 +563,31 @@ enum DoctorEvaluation {
             problems.append(.warn("macui responsibility is \(permissions.responsibility), not disclaimed, so grants may not apply", fix: fix))
         }
         return problems
+    }
+
+    static func describeMacUISignature(_ signature: MacUISignature) -> String {
+        switch signature {
+        case .adHoc: "signed ad hoc"
+        case .identity(let authority, let teamIdentifier):
+            "signed by \(authority)" + (teamIdentifier.map { ", team \($0)" } ?? "")
+        }
+    }
+
+    static func evaluateMacUISignature(_ signature: MacUISignature) -> [DoctorProblem] {
+        guard case .adHoc = signature else { return [] }
+        return [
+            .warn(
+                "macui is signed ad hoc, so macOS ties its grants to this exact build",
+                fix: "Approve macui again after every install, or install a macui signed with a Developer ID (make dist SIGN_IDENTITY=\"...\", see the README) to approve it once.")
+        ]
+    }
+
+    static func evaluateFileAccessRequests(_ requests: [FileAccessRequest]) -> [DoctorProblem] {
+        requests.map { request in
+            .warn(
+                "macui asked for file access (\(request.service), \(request.lastModified)): something handed it a path on \(Doctor.buildVolumePath). mac-node keeps macui's files on the internal disk; if a dialog for macui is on screen, either answer is fine.",
+                fix: "")
+        }
     }
 
     /// Never puts key material into a detail: only the options before the key type.

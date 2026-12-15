@@ -312,6 +312,99 @@ import Testing
         #expect(DoctorEvaluation.evaluateAXeVersion("axe 0.0.1").count == 1)
     }
 
+    private static let adHocCodesignOutput = """
+        Executable=/Users/builder/mac-node-dev/wet-hyena/.build/out/Products/Release/macui
+        Identifier=macui
+        Format=Mach-O thin (arm64)
+        CodeDirectory v=20400 size=3902 flags=0x20002(adhoc,linker-signed) hashes=119+0 location=embedded
+        Signature=adhoc
+        Info.plist=not bound
+        TeamIdentifier=not set
+        Sealed Resources=none
+        Internal requirements=none
+        """
+
+    private static let developerIDCodesignOutput = """
+        Executable=/usr/local/libexec/mac-node/macui
+        Identifier=com.mac-node.macui
+        Format=Mach-O thin (arm64)
+        CodeDirectory v=20500 size=4012 flags=0x0(none) hashes=119+7 location=embedded
+        Signature size=8994
+        Authority=Developer ID Application: Example Owner (ABCDE12345)
+        Authority=Developer ID Certification Authority
+        Authority=Apple Root CA
+        Timestamp=Dec 15, 2026 at 16:30:00
+        Info.plist=not bound
+        TeamIdentifier=ABCDE12345
+        Sealed Resources=none
+        Internal requirements count=1 size=172
+        """
+
+    @Test func parsesAdHocSignature() throws {
+        #expect(try DoctorProbe.parseMacUISignature(Self.adHocCodesignOutput) == .adHoc)
+    }
+
+    @Test func parsesDeveloperIDSignatureWithItsLeafAuthorityAndTeam() throws {
+        #expect(
+            try DoctorProbe.parseMacUISignature(Self.developerIDCodesignOutput)
+                == .identity(authority: "Developer ID Application: Example Owner (ABCDE12345)", teamIdentifier: "ABCDE12345"))
+    }
+
+    @Test func parsesSignatureWithoutTeam() throws {
+        let output = "Identifier=x\nAuthority=Some Local Certificate\nTeamIdentifier=not set\n"
+        #expect(try DoctorProbe.parseMacUISignature(output) == .identity(authority: "Some Local Certificate", teamIdentifier: nil))
+    }
+
+    @Test func rejectsCodesignOutputOfUnsignedBinary() {
+        #expect(throws: DoctorProbeError.self) { try DoctorProbe.parseMacUISignature("Identifier=macui\nSignature=none\n") }
+    }
+
+    @Test func adHocSignatureWarnsThatGrantsAreLostOnEveryInstall() {
+        let problems = DoctorEvaluation.evaluateMacUISignature(.adHoc)
+        #expect(problems.map(\.status) == [.warn])
+        #expect(problems.first?.fix.contains("after every install") == true)
+        #expect(DoctorEvaluation.evaluateMacUISignature(.identity(authority: "A", teamIdentifier: "T")).isEmpty)
+    }
+
+    @Test func describesSignatureForThePassDetail() {
+        #expect(DoctorEvaluation.describeMacUISignature(.adHoc) == "signed ad hoc")
+        #expect(
+            DoctorEvaluation.describeMacUISignature(.identity(authority: "Developer ID Application: Example Owner (ABCDE12345)", teamIdentifier: "ABCDE12345"))
+                == "signed by Developer ID Application: Example Owner (ABCDE12345), team ABCDE12345")
+    }
+
+    private static let macuiPath = "/Users/builder/mac-node-dev/wet-hyena/.build/out/Products/Release/macui"
+
+    @Test func parsesFileAccessRowsOfTheGivenClientOnly() {
+        let output = [
+            "kTCCServiceSystemPolicyAllFiles\t\(Self.macuiPath)\t0\t2026-12-15 16:18:50",
+            "kTCCServiceSystemPolicyRemovableVolumes\t\(Self.macuiPath)\t2\t2026-12-16 09:00:00",
+            "kTCCServiceSystemPolicyAllFiles\t/usr/local/libexec/mac-node/macui\t2\t2026-12-15 16:18:50",
+            "kTCCServiceAccessibility\t\(Self.macuiPath)\t2\t2026-12-15 16:18:50",
+            "garbled line",
+        ].joined(separator: "\n")
+
+        let requests = DoctorProbe.parseFileAccessRequests(sqliteOutput: output, client: Self.macuiPath)
+
+        #expect(requests == [
+            FileAccessRequest(service: "kTCCServiceSystemPolicyAllFiles", authValue: "0", lastModified: "2026-12-15 16:18:50"),
+            FileAccessRequest(service: "kTCCServiceSystemPolicyRemovableVolumes", authValue: "2", lastModified: "2026-12-16 09:00:00"),
+        ])
+        #expect(DoctorProbe.parseFileAccessRequests(sqliteOutput: "", client: Self.macuiPath).isEmpty)
+    }
+
+    @Test func fileAccessRequestWarnsWithTheDateAndTheInternalDiskAdvice() {
+        let request = FileAccessRequest(service: "kTCCServiceSystemPolicyAllFiles", authValue: "0", lastModified: "2026-12-15 16:18:50")
+
+        let problems = DoctorEvaluation.evaluateFileAccessRequests([request])
+
+        #expect(problems.map(\.status) == [.warn])
+        #expect(
+            problems.first?.detail
+                == "macui asked for file access (kTCCServiceSystemPolicyAllFiles, 2026-12-15 16:18:50): something handed it a path on /Volumes/Build. mac-node keeps macui's files on the internal disk; if a dialog for macui is on screen, either answer is fine.")
+        #expect(DoctorEvaluation.evaluateFileAccessRequests([]).isEmpty)
+    }
+
     @Test func rrsyncMustUseHomebrewRsync() {
         #expect(DoctorEvaluation.evaluateRrsync(source: "import os\nRSYNC = '/opt/homebrew/bin/rsync'\n").isEmpty)
         #expect(DoctorEvaluation.evaluateRrsync(source: "RSYNC = '/usr/bin/rsync'\n").count == 1)

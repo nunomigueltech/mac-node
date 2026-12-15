@@ -91,6 +91,10 @@ The disclaim is non-fatal. If the symbol is missing or the spawn fails, `macui` 
 
 `permissions` prints the state of both permissions without changing anything. `permissions --prompt` asks macOS to show its dialogs for what is missing. The dialogs appear on the Mac's console desktop and the owner of the Mac must answer them there, so it is meant to be run by a person (an installer or doctor check), not by a client. Grants are made to the `macui` executable in System Settings > Privacy & Security. Without them, commands that need them exit 69 with `Accessibility permission is missing for macui; ...` or `Screen Recording permission is missing for macui; ...`; `mac-run` reports that as exit 70.
 
+### Signing
+
+By default `macui` is ad-hoc signed by the linker, and macOS ties the grants of an ad-hoc binary to its exact build, so each `make dist` and install voids them. `make dist SIGN_IDENTITY="Developer ID Application: Name (TEAMID)"` instead runs `codesign --force --sign <identity> --identifier com.mac-node.macui --timestamp` on `macui` (find the name with `security find-identity -v -p codesigning`); the secure timestamp keeps the signature valid after the certificate expires, so codesign fails when Apple's timestamp server cannot be reached, and it also fails over SSH while the keychain is locked (`security unlock-keychain` first). It never falls back to ad-hoc. The grants are then given once and survive upgrades while the identity and the identifier stay the same. This is unverified on this Mac until the owner's install, because the certificate is in the admin's keychain, not builder's. `mac-run` and `mac-node-dispatch` stay ad-hoc: no privacy grant depends on them. The identifier does not affect the disclaim: `macui` re-executes itself by path with `posix_spawn` and nothing in it reads its signing identifier.
+
 ## What has been run
 
 On a real Mac, over SSH (a background session), measured:

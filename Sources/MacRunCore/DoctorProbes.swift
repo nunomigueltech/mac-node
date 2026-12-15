@@ -53,6 +53,20 @@ struct MacUIPermissions: Decodable, Equatable {
     let responsibility: String
 }
 
+/// How the installed `macui` is signed. Ad-hoc signatures change with every build, so macOS drops the
+/// privacy grants of an ad-hoc `macui` whenever it is reinstalled.
+enum MacUISignature: Equatable {
+    case adHoc
+    case identity(authority: String, teamIdentifier: String?)
+}
+
+/// A row of the TCC database: `macui` asked for access to files and was answered (`authValue` 0 is denied, 2 is allowed).
+struct FileAccessRequest: Equatable {
+    let service: String
+    let authValue: String
+    let lastModified: String
+}
+
 /// Everything that reads the system: subprocesses, files and `statfs`, and the pure parsers of their output.
 enum DoctorProbe {
     static let toolTimeoutSeconds: TimeInterval = 20
@@ -169,12 +183,45 @@ enum DoctorProbe {
         (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []
     }
 
+    /// The real path of the `macui` next to this executable: the path macOS keys its privacy grants by.
+    static func readMacUIPath() throws -> String {
+        resolveSymlinks(try ExecutableLocation.currentExecutableDirectory().appending(path: "macui").path)
+    }
+
+    /// `codesign -dvv` prints its description on standard error.
+    static func readMacUISignature(of macui: String) throws -> MacUISignature {
+        let output = try run("/usr/bin/codesign", ["-dvv", macui])
+        guard output.exitStatus == 0 else {
+            throw DoctorProbeError("codesign -dvv \(macui) exited \(output.exitStatus): \(firstLine(of: output.standardError))")
+        }
+        return try parseMacUISignature(String(decoding: output.standardError, as: UTF8.self))
+    }
+
+    /// The file-access rows of the system TCC database that name `macui`. The query is fixed and the client is
+    /// compared here, so no path ever becomes part of SQL.
+    static func readFileAccessRequests(of macui: String) throws -> [FileAccessRequest] {
+        let output = try readText("/usr/bin/sqlite3", ["-readonly", "-separator", "\t", tccDatabasePath, fileAccessQuery])
+        return parseFileAccessRequests(sqliteOutput: output, client: macui)
+    }
+
     static func readMacUIPermissions(prompting: Bool) throws -> MacUIPermissions {
-        let macui = try ExecutableLocation.currentExecutableDirectory().appending(path: "macui").path
+        let macui = try readMacUIPath()
         if prompting {
             _ = try run(macui, ["permissions", "--prompt"])
         }
         return try parseMacUIPermissions(try readText(macui, ["permissions"]))
+    }
+
+    static let tccDatabasePath = "/Library/Application Support/com.apple.TCC/TCC.db"
+
+    /// Asking to read files on `/Volumes/Build` (a removable volume to macOS) or anywhere (all files) from a
+    /// process that has not been granted that.
+    static let fileAccessServices = ["kTCCServiceSystemPolicyAllFiles", "kTCCServiceSystemPolicyRemovableVolumes"]
+
+    private static var fileAccessQuery: String {
+        let services = fileAccessServices.map { "'\($0)'" }.joined(separator: ",")
+        let lastModifiedAsText = "case typeof(last_modified) when 'integer' then datetime(last_modified,'unixepoch','localtime') else last_modified end"
+        return "select service,client,auth_value,\(lastModifiedAsText) from access where service in (\(services))"
     }
 
     // MARK: Pure parsers
@@ -282,6 +329,30 @@ enum DoctorProbe {
             return try decoder.decode(MacUIPermissions.self, from: Data(macuiOutput.utf8))
         } catch {
             throw DoctorProbeError("macui permissions printed unexpected output: \(error)")
+        }
+    }
+
+    /// The signature kind in `codesign -dvv` output: `Signature=adhoc`, or the first (leaf) `Authority=` line and `TeamIdentifier=`.
+    static func parseMacUISignature(_ codesignOutput: String) throws -> MacUISignature {
+        let lines = codesignOutput.split(separator: "\n").map(String.init)
+        if lines.contains("Signature=adhoc") { return .adHoc }
+        guard let authority = value(ofLineStarting: "Authority=", in: lines) else {
+            throw DoctorProbeError("codesign printed neither Signature=adhoc nor an Authority line; is macui unsigned?")
+        }
+        let team = value(ofLineStarting: "TeamIdentifier=", in: lines)
+        return .identity(authority: authority, teamIdentifier: team == "not set" ? nil : team)
+    }
+
+    private static func value(ofLineStarting prefix: String, in lines: [String]) -> String? {
+        lines.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
+    }
+
+    /// The rows of the fixed TCC query (tab-separated service, client, auth_value, time) whose client is `client`.
+    static func parseFileAccessRequests(sqliteOutput: String, client: String) -> [FileAccessRequest] {
+        sqliteOutput.split(separator: "\n").compactMap { line in
+            let fields = line.components(separatedBy: "\t")
+            guard fields.count == 4, fields[1] == client, fileAccessServices.contains(fields[0]) else { return nil }
+            return FileAccessRequest(service: fields[0], authValue: fields[2], lastModified: fields[3])
         }
     }
 

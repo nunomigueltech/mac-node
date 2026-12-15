@@ -97,14 +97,25 @@ install_build() {
         ensure_builder_folder "$build_volume/mac-test/$folder"
     done
 
+    print_macui_signature
     print_next_steps
+}
+
+# Shows whether macui is ad-hoc or identity signed, which decides whether its grants survive this install.
+print_macui_signature() {
+    echo "macui signature ($install_dir/macui):"
+    /usr/bin/codesign -dvv "$install_dir/macui" 2>&1 |
+        /usr/bin/grep -E '^(Identifier|Signature|Authority|TeamIdentifier)=' | /usr/bin/sed 's/^/  /' || true
+    /usr/bin/codesign -d -r- "$install_dir/macui" 2>&1 | /usr/bin/grep '^designated' | /usr/bin/sed 's/^/  /' || true
 }
 
 print_next_steps() {
     cat <<EOF
 
 Next steps for the owner:
-  1. Approve macui again. Reinstalling changes its ad-hoc signature, so the earlier grants are gone.
+  1. Approve macui. If its signature above is Signature=adhoc, reinstalling changed it, so the earlier grants are gone.
+     If it names a Developer ID Authority (make dist SIGN_IDENTITY=...), the grants stay while that identity and
+     identifier stay the same, and this step is needed only the first time.
      With Screen Sharing open on builder's console, run on the VM: mac-test doctor --interactive
      (or on the Mac as builder: /usr/local/bin/mac-run doctor --interactive) and allow Accessibility and Screen Recording for $install_dir/macui.
   2. Create the golden simulators, as builder at the console (after the device set was moved):
