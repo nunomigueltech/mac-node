@@ -113,7 +113,6 @@ extension JobExecution {
         try makeRoomForStage(
             productBytes: productBytes, currentStageBytes: currentStageBytes, using: stageDeletion)
 
-        let stageDirectory = paths.stageRoot.appending(path: workspaceID.rawValue, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: stageDirectory, withIntermediateDirectories: true)
         let startedAt = now()
         try copyProducts(productFolders, xctestrun: xctestrun, to: stageDirectory)
@@ -124,6 +123,11 @@ extension JobExecution {
             "Staged \(TestStagePlanner.describe(bytes: productBytes)) of test products to "
                 + "\(stageDirectory.path(percentEncoded: false)) in \(seconds) s")
         return stageDirectory.appending(path: xctestrun.lastPathComponent)
+    }
+
+    /// Where this workspace's test products are staged for macOS UI runs.
+    var stageDirectory: URL {
+        paths.stageRoot.appending(path: workspaceID.rawValue, directoryHint: .isDirectory)
     }
 
     private var productsDirectory: URL {

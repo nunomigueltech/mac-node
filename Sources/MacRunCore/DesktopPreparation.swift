@@ -12,6 +12,13 @@ struct DesktopApp: Equatable, Sendable {
     let isHidden: Bool
 }
 
+/// A process as the system lists it, read fresh each time. `executablePath` has its symlinks resolved.
+struct RunningProcess: Equatable, Sendable {
+    let name: String
+    let pid: Int32
+    let executablePath: String
+}
+
 /// Clears builder's desktop for a macOS UI run: the other regular apps are hidden, never quit, and the app
 /// under test is brought to the front. The readings and actions are injected so that tests never touch a
 /// desktop; `live` is the only one that does.
@@ -19,6 +26,8 @@ struct DesktopPreparation: Sendable {
     static let hideSettleSeconds: TimeInterval = 1
     static let finderBundleID = "com.apple.finder"
     static let systemDialogOwnerName = "UserNotificationCenter"
+    static let quitGraceSeconds: TimeInterval = 5
+    static let quitPollSeconds: TimeInterval = 0.1
 
     var readApps: @Sendable () -> [DesktopApp]
     var readSystemDialogs: @Sendable () -> [Frame]
@@ -27,6 +36,12 @@ struct DesktopPreparation: Sendable {
     var isAppHidden: @Sendable (Int32) -> Bool
     var activateApp: @Sendable (Int32) -> Void
     var pause: @Sendable (TimeInterval) -> Void
+    /// Not `readApps`: that list is a snapshot this process never refreshes, so it misses apps launched later.
+    var readProcesses: @Sendable () -> [RunningProcess]
+    var requestQuit: @Sendable (Int32) -> Void
+    var forceQuit: @Sendable (Int32) -> Void
+    /// Asks the system, because `NSRunningApplication.isTerminated` only updates through the main run loop.
+    var isProcessRunning: @Sendable (Int32) -> Bool
 
     /// Hides every visible regular app except the one with `bundleID`, then reports what stayed visible and
     /// whether a system dialog is on screen. Never fails: a line to `log` says what did not work.
@@ -43,7 +58,31 @@ struct DesktopPreparation: Sendable {
         readSystemDialogs().forEach { log(Self.describeUnanswerableDialog($0)) }
     }
 
+    /// Stops every process whose executable is inside `stageDirectory`: the app a macOS UI test left running,
+    /// which LaunchServices started and xcodebuild's exit does not end. Asks each to quit, waits up to
+    /// `quitGraceSeconds`, then forces the rest. Never fails: a process that stays is not logged as stopped.
+    func stopProcesses(inside stageDirectory: URL, log: (String) -> Void) {
+        let directory = stageDirectory.resolvingSymlinksInPath().path(percentEncoded: false)
+        let leftRunning = Self.chooseProcessesToStop(from: readProcesses(), insideDirectory: directory)
+        guard !leftRunning.isEmpty else { return }
+        leftRunning.forEach { requestQuit($0.pid) }
+        var waitedSeconds: TimeInterval = 0
+        while waitedSeconds < Self.quitGraceSeconds && leftRunning.contains(where: { isProcessRunning($0.pid) }) {
+            pause(Self.quitPollSeconds)
+            waitedSeconds += Self.quitPollSeconds
+        }
+        for process in leftRunning {
+            if isProcessRunning(process.pid) { forceQuit(process.pid) }
+            log("Stopped \(process.name) (pid \(process.pid)), left running by the tests")
+        }
+    }
+
     // MARK: Pure parts
+
+    static func chooseProcessesToStop(from processes: [RunningProcess], insideDirectory directory: String) -> [RunningProcess] {
+        let directoryPrefix = directory.hasSuffix("/") ? directory : directory + "/"
+        return processes.filter { $0.executablePath.hasPrefix(directoryPrefix) }
+    }
 
     /// The regular apps that are not hidden yet, leaving out the app under test. Finder is one of them:
     /// hiding it only takes its windows off the screen.
@@ -76,7 +115,26 @@ extension DesktopPreparation {
         // stays stale after hide(); a fresh NSRunningApplication reports the current state.
         isAppHidden: { NSRunningApplication(processIdentifier: $0)?.isHidden ?? true },
         activateApp: { _ = NSRunningApplication(processIdentifier: $0)?.activate() },
-        pause: { Thread.sleep(forTimeInterval: $0) })
+        pause: { Thread.sleep(forTimeInterval: $0) },
+        readProcesses: readAllProcesses,
+        requestQuit: { pid in
+            if let app = NSRunningApplication(processIdentifier: pid) { _ = app.terminate() } else { kill(pid, SIGTERM) }
+        },
+        forceQuit: { pid in
+            if let app = NSRunningApplication(processIdentifier: pid) { _ = app.forceTerminate() } else { kill(pid, SIGKILL) }
+        },
+        isProcessRunning: { kill($0, 0) == 0 || errno != ESRCH })
+
+    private static func readAllProcesses() -> [RunningProcess] {
+        var pids = [Int32](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 64)
+        let pidCount = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<Int32>.size)))
+        return pids.prefix(max(pidCount, 0)).compactMap { pid in
+            var pathBuffer = [CChar](repeating: 0, count: 4096)
+            guard pid > 0, proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count)) > 0 else { return nil }
+            let executable = URL(fileURLWithPath: String(cString: pathBuffer)).resolvingSymlinksInPath()
+            return RunningProcess(name: executable.lastPathComponent, pid: pid, executablePath: executable.path(percentEncoded: false))
+        }
+    }
 
     private static func readRunningApps() -> [DesktopApp] {
         NSWorkspace.shared.runningApplications.map {

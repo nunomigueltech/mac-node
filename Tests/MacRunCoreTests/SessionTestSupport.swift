@@ -42,6 +42,8 @@ final class FakeDesktop: @unchecked Sendable {
     private var apps: [DesktopApp]
     private var stubbornPIDs: Set<Int32> = []
     private var dialogs: [Frame] = []
+    private var processes: [RunningProcess] = []
+    private var unquittablePIDs: Set<Int32> = []
     private let eventLog: EventLog
 
     init(apps: [DesktopApp] = [], eventLog: EventLog) {
@@ -51,6 +53,12 @@ final class FakeDesktop: @unchecked Sendable {
 
     func setApps(_ newApps: [DesktopApp]) { stateLock.withLock { apps = newApps } }
     func setStubbornPIDs(_ pids: Set<Int32>) { stateLock.withLock { stubbornPIDs = pids } }
+    func setProcesses(_ newProcesses: [RunningProcess], unquittablePIDs pids: Set<Int32> = []) {
+        stateLock.withLock {
+            processes = newProcesses
+            unquittablePIDs = pids
+        }
+    }
     func setSystemDialogs(_ newDialogs: [Frame]) { stateLock.withLock { dialogs = newDialogs } }
 
     var preparation: DesktopPreparation {
@@ -70,7 +78,19 @@ final class FakeDesktop: @unchecked Sendable {
                 self.stateLock.withLock { self.apps.first { $0.pid == pid }?.isHidden ?? true }
             },
             activateApp: { self.eventLog.append("activate \($0)") },
-            pause: { _ in self.eventLog.append("pause") })
+            pause: { _ in self.eventLog.append("pause") },
+            readProcesses: { self.stateLock.withLock { self.processes } },
+            requestQuit: { pid in
+                self.eventLog.append("quit \(pid)")
+                self.stateLock.withLock {
+                    if !self.unquittablePIDs.contains(pid) { self.processes.removeAll { $0.pid == pid } }
+                }
+            },
+            forceQuit: { pid in
+                self.eventLog.append("force \(pid)")
+                self.stateLock.withLock { self.processes.removeAll { $0.pid == pid } }
+            },
+            isProcessRunning: { pid in self.stateLock.withLock { self.processes.contains { $0.pid == pid } } })
     }
 }
 

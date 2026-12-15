@@ -110,4 +110,50 @@ import UICore
         ])
         #expect(DoctorEvaluation.evaluateDesktop(apps: [terminal], systemDialogs: []).first?.detail.hasPrefix("Terminal is visible") == true)
     }
+
+    // MARK: Stopping what the tests left running
+
+    private let stage = URL(fileURLWithPath: "/stage/ws1", isDirectory: true)
+    private let leftOver = RunningProcess(name: "Fixture", pid: 22469, executablePath: "/stage/ws1/Debug/Fixture.app/Contents/MacOS/Fixture")
+
+    @Test func stopsOnlyProcessesInsideTheStageAndSaysSo() {
+        let outside = RunningProcess(name: "Fixture", pid: 7, executablePath: "/Applications/Fixture.app/Contents/MacOS/Fixture")
+        let sibling = RunningProcess(name: "Other", pid: 8, executablePath: "/stage/ws10/Debug/Other.app/Contents/MacOS/Other")
+        let events = EventLog()
+        let desktop = FakeDesktop(eventLog: events)
+        desktop.setProcesses([leftOver, outside, sibling])
+        var logged: [String] = []
+
+        desktop.preparation.stopProcesses(inside: stage) { logged.append($0) }
+
+        #expect(events.events == ["quit 22469"])
+        #expect(logged == ["Stopped Fixture (pid 22469), left running by the tests"])
+    }
+
+    @Test func logsAndQuitsNothingWhenNothingIsLeftRunning() {
+        let events = EventLog()
+        let desktop = FakeDesktop(eventLog: events)
+        desktop.setProcesses([RunningProcess(name: "Terminal", pid: 996, executablePath: "/System/Terminal")])
+        var logged: [String] = []
+
+        desktop.preparation.stopProcesses(inside: stage) { logged.append($0) }
+
+        #expect(events.events.isEmpty)
+        #expect(logged.isEmpty)
+    }
+
+    @Test func forcesAProcessThatIgnoresTheRequestAfterTheGracePeriod() {
+        let events = EventLog()
+        let desktop = FakeDesktop(eventLog: events)
+        desktop.setProcesses([leftOver], unquittablePIDs: [22469])
+        var logged: [String] = []
+
+        desktop.preparation.stopProcesses(inside: stage) { logged.append($0) }
+
+        let pauses = events.events.filter { $0 == "pause" }.count
+        #expect(Double(pauses) * DesktopPreparation.quitPollSeconds >= DesktopPreparation.quitGraceSeconds)
+        #expect(events.events.first == "quit 22469")
+        #expect(events.events.last == "force 22469")
+        #expect(logged.count == 1)
+    }
 }

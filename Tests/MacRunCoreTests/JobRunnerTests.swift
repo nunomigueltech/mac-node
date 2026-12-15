@@ -199,6 +199,19 @@ private final class Observations: @unchecked Sendable {
     }
 }
 
+/// Lets a fake tool cancel the job it runs for, although the job's id exists only after the harness does.
+private final class CancelOnTestRun: @unchecked Sendable {
+    private let stateLock = NSLock()
+    private var cancel: (() -> Void)?
+
+    var action: (() -> Void)? {
+        get { stateLock.withLock { cancel } }
+        set { stateLock.withLock { cancel = newValue } }
+    }
+
+    func run() { action?() }
+}
+
 private struct Harness {
     let root: URL
     let paths: MacTestPaths
@@ -708,6 +721,60 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
 
         #expect(unitHarness.events.events.allSatisfy { !$0.hasPrefix("hide") })
         #expect(iosHarness.events.events.allSatisfy { !$0.hasPrefix("hide") })
+    }
+
+    // MARK: Apps left running by the tests
+
+    private func stopsTheAppLeftInTheStage(_ harness: Harness, _ id: JobID) throws {
+        let inStage = harness.paths.stageRoot.appending(path: harness.workspaceID.rawValue)
+            .appending(path: "Debug/Fixture.app/Contents/MacOS/Fixture").path
+        let elsewhere = RunningProcess(name: "Fixture", pid: 7, executablePath: "/Applications/Fixture.app/Contents/MacOS/Fixture")
+        harness.desktop.setProcesses([RunningProcess(name: "Fixture", pid: 22469, executablePath: inStage), elsewhere])
+
+        _ = harness.runner.run(id)
+
+        #expect(harness.events.events.contains("quit 22469"))
+        #expect(!harness.events.events.contains("quit 7"))
+        #expect(try harness.log(of: id).contains("[mac-run] Stopped Fixture (pid 22469), left running by the tests\n"))
+    }
+
+    @Test func stopsTheAppLeftRunningWhenTheTestsPass() throws {
+        let harness = try makeTestHarness(platform: .macos)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        try stopsTheAppLeftInTheStage(harness, try harness.submit(action: .test, platform: .macos, kind: .ui))
+    }
+
+    @Test func stopsTheAppLeftRunningWhenTheTestsFail() throws {
+        let harness = try makeTestHarness(platform: .macos, testExitStatus: 65)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        try stopsTheAppLeftInTheStage(harness, try harness.submit(action: .test, platform: .macos, kind: .all))
+    }
+
+    @Test func stopsTheAppLeftRunningWhenTheJobIsCancelledDuringTheTests() throws {
+        let cancelJob = CancelOnTestRun()
+        let harness = try Harness { arguments, paths in
+            if isBuildForTesting(arguments) { paths.writeXctestrun(platform: .macos) }
+            if arguments.first == "test-without-building" { cancelJob.run() }
+            return 0
+        }
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, platform: .macos, kind: .ui)
+        cancelJob.action = { try? harness.store.requestCancel(id) }
+
+        try stopsTheAppLeftInTheStage(harness, id)
+
+        #expect(try harness.status(of: id).outcome == .cancelled)
+    }
+
+    @Test func leavesAppsAloneForUnitAndIOSRuns() throws {
+        let harness = try makeTestHarness(platform: .macos)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let inStage = harness.paths.stageRoot.appending(path: harness.workspaceID.rawValue).appending(path: "App").path
+        harness.desktop.setProcesses([RunningProcess(name: "App", pid: 5, executablePath: inStage)])
+
+        _ = harness.runner.run(try harness.submit(action: .test, platform: .macos, kind: .unit))
+
+        #expect(harness.events.events.allSatisfy { !$0.hasPrefix("quit") })
     }
 
     private func makeTestHarness(
