@@ -3,10 +3,18 @@ import Foundation
 public struct MacTestPaths: Sendable {
     public let root: URL
 
-    public static let production = MacTestPaths(root: URL(filePath: "/Volumes/Build/mac-test"))
+    /// Where macOS UI test products are copied to run, one folder per workspace id. It is on the internal disk,
+    /// because a UI test runner built on the external volume asks for access to a removable volume and hangs.
+    public let stageRoot: URL
 
-    public init(root: URL) {
+    public static let production = MacTestPaths(
+        root: URL(filePath: "/Volumes/Build/mac-test"),
+        stageRoot: FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: "Library/Caches/mac-node/stage", directoryHint: .isDirectory))
+
+    public init(root: URL, stageRoot: URL) {
         self.root = root
+        self.stageRoot = stageRoot
     }
 
     public var jobsDirectory: URL { root.appending(path: "jobs", directoryHint: .isDirectory) }

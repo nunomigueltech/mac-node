@@ -130,9 +130,10 @@ extension JobExecution {
 
 extension JobExecution {
     func runXcodeTests(of project: XcodeProject, kind: TestKind) throws -> JobVerdict {
-        let xctestrun = try buildForTesting(project)
-        let targets = try TestPlanning.testTargets(fromXctestrun: Data(contentsOf: xctestrun))
+        let builtXctestrun = try buildForTesting(project)
+        let targets = try TestPlanning.testTargets(fromXctestrun: Data(contentsOf: builtXctestrun))
         let onlyTesting = try TestPlanning.onlyTesting(kind: kind, targets: targets, only: request.only)
+        let xctestrun = runsFromStage(kind) ? try stageTestProducts(forXctestrun: builtXctestrun) : builtXctestrun
 
         let testLock = try acquireLock(testResourceLocks())
         defer { testLock.release() }

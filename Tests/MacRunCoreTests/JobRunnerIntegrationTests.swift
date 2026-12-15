@@ -28,7 +28,7 @@ private func runJob(
 ) throws -> IntegrationRun {
     let root = try makeTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
-    let paths = MacTestPaths(root: root)
+    let paths = makeTestPaths(root: root)
     let workspaces = WorkspaceStore(paths: paths)
     let workspaceID = try workspaces.initialize(sourcePath: "/integration/\(UUID().uuidString)", branch: nil, now: Date())
     let layout = workspaces.layout(for: workspaceID)

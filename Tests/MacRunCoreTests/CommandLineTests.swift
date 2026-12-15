@@ -384,7 +384,7 @@ private struct Fixture {
         stopJob: @escaping @Sendable (JobID, Int32) throws -> Void = { _, _ in }
     ) throws {
         self.root = try root ?? makeTemporaryDirectory()
-        paths = MacTestPaths(root: self.root)
+        paths = makeTestPaths(root: self.root)
         let deviceSet = self.root.appending(path: "Devices", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: deviceSet, withIntermediateDirectories: true)
         let simulatorTools = FakeGoldenSimctl()
@@ -890,7 +890,7 @@ struct CancelCommandTests {
         let runnerStatus = JobStatus(
             state: .cancelled, message: "Cancelled by the runner", updatedAt: fixedNow, outcome: .cancelled, exitCode: 5)
         let fixture = try Fixture(root: root, stopJob: { id, _ in
-            try JobStore(paths: MacTestPaths(root: root)).writeStatus(runnerStatus, for: id)
+            try JobStore(paths: makeTestPaths(root: root)).writeStatus(runnerStatus, for: id)
         })
         let id = try fixture.createJob()
         try JobStore(paths: fixture.paths).writeStatus(

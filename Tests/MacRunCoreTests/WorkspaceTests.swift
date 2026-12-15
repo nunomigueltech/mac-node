@@ -5,7 +5,7 @@ import Testing
 
 private func makeStore() throws -> (store: WorkspaceStore, root: URL) {
     let root = try makeTemporaryDirectory()
-    return (WorkspaceStore(paths: MacTestPaths(root: root)), root)
+    return (WorkspaceStore(paths: makeTestPaths(root: root)), root)
 }
 
 private let firstMoment = Date(timeIntervalSince1970: 1_700_000_000)

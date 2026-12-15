@@ -7,7 +7,7 @@ private let submittedAt = Date(timeIntervalSince1970: 1_700_000_000)
 
 private func makeStore() throws -> (store: JobStore, root: URL) {
     let root = try makeTemporaryDirectory()
-    return (JobStore(paths: MacTestPaths(root: root)), root)
+    return (JobStore(paths: makeTestPaths(root: root)), root)
 }
 
 private func makeRequest() -> JobRequest {
@@ -217,7 +217,7 @@ private func jsonObject(at file: URL) throws -> [String: Any] {
         defer { try? FileManager.default.removeItem(at: root) }
         let later = try store.create(makeRequest(), now: submittedAt.addingTimeInterval(60))
         let earlier = try store.create(makeRequest(), now: submittedAt)
-        let jobsDirectory = MacTestPaths(root: root).jobsDirectory
+        let jobsDirectory = makeTestPaths(root: root).jobsDirectory
         try FileManager.default.createDirectory(
             at: jobsDirectory.appending(path: "not-a-job"), withIntermediateDirectories: true)
         try Data().write(to: jobsDirectory.appending(path: ".DS_Store"))

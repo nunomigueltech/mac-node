@@ -97,7 +97,7 @@ public struct GarbageCollector: Sendable {
         }
         defer { heldGCLock.release() }
 
-        let deletion = try ConfinedDeletion(root: paths.root)
+        let deletion = try ConfinedDeletion.macTestRoot(paths.root)
         if !isDryRun { try deletion.emptyTrash() }
 
         let freeBytesBefore = try readFreeBytes(paths.root)
@@ -213,7 +213,7 @@ public struct GarbageCollector: Sendable {
     }
 
     private func readLibraryReports() throws -> [DirectoryReport] {
-        let library = try ConfinedDeletion(root: homeDirectory)
+        let library = try ConfinedDeletion.macTestRoot(homeDirectory)
         return try Self.libraryReports.map { report in
             let url = homeDirectory.appending(path: report.relativePath, directoryHint: .isDirectory)
             let entries = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []

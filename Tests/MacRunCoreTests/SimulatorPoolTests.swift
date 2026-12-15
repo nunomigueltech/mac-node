@@ -263,7 +263,7 @@ private final class PoolHarness {
     @Test func aSessionCopyIsAliveWhileItsKeeperHoldsTheSessionLock() throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let paths = MacTestPaths(root: root)
+        let paths = makeTestPaths(root: root)
         let session = try #require(SessionID(validating: "20261214-093000-a1b2c3"))
         try FileManager.default.createDirectory(at: paths.sessionDirectory(id: session.rawValue), withIntermediateDirectories: true)
         let store = SessionStore(paths: paths)

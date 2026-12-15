@@ -33,6 +33,7 @@ public enum TestPlanningError: Error, Equatable, CustomStringConvertible {
 
 public enum TestPlanning {
     private static let xctestrunMetadataKey = "__xctestrun_metadata__"
+    private static let testRootMarker = "__TESTROOT__/"
 
     /// The .xctestrun in `productsDirectory` for the platform (file name contains "_macosx" for macos,
     /// "_iphonesimulator" for ios-sim) modified at or after `modifiedSince`.
@@ -89,6 +90,22 @@ public enum TestPlanning {
         return uniqueTargetsSortedByName(targets)
     }
 
+    /// The folders of the products directory that the .xctestrun refers to: the first path component after
+    /// `__TESTROOT__/` in every string value, for example `Debug`. Sorted, without duplicates.
+    public static func productFolders(fromXctestrun data: Data) throws -> [String] {
+        let plist: Any
+        do {
+            plist = try PropertyListSerialization.propertyList(from: data, format: nil)
+        } catch {
+            throw TestPlanningError.unreadable("xctestrun is not a property list: \(error.localizedDescription)")
+        }
+        let folders = Set(collectStrings(in: plist).flatMap(productFolders(inPath:)))
+        guard !folders.isEmpty else {
+            throw TestPlanningError.unreadable("xctestrun refers to no folder under \(testRootMarker)")
+        }
+        return folders.sorted()
+    }
+
     /// Identifiers as `xcodebuild -enumerate-tests` prints them, e.g. "Target/Class/testName()".
     public static func testIdentifiers(fromEnumeration data: Data) throws -> [String] {
         let enumeration: TestEnumeration
@@ -135,6 +152,23 @@ public enum TestPlanning {
         switch platform {
         case .iosSimulator: true
         case .macos: kind == .ui || kind == .all
+        }
+    }
+
+    private static func collectStrings(in value: Any) -> [String] {
+        switch value {
+        case let text as String: [text]
+        case let array as [Any]: array.flatMap(collectStrings)
+        case let dictionary as [String: Any]: dictionary.values.flatMap(collectStrings)
+        default: []
+        }
+    }
+
+    /// A value may hold several paths, for example a search path list separated by colons.
+    private static func productFolders(inPath text: String) -> [String] {
+        text.components(separatedBy: testRootMarker).dropFirst().compactMap { remainder in
+            let folder = remainder.prefix { $0 != "/" && $0 != ":" }
+            return folder.isEmpty ? nil : String(folder)
         }
     }
 

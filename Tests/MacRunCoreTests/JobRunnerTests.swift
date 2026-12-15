@@ -27,6 +27,7 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
     private var nextCopyNumber = 1
     private var simctlSubcommandThatTimesOut: String?
     private var failingSimctl: (subcommand: String, beforeFailing: () -> Void)?
+    private var rsyncError: String?
 
     init(schemes: [String], simulatorDataDirectory: URL, appendBehavior: @escaping AppendBehavior) {
         self.schemes = schemes
@@ -41,6 +42,10 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
 
     func makeSimctlTimeOut(subcommand: String) {
         stateLock.withLock { simctlSubcommandThatTimesOut = subcommand }
+    }
+
+    func makeRsyncFail(withError text: String) {
+        stateLock.withLock { rsyncError = text }
     }
 
     /// Makes every call of `subcommand` exit with status 1 after running `beforeFailing`.
@@ -62,6 +67,9 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
         additionalEnvironment: [String: String]
     ) throws -> ProcessOutput {
         record(executablePath, arguments)
+        if executablePath.hasSuffix("/rsync"), let error = stateLock.withLock({ rsyncError }) {
+            return ProcessOutput(exitStatus: 23, standardOutput: Data(), standardError: Data(error.utf8))
+        }
         if arguments.first == "simctl" {
             let simctlArguments = Array(arguments.dropFirst())
             if stateLock.withLock({ simctlSubcommandThatTimesOut }) == simctlArguments.first {
@@ -207,10 +215,11 @@ private struct Harness {
     init(
         schemes: [String] = ["Fixture"],
         isDeviceSetInsideAllowedRoot: Bool = true,
+        freeBytes: Int = 100 * 1_000_000_000,
         appendBehavior: @escaping @Sendable (_ arguments: [String], _ harness: HarnessPaths) -> Int32 = { _, _ in 0 }
     ) throws {
         root = try makeTemporaryDirectory().resolvingSymlinksInPath()
-        paths = MacTestPaths(root: root)
+        paths = makeTestPaths(root: root)
         store = JobStore(paths: paths)
         workspaces = WorkspaceStore(paths: paths)
         workspaceID = try workspaces.initialize(sourcePath: "/src/app", branch: nil, now: Date())
@@ -226,7 +235,7 @@ private struct Harness {
             goldens: SimulatorPoolConfiguration.production.goldens, commandTimeoutSeconds: 11, bootTimeoutSeconds: 22)
         runner = JobRunner(
             paths: paths, tools: tools, now: { Date() }, lockPollInterval: 0.02,
-            simulatorPoolConfiguration: poolConfiguration)
+            simulatorPoolConfiguration: poolConfiguration, readFreeBytes: { _ in freeBytes })
 
         try FileManager.default.createDirectory(
             at: layout.sourceDirectory.appending(path: "Fixture.xcodeproj"), withIntermediateDirectories: true)
@@ -277,7 +286,8 @@ private struct HarnessPaths: Sendable {
             <plist version="1.0"><dict>
             <key>__xctestrun_metadata__</key><dict><key>FormatVersion</key><integer>1</integer></dict>
             <key>UnitTests</key><dict><key>BlueprintName</key><string>UnitTests</string></dict>
-            <key>UITests</key><dict><key>BlueprintName</key><string>UITests</string><key>IsUITestBundle</key><true/></dict>
+            <key>UITests</key><dict><key>BlueprintName</key><string>UITests</string><key>IsUITestBundle</key><true/>
+            <key>TestHostPath</key><string>__TESTROOT__/Debug/UITests-Runner.app</string></dict>
             </dict></plist>
             """
         try? FileManager.default.createDirectory(at: productsDirectory, withIntermediateDirectories: true)
@@ -552,6 +562,103 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
 
         #expect(describeForUser(swiftError) == swiftError.description)
         #expect(describeForUser(posixError) == "Lock failed")
+    }
+
+    @Test func macOSUITestsRunFromTheStageOnTheInternalDisk() throws {
+        let harness = try makeTestHarness(platform: .macos)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, platform: .macos, kind: .ui)
+
+        #expect(harness.runner.run(id) == 0)
+
+        let stage = harness.paths.stageRoot.appending(path: harness.workspaceID.rawValue, directoryHint: .isDirectory)
+        let products = harness.layout.derivedDataDirectory.appending(path: "Build/Products", directoryHint: .isDirectory)
+        let copy = try #require(harness.tools.calls.first { $0.executable == "/opt/homebrew/bin/rsync" })
+        #expect(
+            copy.arguments == [
+                "-a", "--delete", "--include=/Debug/***", "--include=/Fixture_macosx27.2-arm64.xctestrun",
+                "--exclude=*", products.path + "/", stage.path + "/",
+            ])
+        let stagedXctestrun = stage.appending(path: "Fixture_macosx27.2-arm64.xctestrun")
+        let test = try #require(harness.tools.calls(startingWith: "test-without-building").last)
+        #expect(argument(after: "-xctestrun", in: test.arguments) == stagedXctestrun.path)
+        let enumeration = try #require(harness.tools.calls.first { $0.arguments.contains("-enumerate-tests") })
+        #expect(argument(after: "-xctestrun", in: enumeration.arguments) == stagedXctestrun.path)
+        #expect(FileManager.default.fileExists(atPath: stage.appending(path: ".last-used").path))
+        #expect(try harness.log(of: id).contains("[mac-run] Staged "))
+    }
+
+    @Test func macOSUnitTestsAreNotStaged() throws {
+        let harness = try makeTestHarness(platform: .macos)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, platform: .macos, kind: .unit)
+
+        #expect(harness.runner.run(id) == 0)
+
+        #expect(harness.tools.calls.allSatisfy { $0.executable != "/opt/homebrew/bin/rsync" })
+        #expect(!FileManager.default.fileExists(atPath: harness.paths.stageRoot.path))
+    }
+
+    @Test func iosTestsAreNotStaged() throws {
+        let harness = try makeTestHarness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, platform: .iosSimulator, kind: .all)
+
+        #expect(harness.runner.run(id) == 0)
+
+        #expect(harness.tools.calls.allSatisfy { $0.executable != "/opt/homebrew/bin/rsync" })
+        #expect(!FileManager.default.fileExists(atPath: harness.paths.stageRoot.path))
+    }
+
+    @Test func tooLittleFreeSpaceFailsTheJobBeforeCopyingOrTesting() throws {
+        let harness = try Harness(freeBytes: 12_300_000_000) { arguments, paths in
+            if isBuildForTesting(arguments) { paths.writeXctestrun(platform: .macos) }
+            return 0
+        }
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, platform: .macos, kind: .ui)
+
+        #expect(harness.runner.run(id) == 70)
+
+        let status = try harness.status(of: id)
+        #expect(status.outcome == .error)
+        #expect(status.message.hasPrefix("The internal disk has 12.3 GB free; staging "))
+        #expect(status.message.contains("less than the 20 GB minimum"))
+        #expect(harness.tools.calls.allSatisfy { $0.executable != "/opt/homebrew/bin/rsync" })
+        #expect(harness.tools.calls(startingWith: "test-without-building").isEmpty)
+    }
+
+    @Test func evictsTheStageOfAnotherWorkspaceAndLogsIt() throws {
+        let harness = try makeTestHarness(platform: .macos)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let otherID = "0123456789abcdef"
+        let otherStage = harness.paths.stageRoot.appending(path: otherID, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: otherStage, withIntermediateDirectories: true)
+        try Data("old".utf8).write(to: otherStage.appending(path: "old.bin"))
+        let id = try harness.submit(action: .test, platform: .macos, kind: .ui)
+        let tightRunner = JobRunner(
+            paths: harness.paths, tools: harness.tools, now: { Date() }, lockPollInterval: 0.02,
+            simulatorPoolConfiguration: harness.runner.simulatorPoolConfiguration,
+            readFreeBytes: { _ in TestStagePlanner.minimumFreeBytesAfterStaging - 1_000 })
+
+        #expect(tightRunner.run(id) == 0)
+
+        #expect(!FileManager.default.fileExists(atPath: otherStage.path))
+        #expect(try harness.log(of: id).contains("[mac-run] Evicted the stage of workspace \(otherID) ("))
+        let gcLog = try String(contentsOf: harness.paths.gcLogFile, encoding: .utf8)
+        #expect(gcLog.contains("path=stage/\(otherID)"))
+    }
+
+    @Test func rsyncFailureFailsTheJobWithItsErrorText() throws {
+        let harness = try makeTestHarness(platform: .macos)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        harness.tools.makeRsyncFail(withError: "rsync: disk full")
+        let id = try harness.submit(action: .test, platform: .macos, kind: .ui)
+
+        #expect(harness.runner.run(id) == 70)
+
+        #expect(try harness.status(of: id).message.contains("rsync: disk full"))
+        #expect(harness.tools.calls(startingWith: "test-without-building").isEmpty)
     }
 
     private func makeTestHarness(

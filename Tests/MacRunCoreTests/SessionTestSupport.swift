@@ -206,7 +206,7 @@ final class SessionTestEnvironment: @unchecked Sendable {
 
     init() throws {
         root = try makeTemporaryDirectory().resolvingSymlinksInPath()
-        paths = MacTestPaths(root: root)
+        paths = makeTestPaths(root: root)
         let allowedRoot = root.appending(path: "sims", directoryHint: .isDirectory)
         let deviceSet = allowedRoot.appending(path: "Devices", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: deviceSet, withIntermediateDirectories: true)

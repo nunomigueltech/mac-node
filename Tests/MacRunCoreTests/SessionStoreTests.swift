@@ -30,7 +30,7 @@ struct SessionIDTests {
 struct SessionStoreTests {
     private func makeStore() throws -> (store: SessionStore, root: URL) {
         let root = try makeTemporaryDirectory()
-        return (SessionStore(paths: MacTestPaths(root: root)), root)
+        return (SessionStore(paths: makeTestPaths(root: root)), root)
     }
 
     private func createSession(_ store: SessionStore, at now: Date = sessionTestStart) throws -> SessionID {
@@ -172,7 +172,7 @@ struct SessionStoreTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let newer = try createSession(store, at: sessionTestStart.addingTimeInterval(100))
         let older = try createSession(store, at: sessionTestStart)
-        let sessionsDirectory = MacTestPaths(root: root).sessionsDirectory
+        let sessionsDirectory = makeTestPaths(root: root).sessionsDirectory
         try FileManager.default.createDirectory(
             at: sessionsDirectory.appending(path: "not-a-session"), withIntermediateDirectories: true)
 

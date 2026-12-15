@@ -40,7 +40,7 @@ private struct CollectorFixture {
 
     init() throws {
         base = try makeTemporaryDirectory().resolvingSymlinksInPath()
-        paths = MacTestPaths(root: base.appending(path: "mac-test", directoryHint: .isDirectory))
+        paths = makeTestPaths(root: base.appending(path: "mac-test", directoryHint: .isDirectory))
         home = base.appending(path: "home", directoryHint: .isDirectory)
         workspaces = WorkspaceStore(paths: paths)
         jobs = JobStore(paths: paths)

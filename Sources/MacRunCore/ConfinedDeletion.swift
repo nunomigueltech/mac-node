@@ -14,8 +14,8 @@ public enum ConfinedDeletionError: Error, Equatable, CustomStringConvertible {
     }
 }
 
-/// The only code that deletes what gc removes under the mac-test root. The two fixed files `drain` and
-/// `.doctor-probe` are removed directly by `drain --resume` and by doctor.
+/// The only code that deletes what gc removes under the mac-test root, and what a job evicts under the stage
+/// root. The two fixed files `drain` and `.doctor-probe` are removed directly by `drain --resume` and by doctor.
 ///
 /// A target is a path relative to the root. Every parent component is opened with `O_NOFOLLOW` from a
 /// descriptor of the root, so a symbolic link anywhere on the way is refused and nothing behind it is touched.
@@ -27,24 +27,38 @@ public struct ConfinedDeletion: Sendable {
         case alreadyGone
     }
 
-    /// Never touched, at any depth.
-    private static let untouchableTopLevelNames: Set<String> = ["ci", ".trash"]
-    /// Folders that must exist; only what is inside them may be deleted.
-    private static let protectedFolderNames: Set<String> = ["jobs", "sessions", "workspaces", "locks", "packages"]
     private static let trashName = ".trash"
     private static let trashPermissions: mode_t = 0o700
     private static let allocationBlockBytes = 512
     private static let directoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
 
     private let rootPath: String
+    /// Never touched, at any depth.
+    private let untouchableTopLevelNames: Set<String>
+    /// Folders that must exist; only what is inside them may be deleted.
+    private let protectedFolderNames: Set<String>
+
+    /// The mac-test root, with its job, session, workspace, lock and package folders protected.
+    public static func macTestRoot(_ root: URL) throws -> ConfinedDeletion {
+        try ConfinedDeletion(
+            root: root, untouchableTopLevelNames: ["ci", trashName],
+            protectedFolderNames: ["jobs", "sessions", "workspaces", "locks", "packages"])
+    }
+
+    /// The stage root: its entries are workspace folders, so only the trash is off limits.
+    public static func stageRoot(_ root: URL) throws -> ConfinedDeletion {
+        try ConfinedDeletion(root: root, untouchableTopLevelNames: [trashName], protectedFolderNames: [])
+    }
 
     /// The root is resolved once, so a link in the root's own path is followed here and nowhere else.
-    public init(root: URL) throws {
+    private init(root: URL, untouchableTopLevelNames: Set<String>, protectedFolderNames: Set<String>) throws {
         guard let resolvedPath = realpath(root.path, nil) else {
             throw ConfinedDeletionError.systemCall(operation: "realpath", path: root.path, code: errno)
         }
         defer { free(resolvedPath) }
         rootPath = String(cString: resolvedPath)
+        self.untouchableTopLevelNames = untouchableTopLevelNames
+        self.protectedFolderNames = protectedFolderNames
     }
 
     /// Renames the target into the trash under a unique name. A target that does not exist, or whose parent
@@ -96,10 +110,10 @@ public struct ConfinedDeletion: Sendable {
         guard !hasUnsafeComponent else {
             throw refused(relativePath, "the path has an empty, '.' or '..' component")
         }
-        guard !Self.untouchableTopLevelNames.contains(components[0]) else {
+        guard !untouchableTopLevelNames.contains(components[0]) else {
             throw refused(relativePath, "'\(components[0])' is never touched")
         }
-        guard components.count > 1 || !Self.protectedFolderNames.contains(components[0]) else {
+        guard components.count > 1 || !protectedFolderNames.contains(components[0]) else {
             throw refused(relativePath, "'\(components[0])' is a protected folder")
         }
         return components

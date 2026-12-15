@@ -555,7 +555,7 @@ struct SessionLauncherTests {
     @Test func startsTheKeeperDetachedAndRecordsItsPid() throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = SessionStore(paths: MacTestPaths(root: root))
+        let store = SessionStore(paths: makeTestPaths(root: root))
         let request = SessionRequest(target: .mac, appJobID: appJobText, device: nil, client: .agent, submittedAt: now)
         let id = try store.create(request, app: sessionTestApp, now: now)
         let argumentsFile = root.appending(path: "arguments.txt")
@@ -577,7 +577,7 @@ struct SessionLauncherTests {
     @Test func doesNotSignalAKeeperThatHoldsNoLock() throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = SessionStore(paths: MacTestPaths(root: root))
+        let store = SessionStore(paths: makeTestPaths(root: root))
         let request = SessionRequest(target: .mac, appJobID: appJobText, device: nil, client: .agent, submittedAt: now)
         let id = try store.create(request, app: sessionTestApp, now: now)
         try Data(String(getpid()).utf8).write(to: store.files(for: id).keeperPID)
@@ -588,7 +588,7 @@ struct SessionLauncherTests {
     @Test func failsToLaunchAMissingExecutable() throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = SessionStore(paths: MacTestPaths(root: root))
+        let store = SessionStore(paths: makeTestPaths(root: root))
         let request = SessionRequest(target: .mac, appJobID: appJobText, device: nil, client: .agent, submittedAt: now)
         let id = try store.create(request, app: sessionTestApp, now: now)
 

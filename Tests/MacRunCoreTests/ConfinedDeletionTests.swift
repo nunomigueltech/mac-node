@@ -20,7 +20,7 @@ private struct DeletionFixture {
         }
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         try "secret".write(to: outside.appending(path: "secret.txt"), atomically: true, encoding: .utf8)
-        deletion = try ConfinedDeletion(root: root)
+        deletion = try ConfinedDeletion.macTestRoot(root)
     }
 
     func write(_ text: String, to relativePath: String) throws {
@@ -195,6 +195,76 @@ private struct DeletionFixture {
     @Test func rejectsARootThatDoesNotExist() throws {
         let missing = URL(filePath: "/nonexistent-mac-test-root-\(UUID().uuidString)")
 
-        #expect(throws: ConfinedDeletionError.self) { try ConfinedDeletion(root: missing) }
+        #expect(throws: ConfinedDeletionError.self) { try ConfinedDeletion.macTestRoot(missing) }
+    }
+
+    // MARK: Stage root
+
+    @Test(arguments: [".trash", ".trash/entry", "..", "a/../b", "/etc/passwd", ""])
+    func stageRootRefusesPathsThatLeaveTheDeletableArea(path: String) throws {
+        let fixture = try StageFixture()
+        defer { fixture.remove() }
+
+        #expect(throws: ConfinedDeletionError.self) { try fixture.deletion.moveToTrash(path) }
+        #expect(fixture.exists("w1/file"))
+    }
+
+    @Test func stageRootRefusesASymbolicLinkAsParentComponent() throws {
+        let fixture = try StageFixture()
+        defer { fixture.remove() }
+        try FileManager.default.createSymbolicLink(
+            atPath: fixture.root.appending(path: "link").path, withDestinationPath: fixture.outside.path)
+
+        #expect(throws: ConfinedDeletionError.self) { try fixture.deletion.moveToTrash("link/secret.txt") }
+        #expect(FileManager.default.fileExists(atPath: fixture.outside.appending(path: "secret.txt").path))
+    }
+
+    @Test func stageRootDeletesAWorkspaceFolderAndEmptiesTheTrash() throws {
+        let fixture = try StageFixture()
+        defer { fixture.remove() }
+
+        #expect(try fixture.deletion.moveToTrash("w1") == .moved)
+        try fixture.deletion.emptyTrash()
+
+        #expect(!fixture.exists("w1"))
+        #expect(fixture.exists("w2/file"))
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: fixture.root.appending(path: ".trash").path)) == [])
+    }
+
+    @Test func stageRootHasNoProtectedFolders() throws {
+        let fixture = try StageFixture()
+        defer { fixture.remove() }
+
+        // "jobs" is protected under the mac-test root but is just a name here.
+        try Data().write(to: fixture.root.appending(path: "jobs"))
+        #expect(try fixture.deletion.moveToTrash("jobs") == .moved)
+    }
+}
+
+private struct StageFixture {
+    let root: URL
+    let outside: URL
+    let deletion: ConfinedDeletion
+
+    init() throws {
+        let base = try makeTemporaryDirectory()
+        root = base.appending(path: "stage", directoryHint: .isDirectory)
+        outside = base.appending(path: "outside", directoryHint: .isDirectory)
+        for folder in ["w1", "w2"] {
+            try FileManager.default.createDirectory(
+                at: root.appending(path: folder, directoryHint: .isDirectory), withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: root.appending(path: "\(folder)/file"))
+        }
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try Data("secret".utf8).write(to: outside.appending(path: "secret.txt"))
+        deletion = try ConfinedDeletion.stageRoot(root)
+    }
+
+    func exists(_ relativePath: String) -> Bool {
+        FileManager.default.fileExists(atPath: root.appending(path: relativePath).path)
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: root.deletingLastPathComponent())
     }
 }

@@ -91,7 +91,7 @@ private func cleanUpRunner(_ store: JobStore, _ id: JobID) {
     @Test func launchRunsExecutableWithRunJobArgumentsAndMinimalEnvironment() throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = JobStore(paths: MacTestPaths(root: root))
+        let store = JobStore(paths: makeTestPaths(root: root))
         let id = try makeJob(in: store)
         let runner = try FakeRunner(root: root)
         defer { cleanUpRunner(store, id) }
@@ -108,7 +108,7 @@ private func cleanUpRunner(_ store: JobStore, _ id: JobID) {
     @Test func launchedRunnerIsItsOwnSessionLeaderAndItsPidIsRecorded() throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = JobStore(paths: MacTestPaths(root: root))
+        let store = JobStore(paths: makeTestPaths(root: root))
         let id = try makeJob(in: store)
         let runner = try FakeRunner(root: root)
         defer { cleanUpRunner(store, id) }
@@ -125,7 +125,7 @@ private func cleanUpRunner(_ store: JobStore, _ id: JobID) {
     @Test func launchAppendsRunnerOutputToJobLog() throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = JobStore(paths: MacTestPaths(root: root))
+        let store = JobStore(paths: makeTestPaths(root: root))
         let id = try makeJob(in: store)
         try store.appendLog("existing line", to: id)
         let script = root.appending(path: "talkative.sh")
@@ -149,7 +149,7 @@ private func cleanUpRunner(_ store: JobStore, _ id: JobID) {
     @Test func launchThrowsWhenExecutableDoesNotExist() throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = JobStore(paths: MacTestPaths(root: root))
+        let store = JobStore(paths: makeTestPaths(root: root))
         let id = try makeJob(in: store)
 
         #expect(throws: JobLauncherError.self) {
@@ -160,7 +160,7 @@ private func cleanUpRunner(_ store: JobStore, _ id: JobID) {
     @Test func stopReturnsFalseWhenRunnerLockIsNotHeld() throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = JobStore(paths: MacTestPaths(root: root))
+        let store = JobStore(paths: makeTestPaths(root: root))
         let id = try makeJob(in: store)
         let runner = try FakeRunner(root: root)
         defer { cleanUpRunner(store, id) }
@@ -175,7 +175,7 @@ private func cleanUpRunner(_ store: JobStore, _ id: JobID) {
     @Test func stopReturnsFalseWhenJobWasNeverLaunched() throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = JobStore(paths: MacTestPaths(root: root))
+        let store = JobStore(paths: makeTestPaths(root: root))
         let id = try makeJob(in: store)
 
         #expect(try JobLauncher(store: store).stop(id) == false)
@@ -184,7 +184,7 @@ private func cleanUpRunner(_ store: JobStore, _ id: JobID) {
     @Test func stopSignalsRunnerProcessGroupWhileRunnerLockIsHeld() throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = JobStore(paths: MacTestPaths(root: root))
+        let store = JobStore(paths: makeTestPaths(root: root))
         let id = try makeJob(in: store)
         let runner = try FakeRunner(root: root)
         defer { cleanUpRunner(store, id) }

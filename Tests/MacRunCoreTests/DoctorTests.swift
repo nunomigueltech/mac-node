@@ -367,7 +367,7 @@ import Testing
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: temporary) }
 
-        let report = Doctor(paths: MacTestPaths(root: temporary), homeDirectory: temporary).run()
+        let report = Doctor(paths: makeTestPaths(root: temporary), homeDirectory: temporary).run()
 
         #expect(report.checks.map(\.name) == [
             "mac-ip", "build-volume", "folders", "console-user", "screen-awake", "display", "automation-mode",

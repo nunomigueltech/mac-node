@@ -71,6 +71,7 @@ public struct JobRunner: Sendable {
     let now: @Sendable () -> Date
     let lockPollInterval: TimeInterval
     let simulatorPoolConfiguration: SimulatorPoolConfiguration
+    let readFreeBytes: @Sendable (URL) throws -> Int
 
     public init(paths: MacTestPaths) {
         self.init(
@@ -83,13 +84,15 @@ public struct JobRunner: Sendable {
         tools: any ToolRunning,
         now: @escaping @Sendable () -> Date,
         lockPollInterval: TimeInterval,
-        simulatorPoolConfiguration: SimulatorPoolConfiguration
+        simulatorPoolConfiguration: SimulatorPoolConfiguration,
+        readFreeBytes: @escaping @Sendable (URL) throws -> Int = GarbageCollector.readFreeDiskBytes(of:)
     ) {
         self.paths = paths
         self.tools = tools
         self.now = now
         self.lockPollInterval = lockPollInterval
         self.simulatorPoolConfiguration = simulatorPoolConfiguration
+        self.readFreeBytes = readFreeBytes
     }
 
     /// Never throws. Returns the job's exit code, or 70 without touching the job's status
@@ -270,6 +273,7 @@ final class JobExecution {
     let layout: WorkspaceLayout
     let termination = TerminationSignal()
     let simulatorPoolConfiguration: SimulatorPoolConfiguration
+    let readFreeBytes: @Sendable (URL) throws -> Int
 
     private var lastWaitingMessage: String?
     private var lastWaitingLogDate: Date?
@@ -283,6 +287,7 @@ final class JobExecution {
         self.now = runner.now
         self.lockPollInterval = runner.lockPollInterval
         self.simulatorPoolConfiguration = runner.simulatorPoolConfiguration
+        self.readFreeBytes = runner.readFreeBytes
         self.store = JobStore(paths: runner.paths)
         self.workspaces = WorkspaceStore(paths: runner.paths)
         self.locks = LockTable(paths: runner.paths)
