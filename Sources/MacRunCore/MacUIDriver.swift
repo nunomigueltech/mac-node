@@ -38,10 +38,7 @@ struct MacUIDriver: UIDriver {
             try runTargetCommand("menu", items.flatMap { ["--item", $0] })
         case .windowResize(let width, let height):
             try runTargetCommand("resize", ["--width", String(width), "--height", String(height)])
-        case .appearance(let mode):
-            status.appearance = mode
-            try restartApp(arguments: [])
-        case .swipe, .openURL, .setLocation, .push, .grant, .device:
+        case .swipe, .openURL, .setLocation, .push, .grant, .device, .appearance:
             preconditionFailure("\(operation) is not supported on macOS and was refused before the driver")
         }
         return UIResult()
@@ -80,14 +77,9 @@ struct MacUIDriver: UIDriver {
     private mutating func startApp(arguments: [String], homeGeneration: Int) throws {
         status.app.pid = try appControl.launchMacApp(
             status.app, homeDirectory: files.homeDirectory(generation: homeGeneration),
-            outputLog: files.appOutputLog, arguments: appearanceArguments + arguments,
+            outputLog: files.appOutputLog, arguments: arguments,
             log: files.appendToLog)
         status.homeGeneration = homeGeneration
-    }
-
-    /// Added by this driver after the client's arguments were validated, so the leading "-" is intended.
-    private var appearanceArguments: [String] {
-        status.appearance == .dark ? ["-AppleInterfaceStyle", "Dark"] : []
     }
 
     // MARK: Input

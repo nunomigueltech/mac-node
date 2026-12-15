@@ -52,7 +52,7 @@ Use a session to look at the app or reproduce a failure, never to prove it works
 
 1. Build the app with a passing `mac_build` or `mac_test` job.
 2. `ui_session_start` with `target` `mac` or `ios`, the job's id as `app_job_id`, and optionally `device`. If it fails with `mac_busy`, the desktop or the simulator slots are taken: retry later.
-3. Act with `app_launch`, `app_terminate`, `app_reset`, `screenshot`, `ui_tree`, `logs`, `tap`, `click`, `type_text`, `press_key`, `scroll`, `swipe`, `wait_for` and `set_appearance`. macOS only: `menu_select`, `window_resize`. iOS only: `open_url`, `set_location`, `push_notification`, `grant_permission`, `device`. Target elements by accessibility identifier or label; use coordinates (pixels of the latest screenshot) only as a fallback.
+3. Act with `app_launch`, `app_terminate`, `app_reset`, `screenshot`, `ui_tree`, `logs`, `tap`, `click`, `type_text`, `press_key`, `scroll`, `swipe`, and `wait_for`. macOS only: `menu_select`, `window_resize`. iOS only: `open_url`, `set_location`, `push_notification`, `grant_permission`, `device`, `set_appearance` (to test dark mode on macOS, have the app read a launch argument and set its own appearance). Target elements by accessibility identifier or label; use coordinates (pixels of the latest screenshot) only as a fallback.
 4. **Always call `ui_session_end` when you finish**, also after an error. A session ends by itself after 2 minutes without a call and after 20 minutes in total, but until then it blocks everyone else from the desktop or a simulator slot.
 
 ## Cleanup

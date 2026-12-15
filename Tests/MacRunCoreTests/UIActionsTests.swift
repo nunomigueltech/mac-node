@@ -340,7 +340,7 @@ struct MacUIActionTests {
         #expect(try scenario.status.app.pid == 4321)
     }
 
-    @Test(arguments: [["launch"], ["reset"], ["appearance", "--mode", "dark"]])
+    @Test(arguments: [["launch"], ["reset"]])
     func relaunchFailsWithoutLaunchingWhileASystemDialogIsOnScreen(action: [String]) throws {
         let scenario = try UIScenario(target: .mac)
         scenario.environment.desktop.setSystemDialogs([Frame(x: 100, y: 200, width: 400, height: 300)])
@@ -349,24 +349,6 @@ struct MacUIActionTests {
 
         #expect(error?.description.hasPrefix("A system dialog (UserNotificationCenter) is on builder's desktop at 100,200 400x300; someone at the Mac must answer it") == true)
         #expect(scenario.tools.calls("launch").isEmpty)
-    }
-
-    @Test func darkAppearanceRelaunchesWithTheStyleAndLaterLaunchesKeepIt() throws {
-        let scenario = try UIScenario(target: .mac)
-
-        try scenario.ui("appearance", ["--mode", "dark"])
-        try scenario.ui("launch", ["--arg", "one"])
-
-        let launches = scenario.tools.calls("launch")
-        #expect(Array(launches[0].suffix(4)) == ["--arg", "-AppleInterfaceStyle", "--arg", "Dark"])
-        #expect(Array(launches[1].suffix(6)) == ["--arg", "-AppleInterfaceStyle", "--arg", "Dark", "--arg", "one"])
-        #expect(try scenario.status.appearance == .dark)
-
-        try scenario.ui("appearance", ["--mode", "light"])
-
-        let lightLaunch = try #require(scenario.tools.calls("launch").last)
-        #expect(!lightLaunch.contains("-AppleInterfaceStyle"))
-        #expect(try scenario.status.appearance == .light)
     }
 
     @Test func terminateClearsThePidAndReturnsNoScreenshot() throws {
@@ -454,6 +436,16 @@ struct MacUIActionTests {
         #expect(scenario.uiFailure("open-url", ["--url", "https://example.com"])?.exitCode == 65)
         #expect(scenario.uiFailure("grant", ["--service", "photos"])?.exitCode == 65)
         #expect(scenario.uiFailure("device", ["--action", "home"])?.exitCode == 65)
+    }
+
+    @Test func refusesAppearanceWithoutRelaunchingTheApp() throws {
+        let scenario = try UIScenario(target: .mac)
+
+        let error = scenario.uiFailure("appearance", ["--mode", "dark"])
+
+        #expect(error?.exitCode == 65)
+        #expect(error?.description.hasPrefix("set_appearance is not supported on macOS sessions: a macOS app follows the system appearance") == true)
+        #expect(scenario.tools.calls("launch").isEmpty)
     }
 
     @Test func logsReturnTheNewOutputAndAdvanceTheCursor() throws {

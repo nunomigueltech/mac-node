@@ -190,7 +190,7 @@ struct SessionKeeper {
         } ?? false
     }
 
-    /// An action (`app_reset`, `app_launch`, `set_appearance`) starts the app again and stores its new pid, which
+    /// An action (`app_reset`, `app_launch`) starts the app again and stores its new pid, which
     /// this keeper's copy of the status does not have.
     private func adoptStoredAppPid(of session: RunningSession) throws {
         session.status.app.pid = try store.readStoredStatus(session.id).app.pid
