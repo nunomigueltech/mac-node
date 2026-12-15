@@ -30,6 +30,8 @@ struct DesktopPreparation: Sendable {
     var readApps: @Sendable () -> [DesktopApp]
     var readSystemDialogs: @Sendable () -> [SystemDialog]
     var hideApp: @Sendable (Int32) -> Void
+    /// Asks the app itself, not the list from `readApps`. An app that has exited counts as hidden.
+    var isAppHidden: @Sendable (Int32) -> Bool
     var activateApp: @Sendable (Int32) -> Void
     var pause: @Sendable (TimeInterval) -> Void
 
@@ -40,9 +42,8 @@ struct DesktopPreparation: Sendable {
         if !toHide.isEmpty {
             toHide.forEach { hideApp($0.pid) }
             pause(Self.hideSettleSeconds)
-            let stillVisiblePIDs = Set(Self.chooseAppsToHide(from: readApps(), keeping: bundleID).map(\.pid))
-            let hidden = toHide.filter { !stillVisiblePIDs.contains($0.pid) }
-            let notHidden = toHide.filter { stillVisiblePIDs.contains($0.pid) }
+            let hidden = toHide.filter { isAppHidden($0.pid) }
+            let notHidden = toHide.filter { !isAppHidden($0.pid) }
             if !hidden.isEmpty { log(Self.describeHidden(hidden)) }
             notHidden.forEach { log("Could not hide \(Self.describe($0))") }
         }
@@ -82,6 +83,9 @@ extension DesktopPreparation {
         readApps: readRunningApps, readSystemDialogs: readOnScreenSystemDialogs,
         // hide() returns false even when it worked, so `hideOtherApps` reads isHidden again instead.
         hideApp: { _ = NSRunningApplication(processIdentifier: $0)?.hide() },
+        // NSWorkspace's app list is refreshed through the main run loop, which this process never runs, so it
+        // stays stale after hide(); a fresh NSRunningApplication reports the current state.
+        isAppHidden: { NSRunningApplication(processIdentifier: $0)?.isHidden ?? true },
         activateApp: { _ = NSRunningApplication(processIdentifier: $0)?.activate() },
         pause: { Thread.sleep(forTimeInterval: $0) })
 

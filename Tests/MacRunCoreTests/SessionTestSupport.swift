@@ -65,6 +65,9 @@ final class FakeDesktop: @unchecked Sendable {
                         name: app.name, pid: app.pid, bundleID: app.bundleID, isRegular: app.isRegular, isHidden: true)
                 }
             },
+            isAppHidden: { pid in
+                self.stateLock.withLock { self.apps.first { $0.pid == pid }?.isHidden ?? true }
+            },
             activateApp: { self.eventLog.append("activate \($0)") },
             pause: { _ in self.eventLog.append("pause") })
     }

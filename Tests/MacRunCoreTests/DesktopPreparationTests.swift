@@ -32,6 +32,29 @@ import Testing
         #expect(events.events == ["hide 996", "hide 17843", "pause"])
     }
 
+    @Test func trustsTheAppOverAStaleAppListWhenCheckingWhatWasHidden() {
+        let desktop = FakeDesktop(apps: [terminal], eventLog: EventLog())
+        var preparation = desktop.preparation
+        let staleApps = [terminal]
+        preparation.readApps = { staleApps }
+        var logged: [String] = []
+
+        preparation.hideOtherApps(except: nil) { logged.append($0) }
+
+        #expect(logged == ["Hid Terminal (pid 996)"])
+    }
+
+    @Test func countsAnAppThatExitedMeanwhileAsHidden() {
+        let desktop = FakeDesktop(apps: [terminal], eventLog: EventLog())
+        var preparation = desktop.preparation
+        preparation.isAppHidden = { _ in true }
+        var logged: [String] = []
+
+        preparation.hideOtherApps(except: nil) { logged.append($0) }
+
+        #expect(logged == ["Hid Terminal (pid 996)"])
+    }
+
     @Test func logsOneLineForEveryAppHidden() {
         let desktop = FakeDesktop(apps: [terminal, settings], eventLog: EventLog())
         var logged: [String] = []
