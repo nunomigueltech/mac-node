@@ -66,6 +66,12 @@ struct FileAccessRequest: Equatable {
     let lastModified: String
 }
 
+/// What replayd recorded about one executable's screen capture without the system picker. macOS shows its
+/// alert again once `privacyHintDate` has passed; it is nil when the entry has no such date.
+struct ScreenCaptureApproval: Equatable {
+    let privacyHintDate: Date?
+}
+
 /// Everything that reads the system: subprocesses, files and `statfs`, and the pure parsers of their output.
 enum DoctorProbe {
     static let toolTimeoutSeconds: TimeInterval = 20
@@ -352,6 +358,30 @@ enum DoctorProbe {
             guard fields.count == 3, fields[1] == client, fileAccessServices.contains(fields[0]) else { return nil }
             return FileAccessRequest(service: fields[0], lastModified: fields[2])
         }
+    }
+
+    static let screenCaptureApprovalsSubpath = "Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist"
+    private static let privacyHintDateKey = "kScreenCapturePrivacyHintDate"
+
+    /// The entry replayd keeps for `macui`; nil when it has none, also when replayd never wrote the file.
+    static func readScreenCaptureApproval(of macui: String, homeDirectory: URL) throws -> ScreenCaptureApproval? {
+        let file = homeDirectory.appending(path: screenCaptureApprovalsSubpath)
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        do {
+            return try parseScreenCaptureApproval(propertyList: Data(contentsOf: file), executablePath: macui)
+        } catch {
+            throw DoctorProbeError("cannot read \(file.path): \(describeForUser(error))")
+        }
+    }
+
+    /// `ScreenCaptureApprovals.plist` maps each executable path to a dictionary with dates such as
+    /// `kScreenCapturePrivacyHintDate`.
+    static func parseScreenCaptureApproval(propertyList: Data, executablePath: String) throws -> ScreenCaptureApproval? {
+        guard let approvals = try PropertyListSerialization.propertyList(from: propertyList, format: nil) as? [String: Any] else {
+            throw DoctorProbeError("the property list is not a dictionary of executable paths")
+        }
+        guard let entry = approvals[executablePath] as? [String: Any] else { return nil }
+        return ScreenCaptureApproval(privacyHintDate: entry[privacyHintDateKey] as? Date)
     }
 
     /// `/dev/disk5s1` becomes `/dev/disk5`; `nil` for anything that is not a disk device.

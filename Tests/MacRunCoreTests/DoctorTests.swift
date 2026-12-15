@@ -405,6 +405,67 @@ import Testing
         #expect(DoctorEvaluation.evaluateFileAccessRequests([]).isEmpty)
     }
 
+    // The structure of builder's file as recorded on the Mac with `plutil -p`.
+    private static let screenCaptureApprovals = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>\(macuiPath)</key>
+            <dict>
+                <key>kScreenCaptureAlertableUsageCount</key>
+                <integer>48</integer>
+                <key>kScreenCaptureApprovalLastAlerted</key>
+                <date>2026-12-15T16:27:29Z</date>
+                <key>kScreenCaptureApprovalLastUsed</key>
+                <date>2026-12-15T20:19:34Z</date>
+                <key>kScreenCapturePrivacyHintDate</key>
+                <date>2027-01-14T16:27:29Z</date>
+                <key>kScreenCapturePrivacyHintPolicy</key>
+                <integer>2592000</integer>
+            </dict>
+        </dict>
+        </plist>
+        """
+
+    @Test func parsesTheScreenCaptureApprovalOfTheGivenExecutableOnly() throws {
+        let data = Data(Self.screenCaptureApprovals.utf8)
+
+        let approval = try DoctorProbe.parseScreenCaptureApproval(propertyList: data, executablePath: Self.macuiPath)
+
+        #expect(approval == ScreenCaptureApproval(privacyHintDate: ISO8601DateFormatter().date(from: "2027-01-14T16:27:29Z")))
+        #expect(try DoctorProbe.parseScreenCaptureApproval(propertyList: data, executablePath: "/usr/local/libexec/mac-node/macui") == nil)
+        #expect(throws: (any Error).self) {
+            try DoctorProbe.parseScreenCaptureApproval(propertyList: Data("not a plist".utf8), executablePath: Self.macuiPath)
+        }
+    }
+
+    @Test func warnsThatMacOSWillAskOnceWhenMacuiHasNoApproval() {
+        let problems = DoctorEvaluation.evaluateScreenCaptureApproval(nil, now: Date())
+
+        #expect(problems.map(\.status) == [.warn])
+        #expect(problems.first?.detail == "macOS will ask once to let macui capture the screen without the picker; at its first capture someone at the Mac must answer Allow")
+    }
+
+    @Test func warnsThatMacOSWillAskAgainWhenThePrivacyHintDateHasPassed() {
+        let hintDate = ISO8601DateFormatter().date(from: "2027-01-14T16:27:29Z")!
+        let approval = ScreenCaptureApproval(privacyHintDate: hintDate)
+
+        let problems = DoctorEvaluation.evaluateScreenCaptureApproval(approval, now: hintDate.addingTimeInterval(1))
+
+        #expect(problems.map(\.status) == [.warn])
+        #expect(problems.first?.detail == "macOS will show macui's screen-capture alert again at its next capture; answer Allow at the Mac")
+    }
+
+    @Test func passesAndNamesTheNextReminderWhileThePrivacyHintDateIsAhead() {
+        let hintDate = ISO8601DateFormatter().date(from: "2027-01-14T16:27:29Z")!
+        let approval = ScreenCaptureApproval(privacyHintDate: hintDate)
+
+        #expect(DoctorEvaluation.evaluateScreenCaptureApproval(approval, now: hintDate.addingTimeInterval(-1)).isEmpty)
+        #expect(DoctorEvaluation.describeNextScreenCaptureReminder(approval) == "; next screen-capture reminder 2027-01-14")
+        #expect(DoctorEvaluation.describeNextScreenCaptureReminder(nil).isEmpty)
+    }
+
     @Test func rrsyncMustUseHomebrewRsync() {
         #expect(DoctorEvaluation.evaluateRrsync(source: "import os\nRSYNC = '/opt/homebrew/bin/rsync'\n").isEmpty)
         #expect(DoctorEvaluation.evaluateRrsync(source: "RSYNC = '/usr/bin/rsync'\n").count == 1)

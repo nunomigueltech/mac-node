@@ -259,9 +259,15 @@ public struct Doctor: Sendable {
         problems += gathering {
             DoctorEvaluation.evaluateFileAccessRequests(try DoctorProbe.readFileAccessRequests(of: try macuiPath.get()))
         }
+        var reminderDescription = ""
+        problems += gathering {
+            let approval = try DoctorProbe.readScreenCaptureApproval(of: try macuiPath.get(), homeDirectory: homeDirectory)
+            reminderDescription = DoctorEvaluation.describeNextScreenCaptureReminder(approval)
+            return DoctorEvaluation.evaluateScreenCaptureApproval(approval, now: Date())
+        }
         return DoctorCheck(
             name: "macui-permissions",
-            passDetail: "macui has Accessibility and Screen Recording, is its own responsible process, is \(signatureDescription) and has not asked for file access",
+            passDetail: "macui has Accessibility and Screen Recording, is its own responsible process, is \(signatureDescription) and has not asked for file access\(reminderDescription)",
             problems: problems)
     }
 
@@ -597,6 +603,21 @@ enum DoctorEvaluation {
                 "macui asked for file access (\(request.service), \(request.lastModified)): something handed it a path on \(Doctor.buildVolumePath). mac-node keeps macui's files on the internal disk; if a dialog for macui is on screen, either answer is fine.",
                 fix: "")
         }
+    }
+
+    /// macOS asks once per executable path to let `macui` capture without the system picker, and again after the
+    /// privacy hint date. The alert can only be answered at the Mac, and it swallows clicks meanwhile.
+    static func evaluateScreenCaptureApproval(_ approval: ScreenCaptureApproval?, now: Date) -> [DoctorProblem] {
+        guard let approval else {
+            return [.warn("macOS will ask once to let macui capture the screen without the picker; at its first capture someone at the Mac must answer Allow", fix: "")]
+        }
+        guard let hintDate = approval.privacyHintDate, hintDate < now else { return [] }
+        return [.warn("macOS will show macui's screen-capture alert again at its next capture; answer Allow at the Mac", fix: "")]
+    }
+
+    static func describeNextScreenCaptureReminder(_ approval: ScreenCaptureApproval?) -> String {
+        guard let hintDate = approval?.privacyHintDate else { return "" }
+        return "; next screen-capture reminder \(hintDate.formatted(.iso8601.year().month().day()))"
     }
 
     /// Never puts key material into a detail: only the options before the key type.
