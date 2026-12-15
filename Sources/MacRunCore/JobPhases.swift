@@ -140,7 +140,10 @@ extension JobExecution {
         try setState(.testing, "Running \(kind.rawValue) tests")
         // XCUITest starts the app through LaunchServices, so it outlives xcodebuild, a failed run and a cancel.
         defer { if isMacUITestRun(kind) { desktop.stopProcesses(inside: stageDirectory, log: log) } }
-        if isMacUITestRun(kind) { desktop.hideOtherApps(except: nil, log: log) }
+        if isMacUITestRun(kind) {
+            try desktop.requireNoSystemDialog()
+            desktop.hideOtherApps(except: nil, log: log)
+        }
 
         let destination = try chooseDestination(holding: testLock)
         defer { destination.simulatorCopy.map(simulatorPool.checkIn) }

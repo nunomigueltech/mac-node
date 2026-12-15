@@ -76,17 +76,16 @@ import UICore
         #expect(events.events.isEmpty)
     }
 
-    @Test func saysASystemDialogCannotBeDismissed() {
+    @Test func failsNamingTheSystemDialogAndWhoMustAnswerIt() {
         let desktop = FakeDesktop(eventLog: EventLog())
         desktop.setSystemDialogs([Frame(x: 100, y: 200, width: 400, height: 300)])
-        var logged: [String] = []
 
-        desktop.preparation.hideOtherApps(except: nil) { logged.append($0) }
+        #expect(throws: CommandLineError.internalFailure(
+            "A system dialog (UserNotificationCenter) is on builder's desktop at 100,200 400x300; someone at the Mac must answer it (for macui's screen-capture alert: Allow). Nothing was clicked.")) { try desktop.preparation.requireNoSystemDialog() }
+    }
 
-        #expect(logged == [
-            "A system dialog (UserNotificationCenter) is on builder's desktop at 100,200 400x300; "
-                + "mac-node cannot dismiss it, and clicks under it do not reach the app"
-        ])
+    @Test func passesWhenNoSystemDialogIsOnScreen() throws {
+        try FakeDesktop(eventLog: EventLog()).preparation.requireNoSystemDialog()
     }
 
     // MARK: doctor

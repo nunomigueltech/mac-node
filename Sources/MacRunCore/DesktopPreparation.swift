@@ -43,8 +43,17 @@ struct DesktopPreparation: Sendable {
     /// Asks the system, because `NSRunningApplication.isTerminated` only updates through the main run loop.
     var isProcessRunning: @Sendable (Int32) -> Bool
 
-    /// Hides every visible regular app except the one with `bundleID`, then reports what stayed visible and
-    /// whether a system dialog is on screen. Never fails: a line to `log` says what did not work.
+    /// Fails when a system dialog is on screen: it swallows clicks meant for the app, and mac-node must not
+    /// answer it. Never clicks or dismisses anything.
+    func requireNoSystemDialog() throws {
+        guard let dialog = readSystemDialogs().first else { return }
+        throw CommandLineError.internalFailure(
+            Self.describeSystemDialog(dialog)
+                + "; someone at the Mac must answer it (for macui's screen-capture alert: Allow). Nothing was clicked.")
+    }
+
+    /// Hides every visible regular app except the one with `bundleID`, and says what stayed visible.
+    /// Never fails: a line to `log` says what did not work.
     func hideOtherApps(except bundleID: String?, log: (String) -> Void) {
         let toHide = Self.chooseAppsToHide(from: readApps(), keeping: bundleID)
         if !toHide.isEmpty {
@@ -55,7 +64,6 @@ struct DesktopPreparation: Sendable {
             if !hidden.isEmpty { log(Self.describeHidden(hidden)) }
             notHidden.forEach { log("Could not hide \(Self.describe($0))") }
         }
-        readSystemDialogs().forEach { log(Self.describeUnanswerableDialog($0)) }
     }
 
     /// Stops every process whose executable is inside `stageDirectory`: the app a macOS UI test or a session
@@ -95,8 +103,12 @@ struct DesktopPreparation: Sendable {
     }
 
     static func describeUnanswerableDialog(_ dialog: Frame) -> String {
+        describeSystemDialog(dialog) + "; mac-node cannot dismiss it, and clicks under it do not reach the app"
+    }
+
+    private static func describeSystemDialog(_ dialog: Frame) -> String {
         "A system dialog (\(systemDialogOwnerName)) is on builder's desktop at \(Int(dialog.x)),\(Int(dialog.y)) "
-            + "\(Int(dialog.width))x\(Int(dialog.height)); mac-node cannot dismiss it, and clicks under it do not reach the app"
+            + "\(Int(dialog.width))x\(Int(dialog.height))"
     }
 
     private static func describe(_ app: DesktopApp) -> String {

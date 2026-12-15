@@ -63,12 +63,14 @@ struct AppControl {
         return copy
     }
 
-    /// Launches the app with its data under `homeDirectory` and its output in `outputLog`. Returns its pid once
+    /// Launches the app with its data under `homeDirectory` and its output in `outputLog`. Fails without launching
+    /// while a system dialog is on screen. Returns its pid once
     /// the other apps are hidden, the app is in front and it has a window on screen, or after
     /// `frontmostTimeoutSeconds` with a line to `log`.
     func launchMacApp(
         _ app: SessionApp, homeDirectory: URL, outputLog: URL, arguments: [String], log: (String) -> Void
     ) throws -> Int32 {
+        try desktop.requireNoSystemDialog()
         try FileManager.default.createDirectory(at: homeDirectory, withIntermediateDirectories: true)
         let launchArguments =
             ["launch", "--app", app.path, "--home", homeDirectory.path, "--output-log", outputLog.path]

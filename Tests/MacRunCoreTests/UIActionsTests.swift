@@ -340,6 +340,17 @@ struct MacUIActionTests {
         #expect(try scenario.status.app.pid == 4321)
     }
 
+    @Test(arguments: [["launch"], ["reset"], ["appearance", "--mode", "dark"]])
+    func relaunchFailsWithoutLaunchingWhileASystemDialogIsOnScreen(action: [String]) throws {
+        let scenario = try UIScenario(target: .mac)
+        scenario.environment.desktop.setSystemDialogs([Frame(x: 100, y: 200, width: 400, height: 300)])
+
+        let error = scenario.uiFailure(action[0], Array(action.dropFirst()))
+
+        #expect(error?.description.hasPrefix("A system dialog (UserNotificationCenter) is on builder's desktop at 100,200 400x300; someone at the Mac must answer it") == true)
+        #expect(scenario.tools.calls("launch").isEmpty)
+    }
+
     @Test func darkAppearanceRelaunchesWithTheStyleAndLaterLaunchesKeepIt() throws {
         let scenario = try UIScenario(target: .mac)
 

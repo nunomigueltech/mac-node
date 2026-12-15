@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UICore
 
 @testable import MacRunCore
 
@@ -337,6 +338,19 @@ struct SessionKeeperTests {
         #expect(environment.tools.calls(of: "macui terminate").isEmpty)
         #expect(!LockAcquisition.isHeld(environment.locks.lock(for: .macDesktop)))
         #expect(!environment.store.isKeeperAlive(id))
+    }
+
+    @Test func endsAsStartFailedWithoutLaunchingWhileASystemDialogIsOnScreen() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        environment.desktop.setSystemDialogs([Frame(x: 100, y: 200, width: 400, height: 300)])
+
+        _ = environment.makeKeeper().run(id)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.endReason == .startFailed)
+        #expect(status.message.hasPrefix("A system dialog (UserNotificationCenter) is on builder's desktop at 100,200 400x300; someone at the Mac must answer it"))
+        #expect(environment.tools.calls(of: "macui launch").isEmpty)
     }
 
     @Test func endsAsStartFailedWhenMacUILaunchTimesOut() throws {

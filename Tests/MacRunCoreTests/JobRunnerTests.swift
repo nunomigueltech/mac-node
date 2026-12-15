@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UICore
 
 @testable import MacRunCore
 
@@ -708,6 +709,21 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         #expect(hideIndex < testIndex)
         #expect(events.filter { $0.hasPrefix("activate") }.isEmpty)
         #expect(try harness.log(of: id).contains("[mac-run] Hid Terminal (pid 996), System Settings (pid 17843)\n"))
+    }
+
+    @Test func aSystemDialogOnScreenEndsAMacOSUITestRunWithAnErrorBeforeTheTests() throws {
+        let harness = try makeDesktopHarness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        harness.desktop.setSystemDialogs([Frame(x: 100, y: 200, width: 400, height: 300)])
+        let id = try harness.submit(action: .test, platform: .macos, kind: .ui)
+
+        #expect(harness.runner.run(id) == 70)
+
+        let status = try harness.status(of: id)
+        #expect(status.outcome == .error)
+        #expect(status.message.hasPrefix("A system dialog (UserNotificationCenter) is on builder's desktop at 100,200 400x300; someone at the Mac must answer it"))
+        #expect(harness.tools.calls(startingWith: "test-without-building").isEmpty)
+        #expect(harness.events.events.allSatisfy { !$0.hasPrefix("hide") })
     }
 
     @Test func macOSUnitTestsAndIOSUITestsLeaveTheDesktopAlone() throws {
