@@ -86,6 +86,19 @@ struct SessionKeeperTests {
         #expect(terminations.map(\.timeoutSeconds) == [15])
     }
 
+    @Test func preparesTheDesktopAfterTheMacLaunchAndLogsItInTheSessionLog() throws {
+        let environment = try SessionTestEnvironment()
+        environment.desktop.setApps([makeDesktopApp("Terminal", pid: 996)])
+        let id = try environment.createSession(target: .mac)
+
+        _ = environment.makeKeeper().run(id)
+
+        let events = environment.events.events
+        #expect(Array(events.drop { $0 != "macui launch" }.prefix(5)) == ["macui launch", "hide 996", "pause", "activate 4321", "macui tree"])
+        let log = try String(contentsOf: environment.store.files(for: id).log, encoding: .utf8)
+        #expect(log.contains("[mac-run] Hid Terminal (pid 996)"))
+    }
+
     @Test func runsAMacSessionFromACopyOfTheAppOnTheInternalDisk() throws {
         let environment = try SessionTestEnvironment()
         let id = try environment.createSession(target: .mac)

@@ -527,7 +527,7 @@ Checks that the Mac is set up as the install expects and reports every check; th
 }
 ```
 
-`status` is `pass`, `warn`, `fail` or `skip` (a check that does not apply: only `ssd-temperature` when `smartctl` is not installed). `fix` says what to do and is the empty string for a pass. The checks, in this order: `mac-ip`, `build-volume`, `folders`, `console-user`, `screen-awake`, `display`, `automation-mode`, `wifi`, `xcode`, `ios-runtime`, `simulators`, `installed-tools`, `macui-permissions`, `authorized-key`, `ssd-temperature`, `memory-pressure`, `free-disk`, `internal-disk`, `last-cleanup`, `drain`. `internal-disk` passes with `<free> free on the internal disk; test stages use <total>` and warns when the internal disk has less than 20 GB free (the floor of the test stage), with a fix that names what to free and `mac-test gc`.
+`status` is `pass`, `warn`, `fail` or `skip` (a check that does not apply: only `ssd-temperature` when `smartctl` is not installed). `fix` says what to do and is the empty string for a pass. The checks, in this order: `mac-ip`, `build-volume`, `folders`, `console-user`, `screen-awake`, `display`, `automation-mode`, `wifi`, `xcode`, `ios-runtime`, `simulators`, `installed-tools`, `macui-permissions`, `authorized-key`, `ssd-temperature`, `memory-pressure`, `free-disk`, `internal-disk`, `desktop`, `last-cleanup`, `drain`. `internal-disk` passes with `<free> free on the internal disk; test stages use <total>` and warns when the internal disk has less than 20 GB free (the floor of the test stage), with a fix that names what to free and `mac-test gc`. `desktop` warns when regular apps other than Finder are visible on builder's desktop (macOS UI runs and sessions hide them; see [Desktop preparation](#desktop-preparation)) and, separately, when a `UserNotificationCenter` window is on screen (someone at the Mac must answer it); otherwise it passes.
 
 `macui-permissions` runs three probes and reports each problem it finds. (1) The permissions and the disclaim, as `macui permissions` prints them. (2) How the installed `macui` is signed, from `codesign -dvv`: a `Signature=adhoc` binary warns (`macui is signed ad hoc, so macOS ties its grants to this exact build`) with a fix saying to approve again after every install or to install a Developer ID signed `macui` (`make dist SIGN_IDENTITY=...`); an `Authority=` line (the first one, the signing certificate) is accepted, and the pass detail then reads `signed by <authority>, team <TeamIdentifier>`. (3) File-access requests: it reads the system TCC database `/Library/Application Support/com.apple.TCC/TCC.db` with `/usr/bin/sqlite3 -readonly` and warns once for each row of `macui` (matched by the real path of the `macui` beside `mac-run`) for `kTCCServiceSystemPolicyAllFiles` or `kTCCServiceSystemPolicyRemovableVolumes`: `macui asked for file access (<service>, <time>): something handed it a path on /Volumes/Build. mac-node keeps macui's files on the internal disk; if a dialog for macui is on screen, either answer is fine.` The query is fixed and the path is compared in Swift, so it is never put into SQL. When the database cannot be read (the reader needs Full Disk Access, which remote users have over SSH), this probe warns `could not check: ...`; it never fails the check. The warning does not go away by itself: it stays while the row is in the database.
 
@@ -586,6 +586,8 @@ A UI session lets a client drive the app that a job built: the app runs on the M
 | `keeper_died` | The keeper exited without recording the end (a crash, SIGKILL, a reboot) |
 
 A session that ended is never reused; start a new one.
+
+On macOS, every launch of the app in a session prepares the desktop first and waits for the app's window; see [Desktop preparation](#desktop-preparation).
 
 ### Limits
 
@@ -769,12 +771,23 @@ Locks are flock files under `locks/` (the kernel drops them when a process dies)
 - An iOS test job holds its sim slot for the whole test phase, and runs on a simulator copy that the pool creates after the slot is taken and removes before the slot is released (see Simulator pool).
 - xcodebuild runs with signing overridden: macOS ad-hoc (`CODE_SIGN_IDENTITY=-`, manual style, empty team and provisioning profile), iOS simulator `CODE_SIGNING_ALLOWED=NO`.
 
+## Desktop preparation
+
+macOS UI work runs on builder's real desktop, so other apps and their windows can be in the way (a Terminal in front, a Settings window over the app's). Before such work `mac-run` hides them.
+
+- What: every regular app (activation policy `.regular`) that is not hidden yet, Finder included, is hidden with `NSRunningApplication.hide()`. The app under test is skipped when it is known (matched by bundle identifier). After 1 s `mac-run` reads each app's `isHidden` again, because `hide()`'s return value is not reliable. It logs `Hid Terminal (pid 996), System Settings (pid 17843)` and, for an app that is still visible, `Could not hide <name> (pid <n>)`. Nothing is logged when there is nothing to hide.
+- When, in a test run: for `ui` and `all` jobs on `macos`, once, after the job holds `mac-desktop` and before `test-without-building`. The app under test is not running yet, so nothing is skipped. Nothing is done while the tests run, so a window a test opens itself is not hidden. The lines go to the job log.
+- When, in a session (`--target mac`): after every `macui launch`, that is at session start and in the relaunch done by `ui launch`, `ui reset` and `ui appearance`. After hiding, `mac-run` activates the app (brings it to the front), then polls `macui tree` every 0.5 s for up to 10 s until the app has a window on screen, so the next screenshot shows it. On timeout it logs `<bundle id> had no window on screen after 10 s; continuing`, and if macui cannot be asked it logs why; either way the launch carries on. The lines go to the session log.
+- Never: an app is never quit, and nothing is unhidden afterwards. Preparation never fails a job or a session; what goes wrong is logged.
+- A system dialog (a privacy prompt shown by `UserNotificationCenter`) cannot be hidden, and `mac-run` never clicks or dismisses it. When such a window is on screen the log says `A system dialog (UserNotificationCenter) is on builder's desktop at <x>,<y> <w>x<h>; mac-node cannot dismiss it, and clicks under it do not reach the app`. Someone at the Mac must answer it; `doctor` warns about it too.
+
 ## The test stage
 
 A macOS UI test runner built into `DerivedData` on `/Volumes/Build` asks macOS for access to a removable volume once per build and hangs until someone answers. A runner copied to the internal disk does not ask. So for macOS `ui` and `all` test jobs, the runner copies the test products to a stage and runs the tests from there. Unit and package tests and iOS simulator tests run in place.
 
 - Where: `~/Library/Caches/mac-node/stage/<workspace-id>/`, one stage per workspace. It holds the product folders that the `.xctestrun` names (for example `Debug/`), the `.xctestrun`, and an empty `.last-used` file whose modification time is the stage's last use.
 - When: after the build, inside the job's workspace lock. Both the test enumeration and `test-without-building` use the staged `.xctestrun`.
+- Desktop: on the same jobs the runner hides the other apps before the tests start; see [Desktop preparation](#desktop-preparation).
 - Kept and synced: the stage stays after the job and the next job updates it with Homebrew `rsync -a --delete --delete-excluded`, so unchanged files are not copied again and product folders or `.xctestrun` files that the new build no longer has are removed. `.last-used` is rewritten after each copy.
 - Eviction: before copying, the runner evicts the stages of other workspaces, least recently used first (a stage without `.last-used` is the oldest), until staging leaves at least 20 GB free on the internal disk and all stages together are at most 20 GB. A stage whose workspace lock is held is left out of the plan; one whose lock is taken after the plan is made is kept and logged. Each eviction is logged in the job log and in `gc.log` (`rule=stage-eviction`).
 - Refusals: the job ends with outcome `error` when the products alone are larger than the 20 GB cap, or when evicting every other stage still would not leave 20 GB free. The message names the free space and the floor.

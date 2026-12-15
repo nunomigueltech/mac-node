@@ -80,7 +80,8 @@ struct MacUIDriver: UIDriver {
     private mutating func startApp(arguments: [String], homeGeneration: Int) throws {
         status.app.pid = try appControl.launchMacApp(
             status.app, homeDirectory: files.homeDirectory(generation: homeGeneration),
-            outputLog: files.appOutputLog, arguments: appearanceArguments + arguments)
+            outputLog: files.appOutputLog, arguments: appearanceArguments + arguments,
+            log: files.appendToLog)
         status.homeGeneration = homeGeneration
     }
 

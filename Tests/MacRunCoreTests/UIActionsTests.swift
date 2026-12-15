@@ -160,7 +160,8 @@ private final class UIScenario: @unchecked Sendable {
             sessionLaunching: SessionLaunching(launch: { _ in }, stop: { _, _ in }),
             executableDirectory: { environment.executableDirectory },
             readWifiStatus: { nil }, readMemoryPressure: { nil },
-            simulatorPoolConfiguration: environment.poolConfiguration, tools: tools)
+            simulatorPoolConfiguration: environment.poolConfiguration, tools: tools,
+            desktop: environment.desktop.preparation)
         id = try environment.createSession(target: target)
         keeperLock = try #require(try LockAcquisition.tryAcquire(environment.store.sessionLock(for: id), holder: nil))
 

@@ -87,7 +87,7 @@ public struct Doctor: Sendable {
             checkMacIP(), checkBuildVolume(), checkFolders(), checkConsoleUser(), checkScreenAwake(),
             checkDisplay(), checkAutomationMode(), checkWifi(), checkXcode(), checkIOSRuntime(),
             checkSimulators(), checkInstalledTools(), checkMacUIPermissions(), checkAuthorizedKey(),
-            checkSSDTemperature(), checkMemoryPressure(), checkFreeDisk(), checkInternalDisk(), checkLastCleanup(), checkDrain(),
+            checkSSDTemperature(), checkMemoryPressure(), checkFreeDisk(), checkInternalDisk(), checkDesktop(), checkLastCleanup(), checkDrain(),
         ])
     }
 
@@ -319,6 +319,13 @@ public struct Doctor: Sendable {
             return DoctorEvaluation.evaluateInternalDisk(freeBytes: freeBytes, stageBytes: stageBytes)
         }
         return DoctorCheck(name: "internal-disk", passDetail: passDetail, problems: problems)
+    }
+
+    private func checkDesktop() -> DoctorCheck {
+        let desktop = DesktopPreparation.live
+        let problems = DoctorEvaluation.evaluateDesktop(apps: desktop.readApps(), systemDialogs: desktop.readSystemDialogs())
+        return DoctorCheck(
+            name: "desktop", passDetail: "No app besides Finder is visible and no system dialog is on screen", problems: problems)
     }
 
     private func checkLastCleanup() -> DoctorCheck {
@@ -643,6 +650,26 @@ enum DoctorEvaluation {
                 "\(free) free on the internal disk, below \(minimum); test stages use \(stages)",
                 fix: "Free space on the Mac's internal disk (caches, old downloads, Xcode archives), or run 'mac-test gc' to delete old test stages.")
         ]
+    }
+
+    static func evaluateDesktop(apps: [DesktopApp], systemDialogs: [SystemDialog]) -> [DoctorProblem] {
+        var problems: [DoctorProblem] = []
+        let visibleApps = DesktopPreparation.chooseAppsToHide(from: apps, keeping: DesktopPreparation.finderBundleID)
+        if !visibleApps.isEmpty {
+            let verb = visibleApps.count == 1 ? "is" : "are"
+            problems.append(
+                .warn(
+                    "\(visibleApps.map(\.name).joined(separator: ", ")) \(verb) visible on builder's desktop; "
+                        + "macOS UI test runs and sessions hide them",
+                    fix: "Nothing is needed; to see a clean desktop now, hide them over Screen Sharing."))
+        }
+        if !systemDialogs.isEmpty {
+            problems.append(
+                .warn(
+                    "A system dialog is on builder's desktop; someone at the Mac must answer it",
+                    fix: "Answer the dialog over Screen Sharing; mac-node never clicks it."))
+        }
+        return problems
     }
 
     static func evaluateLastCleanup(lastNightlyRun: Date?, now: Date) -> [DoctorProblem] {

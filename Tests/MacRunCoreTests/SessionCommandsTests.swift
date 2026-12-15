@@ -152,7 +152,8 @@ private struct SessionCommandFixture {
             sessionLaunching: SessionLaunching(launch: { try recorder.launch($0) }, stop: { recorder.stop($0, signal: $1) }),
             executableDirectory: { environment.executableDirectory },
             readWifiStatus: { nil }, readMemoryPressure: { nil },
-            simulatorPoolConfiguration: environment.poolConfiguration, tools: environment.tools)
+            simulatorPoolConfiguration: environment.poolConfiguration, tools: environment.tools,
+            desktop: environment.desktop.preparation)
         workspace = try WorkspaceStore(paths: environment.paths).initialize(
             sourcePath: "/home/agent/app", branch: nil, now: now)
     }

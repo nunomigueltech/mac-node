@@ -406,7 +406,8 @@ private struct Fixture {
             simulatorPoolConfiguration: SimulatorPoolConfiguration(
                 allowedRoot: self.root, deviceSetDirectory: deviceSet, passesSetArgument: false,
                 goldens: SimulatorPoolConfiguration.production.goldens, commandTimeoutSeconds: 11, bootTimeoutSeconds: 22),
-            tools: simulatorTools
+            tools: simulatorTools,
+            desktop: FakeDesktop(eventLog: EventLog()).preparation
         )
     }
 

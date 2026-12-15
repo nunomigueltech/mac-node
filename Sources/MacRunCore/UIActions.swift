@@ -75,6 +75,10 @@ extension SessionFiles {
     var screenshotPNG: URL { internalDirectory.appending(path: "screen.png") }
     /// The text of a `ui type` call, for the length of that call only.
     var typedText: URL { internalDirectory.appending(path: "type.txt") }
+
+    func appendToLog(_ text: String) {
+        try? LogFile.appendLine("[mac-run] \(text)", to: log)
+    }
 }
 
 extension MacRun {

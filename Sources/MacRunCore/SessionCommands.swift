@@ -156,7 +156,8 @@ extension MacRun {
     }
 
     func makeAppControl() throws -> AppControl {
-        AppControl(tools: tools, executableDirectory: try executableDirectory(), simulatorPool: simulatorPool)
+        AppControl(tools: tools, executableDirectory: try executableDirectory(), simulatorPool: simulatorPool,
+            desktop: desktop)
     }
 
     /// For a `ui` action: waits for a starting session, refuses an ended one, takes the session's

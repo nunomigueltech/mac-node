@@ -7,9 +7,11 @@ import UICore
 struct AppControl {
     static let macLaunchTimeoutSeconds: TimeInterval = 30
     static let macTerminateTimeoutSeconds: TimeInterval = 15
+    static let macTreeTimeoutSeconds: TimeInterval = MacUIDriver.toolTimeoutSeconds
     static let macCopyTimeoutSeconds: TimeInterval = 120
     static let axeVersionTimeoutSeconds: TimeInterval = 20
-    /// After an iOS launch the app is polled for until it is the frontmost app, so the first screenshot shows it.
+    /// After a launch the app is polled for until it is the frontmost app on iOS, or has a window on screen on
+    /// macOS, so the first screenshot shows it.
     static let frontmostPollSeconds: TimeInterval = 0.5
     static let frontmostTimeoutSeconds: TimeInterval = 10
     private static let axeDescribeTimeoutSeconds: TimeInterval = 20
@@ -18,17 +20,20 @@ struct AppControl {
     private let tools: any ToolRunning
     private let executableDirectory: URL
     private let simulatorPool: SimulatorPool
+    private let desktop: DesktopPreparation
     private let now: @Sendable () -> Date
     private let pause: @Sendable (TimeInterval) -> Void
 
     init(
         tools: any ToolRunning, executableDirectory: URL, simulatorPool: SimulatorPool,
+        desktop: DesktopPreparation,
         now: @escaping @Sendable () -> Date = { Date() },
         pause: @escaping @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
     ) {
         self.tools = tools
         self.executableDirectory = executableDirectory
         self.simulatorPool = simulatorPool
+        self.desktop = desktop
         self.now = now
         self.pause = pause
     }
@@ -59,8 +64,12 @@ struct AppControl {
         return copy
     }
 
-    /// Launches the app with its data under `homeDirectory` and its output in `outputLog`. Returns its pid.
-    func launchMacApp(_ app: SessionApp, homeDirectory: URL, outputLog: URL, arguments: [String]) throws -> Int32 {
+    /// Launches the app with its data under `homeDirectory` and its output in `outputLog`. Returns its pid once
+    /// the other apps are hidden, the app is in front and it has a window on screen, or after
+    /// `frontmostTimeoutSeconds` with a line to `log`.
+    func launchMacApp(
+        _ app: SessionApp, homeDirectory: URL, outputLog: URL, arguments: [String], log: (String) -> Void
+    ) throws -> Int32 {
         try FileManager.default.createDirectory(at: homeDirectory, withIntermediateDirectories: true)
         let launchArguments =
             ["launch", "--app", app.path, "--home", homeDirectory.path, "--output-log", outputLog.path]
@@ -74,7 +83,35 @@ struct AppControl {
                 "macui launch did not report a running \(app.bundleID): \(String(printed.prefix(Self.standardErrorTailLength)))"
             )
         }
+        desktop.hideOtherApps(except: app.bundleID, log: log)
+        desktop.bringToFront(pid: launched.pid)
+        waitUntilMacAppHasWindow(app, pid: launched.pid, log: log)
         return launched.pid
+    }
+
+    private func waitUntilMacAppHasWindow(_ app: SessionApp, pid: Int32, log: (String) -> Void) {
+        var launchedApp = app
+        launchedApp.pid = pid
+        let deadline = now().addingTimeInterval(Self.frontmostTimeoutSeconds)
+        while true {
+            do {
+                guard try !hasWindowOnScreen(launchedApp) else { return }
+            } catch {
+                log("Could not check whether \(app.bundleID) has a window: \(describeForUser(error)); continuing")
+                return
+            }
+            guard now() < deadline else {
+                log("\(app.bundleID) had no window on screen after \(Int(Self.frontmostTimeoutSeconds)) s; continuing")
+                return
+            }
+            pause(Self.frontmostPollSeconds)
+        }
+    }
+
+    private func hasWindowOnScreen(_ app: SessionApp) throws -> Bool {
+        let output = try runMacUI(
+            ["tree", "--max-depth", "1"] + macUITargetArguments(for: app), timeoutSeconds: Self.macTreeTimeoutSeconds)
+        return try JSONDecoder().decode(MacUIWindowReport.self, from: output).window != nil
     }
 
     /// Terminates the app recorded in the session. macui checks the process identity again, so a pid that
@@ -221,4 +258,9 @@ private struct MacUILaunchResult: Decodable {
         case pid
         case bundleID = "bundle_id"
     }
+}
+
+/// What `macui tree` reports about the window; absent while the app has none on screen.
+private struct MacUIWindowReport: Decodable {
+    let window: Frame?
 }

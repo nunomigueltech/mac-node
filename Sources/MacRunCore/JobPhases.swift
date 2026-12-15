@@ -138,6 +138,7 @@ extension JobExecution {
         let testLock = try acquireLock(testResourceLocks())
         defer { testLock.release() }
         try setState(.testing, "Running \(kind.rawValue) tests")
+        if isMacUITestRun(kind) { desktop.hideOtherApps(except: nil, log: log) }
 
         let destination = try chooseDestination(holding: testLock)
         defer { destination.simulatorCopy.map(simulatorPool.checkIn) }

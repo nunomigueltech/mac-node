@@ -130,7 +130,7 @@ struct SessionKeeper {
         let generation = 1
         session.status.app.pid = try appControl.launchMacApp(
             session.status.app, homeDirectory: files.homeDirectory(generation: generation),
-            outputLog: files.appOutputLog, arguments: [])
+            outputLog: files.appOutputLog, arguments: [], log: { log($0, session) })
         session.status.homeGeneration = generation
     }
 

@@ -57,6 +57,7 @@ struct MacRun {
     let readMemoryPressure: @Sendable () -> MemoryPressure?
     let simulatorPoolConfiguration: SimulatorPoolConfiguration
     let tools: any ToolRunning
+    let desktop: DesktopPreparation
 
     var jobStore: JobStore { JobStore(paths: paths) }
     var sessionStore: SessionStore { SessionStore(paths: paths) }
@@ -432,7 +433,7 @@ public enum MacRunMain {
             sessionLaunching: .detachedProcess(paths: paths),
             executableDirectory: ExecutableLocation.currentExecutableDirectory,
             readWifiStatus: WifiStatus.readFromCoreWLAN, readMemoryPressure: MemoryPressure.readFromKernel,
-            simulatorPoolConfiguration: .production, tools: SystemTools()
+            simulatorPoolConfiguration: .production, tools: SystemTools(), desktop: .live
         )
         do {
             switch try macRun.run(arguments: arguments) {

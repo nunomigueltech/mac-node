@@ -208,6 +208,8 @@ private struct Harness {
     let layout: WorkspaceLayout
     let tools: FakeTools
     let runner: JobRunner
+    let events = EventLog()
+    let desktop: FakeDesktop
 
     var locks: LockTable { LockTable(paths: paths) }
 
@@ -216,6 +218,7 @@ private struct Harness {
         schemes: [String] = ["Fixture"],
         isDeviceSetInsideAllowedRoot: Bool = true,
         freeBytes: Int = 100 * 1_000_000_000,
+        desktopApps: [DesktopApp] = [],
         appendBehavior: @escaping @Sendable (_ arguments: [String], _ harness: HarnessPaths) -> Int32 = { _, _ in 0 }
     ) throws {
         root = try makeTemporaryDirectory().resolvingSymlinksInPath()
@@ -229,13 +232,19 @@ private struct Harness {
         let deviceSet = (isDeviceSetInsideAllowedRoot ? allowedRoot : root.appending(path: "elsewhere"))
             .appending(path: "Devices", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: deviceSet, withIntermediateDirectories: true)
-        tools = FakeTools(schemes: schemes, simulatorDataDirectory: deviceSet) { appendBehavior($0, harnessPaths) }
+        desktop = FakeDesktop(apps: desktopApps, eventLog: events)
+        let events = events
+        tools = FakeTools(schemes: schemes, simulatorDataDirectory: deviceSet) {
+            events.append("xcodebuild \($0.first ?? "")")
+            return appendBehavior($0, harnessPaths)
+        }
         let poolConfiguration = SimulatorPoolConfiguration(
             allowedRoot: allowedRoot, deviceSetDirectory: deviceSet, passesSetArgument: false,
             goldens: SimulatorPoolConfiguration.production.goldens, commandTimeoutSeconds: 11, bootTimeoutSeconds: 22)
         runner = JobRunner(
             paths: paths, tools: tools, now: { Date() }, lockPollInterval: 0.02,
-            simulatorPoolConfiguration: poolConfiguration, readFreeBytes: { _ in freeBytes })
+            simulatorPoolConfiguration: poolConfiguration, desktop: desktop.preparation,
+            readFreeBytes: { _ in freeBytes })
 
         try FileManager.default.createDirectory(
             at: layout.sourceDirectory.appending(path: "Fixture.xcodeproj"), withIntermediateDirectories: true)
@@ -638,7 +647,7 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         let id = try harness.submit(action: .test, platform: .macos, kind: .ui)
         let tightRunner = JobRunner(
             paths: harness.paths, tools: harness.tools, now: { Date() }, lockPollInterval: 0.02,
-            simulatorPoolConfiguration: harness.runner.simulatorPoolConfiguration,
+            simulatorPoolConfiguration: harness.runner.simulatorPoolConfiguration, desktop: harness.runner.desktop,
             readFreeBytes: { _ in TestStagePlanner.minimumFreeBytesAfterStaging - 1_000 })
 
         #expect(tightRunner.run(id) == 0)
@@ -659,6 +668,46 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
 
         #expect(try harness.status(of: id).message.contains("rsync: disk full"))
         #expect(harness.tools.calls(startingWith: "test-without-building").isEmpty)
+    }
+
+    // MARK: Desktop preparation
+
+    private func makeDesktopHarness(platform: Platform = .macos) throws -> Harness {
+        try Harness(
+            desktopApps: [makeDesktopApp("Terminal", pid: 996), makeDesktopApp("System Settings", pid: 17843)],
+            appendBehavior: { arguments, paths in
+                if isBuildForTesting(arguments) { paths.writeXctestrun(platform: platform) }
+                return 0
+            })
+    }
+
+    @Test(arguments: [TestKind.ui, TestKind.all])
+    func macOSUITestRunsHideOtherAppsBeforeTheTestsAndLogIt(kind: TestKind) throws {
+        let harness = try makeDesktopHarness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, platform: .macos, kind: kind)
+
+        #expect(harness.runner.run(id) == 0)
+
+        let events = harness.events.events
+        let hideIndex = try #require(events.firstIndex(of: "hide 996"))
+        let testIndex = try #require(events.firstIndex(of: "xcodebuild test-without-building"))
+        #expect(hideIndex < testIndex)
+        #expect(events.filter { $0.hasPrefix("activate") }.isEmpty)
+        #expect(try harness.log(of: id).contains("[mac-run] Hid Terminal (pid 996), System Settings (pid 17843)\n"))
+    }
+
+    @Test func macOSUnitTestsAndIOSUITestsLeaveTheDesktopAlone() throws {
+        let unitHarness = try makeDesktopHarness()
+        defer { try? FileManager.default.removeItem(at: unitHarness.root) }
+        _ = unitHarness.runner.run(try unitHarness.submit(action: .test, platform: .macos, kind: .unit))
+
+        let iosHarness = try makeDesktopHarness(platform: .iosSimulator)
+        defer { try? FileManager.default.removeItem(at: iosHarness.root) }
+        _ = iosHarness.runner.run(try iosHarness.submit(action: .test, platform: .iosSimulator, kind: .ui))
+
+        #expect(unitHarness.events.events.allSatisfy { !$0.hasPrefix("hide") })
+        #expect(iosHarness.events.events.allSatisfy { !$0.hasPrefix("hide") })
     }
 
     private func makeTestHarness(

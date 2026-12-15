@@ -14,10 +14,10 @@ struct AppControlTests {
         let log = environment.root.appending(path: "app-output.log")
 
         let pid = try environment.appControl.launchMacApp(
-            app, homeDirectory: home, outputLog: log, arguments: ["-AppleInterfaceStyle", "Dark"])
+            app, homeDirectory: home, outputLog: log, arguments: ["-AppleInterfaceStyle", "Dark"], log: { _ in })
 
         #expect(pid == 4321)
-        #expect(environment.tools.calls.map(\.arguments) == [[
+        #expect(environment.tools.calls(of: "macui launch").map(\.arguments) == [[
             "launch", "--app", app.path, "--home", home.path, "--output-log", log.path,
             "--arg", "-AppleInterfaceStyle", "--arg", "Dark",
         ]])
@@ -96,8 +96,63 @@ struct AppControlTests {
         #expect(throws: CommandLineError.self) {
             try environment.appControl.launchMacApp(
                 app, homeDirectory: environment.root.appending(path: "h"), outputLog: environment.root.appending(path: "l"),
-                arguments: [])
+                arguments: [], log: { _ in })
         }
+    }
+
+    // MARK: Preparing the desktop for a macOS launch
+
+    private func launchMacApp(_ environment: SessionTestEnvironment, log: (String) -> Void = { _ in }) throws {
+        _ = try environment.appControl.launchMacApp(
+            app, homeDirectory: environment.root.appending(path: "h"), outputLog: environment.root.appending(path: "l"),
+            arguments: [], log: log)
+    }
+
+    @Test func launchPreparesTheDesktopThenActivatesTheAppThenWaitsForItsWindow() throws {
+        let environment = try SessionTestEnvironment()
+        environment.desktop.setApps([
+            makeDesktopApp("Terminal", pid: 996), makeDesktopApp("Fixture", pid: 4321, bundleID: app.bundleID),
+        ])
+        var logged: [String] = []
+
+        try launchMacApp(environment) { logged.append($0) }
+
+        #expect(environment.events.events == ["macui launch", "hide 996", "pause", "activate 4321", "macui tree"])
+        #expect(logged == ["Hid Terminal (pid 996)"])
+    }
+
+    @Test func launchPollsForAWindowEveryHalfSecondUntilItAppears() throws {
+        let environment = try SessionTestEnvironment()
+        environment.tools.setWindowlessTreeAnswers(2)
+        let start = environment.clock.now
+
+        try launchMacApp(environment) { _ in Issue.record("The window appeared in time") }
+
+        #expect(environment.tools.calls(of: "macui tree").count == 3)
+        #expect(environment.clock.now.timeIntervalSince(start) == 2 * AppControl.frontmostPollSeconds)
+    }
+
+    @Test func launchContinuesAndLogsOnceWhenTheAppNeverGetsAWindow() throws {
+        let environment = try SessionTestEnvironment()
+        environment.tools.setWindowlessTreeAnswers(.max)
+        let start = environment.clock.now
+        var logged: [String] = []
+
+        try launchMacApp(environment) { logged.append($0) }
+
+        #expect(environment.clock.now.timeIntervalSince(start) == AppControl.frontmostTimeoutSeconds)
+        #expect(logged == ["dev.macnode.fixture had no window on screen after 10 s; continuing"])
+    }
+
+    @Test func launchContinuesWhenMacUICannotReadTheWindow() throws {
+        let environment = try SessionTestEnvironment()
+        environment.tools.fail("macui tree", exitStatus: 77, standardError: "gone")
+        var logged: [String] = []
+
+        try launchMacApp(environment) { logged.append($0) }
+
+        #expect(environment.tools.calls(of: "macui tree").count == 1)
+        #expect(logged.count == 1 && logged[0].hasPrefix("Could not check whether dev.macnode.fixture has a window: "))
     }
 
     @Test func acceptsTheVersionAmongOtherWords() throws {
