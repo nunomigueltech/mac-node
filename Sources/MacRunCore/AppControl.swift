@@ -120,6 +120,11 @@ struct AppControl {
         try runMacUI(["terminate"] + macUITargetArguments(for: app), timeoutSeconds: Self.macTerminateTimeoutSeconds)
     }
 
+    /// Stops what is still running from `directory`, such as an app an action started after the keeper's pid.
+    func stopProcesses(inside directory: URL, log: (String) -> Void) {
+        desktop.stopProcesses(inside: directory, log: log)
+    }
+
     /// `--pid --bundle-id --app-path`, which every target-bound macui command needs. They always come
     /// from the session's state, never from a client option.
     func macUITargetArguments(for app: SessionApp) throws -> [String] {

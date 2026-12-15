@@ -127,7 +127,7 @@ import UICore
         desktop.preparation.stopProcesses(inside: stage) { logged.append($0) }
 
         #expect(events.events == ["quit 22469"])
-        #expect(logged == ["Stopped Fixture (pid 22469), left running by the tests"])
+        #expect(logged == ["Stopped Fixture (pid 22469), still running from ws1"])
     }
 
     @Test func logsAndQuitsNothingWhenNothingIsLeftRunning() {

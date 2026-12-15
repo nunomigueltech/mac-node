@@ -58,8 +58,8 @@ struct DesktopPreparation: Sendable {
         readSystemDialogs().forEach { log(Self.describeUnanswerableDialog($0)) }
     }
 
-    /// Stops every process whose executable is inside `stageDirectory`: the app a macOS UI test left running,
-    /// which LaunchServices started and xcodebuild's exit does not end. Asks each to quit, waits up to
+    /// Stops every process whose executable is inside `stageDirectory`: the app a macOS UI test or a session
+    /// left running, which LaunchServices started and neither xcodebuild's exit nor a stale pid ends. Asks each to quit, waits up to
     /// `quitGraceSeconds`, then forces the rest. Never fails: a process that stays is not logged as stopped.
     func stopProcesses(inside stageDirectory: URL, log: (String) -> Void) {
         let directory = stageDirectory.resolvingSymlinksInPath().path(percentEncoded: false)
@@ -73,7 +73,7 @@ struct DesktopPreparation: Sendable {
         }
         for process in leftRunning {
             if isProcessRunning(process.pid) { forceQuit(process.pid) }
-            log("Stopped \(process.name) (pid \(process.pid)), left running by the tests")
+            log("Stopped \(process.name) (pid \(process.pid)), still running from \(stageDirectory.lastPathComponent)")
         }
     }
 

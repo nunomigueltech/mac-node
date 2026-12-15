@@ -377,6 +377,45 @@ struct SessionKeeperTests {
         #expect(log.contains("Could not stop the app: Process 4321 is not running"))
     }
 
+    @Test func stopsTheAppWithThePidAnActionStoredAfterTheKeeperLaunchedIt() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let store = environment.store
+        let script = TickScript()
+        script.on(tick: 1) {
+            guard var status = try? store.readStoredStatus(id) else { return }
+            status.app.pid = 5555
+            try? store.writeStatus(status, for: id)
+            try? store.requestEnd(id)
+        }
+
+        #expect(environment.makeKeeper(onSleep: script.tick).run(id) == 0)
+
+        let terminateCall = try #require(environment.tools.calls(of: "macui terminate").first)
+        #expect(Array(terminateCall.arguments.prefix(3)) == ["terminate", "--pid", "5555"])
+        #expect(try finalStatus(environment, id).app.pid == 5555)
+    }
+
+    @Test func stopsAProcessLeftRunningInsideTheInternalFolderBeforeDeletingIt() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let store = environment.store
+        let leftOver = store.files(for: id).appCopy(named: "Fixture.app").appending(path: "Contents/MacOS/Fixture")
+        environment.desktop.setProcesses([
+            RunningProcess(name: "Fixture", pid: 9001, executablePath: leftOver.path),
+            RunningProcess(name: "Terminal", pid: 996, executablePath: "/System/Terminal"),
+        ])
+        let script = TickScript()
+        script.on(tick: 1) { try? store.requestEnd(id) }
+
+        #expect(environment.makeKeeper(onSleep: script.tick).run(id) == 0)
+
+        #expect(environment.events.events.contains("quit 9001"))
+        #expect(!environment.events.events.contains("quit 996"))
+        let log = try String(contentsOf: store.files(for: id).log, encoding: .utf8)
+        #expect(log.contains("Stopped Fixture (pid 9001)"))
+    }
+
     @Test func proceedsWithTeardownWhenAnActionKeepsTheActionLock() throws {
         let environment = try SessionTestEnvironment()
         let id = try environment.createSession(target: .mac)

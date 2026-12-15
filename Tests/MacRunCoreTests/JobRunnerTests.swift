@@ -735,7 +735,7 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
 
         #expect(harness.events.events.contains("quit 22469"))
         #expect(!harness.events.events.contains("quit 7"))
-        #expect(try harness.log(of: id).contains("[mac-run] Stopped Fixture (pid 22469), left running by the tests\n"))
+        #expect(try harness.log(of: id).contains("[mac-run] Stopped Fixture (pid 22469), still running from \(harness.workspaceID.rawValue)\n"))
     }
 
     @Test func stopsTheAppLeftRunningWhenTheTestsPass() throws {

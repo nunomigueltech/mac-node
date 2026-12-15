@@ -172,9 +172,11 @@ struct SessionKeeper {
         let actionLock = acquireActionLockForTeardown(of: session)
         defer { actionLock?.release() }
 
+        if session.request.target == .mac { attempt("read the app's current pid", session) { try adoptStoredAppPid(of: session) } }
         attempt("write the ending state", session) { try record(session, state: .ending, message: "Ending") }
         if session.request.target == .mac {
             attempt("stop the app", session) { try appControl.terminateMacApp(session.status.app) }
+            appControl.stopProcesses(inside: store.files(for: session.id).internalDirectory, log: { log($0, session) })
         }
         attempt("delete the session's files on the internal disk", session) { try store.deleteInternalFiles(of: session.id) }
         if let copy = session.simulator { simulatorPool.checkIn(copy) }
@@ -186,6 +188,12 @@ struct SessionKeeper {
             try record(session, state: .ended, message: message)
             return true
         } ?? false
+    }
+
+    /// An action (`app_reset`, `app_launch`, `set_appearance`) starts the app again and stores its new pid, which
+    /// this keeper's copy of the status does not have.
+    private func adoptStoredAppPid(of session: RunningSession) throws {
+        session.status.app.pid = try store.readStoredStatus(session.id).app.pid
     }
 
     private func acquireActionLockForTeardown(of session: RunningSession) -> HeldLock? {
