@@ -444,7 +444,7 @@ struct MacUIActionTests {
         let error = scenario.uiFailure("appearance", ["--mode", "dark"])
 
         #expect(error?.exitCode == 65)
-        #expect(error?.description.hasPrefix("set_appearance is not supported on macOS sessions: a macOS app follows the system appearance") == true)
+        #expect(error?.description.hasPrefix("appearance is iOS only; a macOS app follows the system appearance") == true)
         #expect(scenario.tools.calls("launch").isEmpty)
     }
 

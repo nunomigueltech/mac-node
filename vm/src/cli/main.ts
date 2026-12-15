@@ -134,8 +134,8 @@ function parseTestTimeoutSeconds(text: string | undefined): number | undefined {
     return undefined;
   }
   const seconds = Number(text);
-  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 600) {
-    throw new UsageError("--test-timeout must be a whole number of seconds from 1 to 600");
+  if (!Number.isInteger(seconds)) {
+    throw new UsageError("--test-timeout must be a whole number of seconds");
   }
   return seconds;
 }

@@ -81,11 +81,6 @@ extension SessionFiles {
     }
 }
 
-private let appearanceUnsupportedOnMacMessage =
-    "set_appearance is not supported on macOS sessions: a macOS app follows the system appearance, "
-    + "which is shared by builder's desktop and not changed by mac-node. To test dark mode, have the app "
-    + "read a launch argument (app_launch arguments) and apply .preferredColorScheme or NSApp.appearance itself."
-
 extension MacRun {
     func performUI(_ request: UIRequest) throws -> UIOutput {
         let session = try resolveActiveSession(request.sessionID)
@@ -104,9 +99,16 @@ extension MacRun {
 
     private func requireSupported(_ request: UIRequest, on target: SessionTarget) throws {
         guard !request.operation.isSupported(on: target) else { return }
-        if request.action == .appearance { throw CommandLineError.invalidInput(appearanceUnsupportedOnMacMessage) }
         let supportedPlatform = target == .mac ? "iOS" : "macOS"
-        let hint = request.action == .swipe ? "; use scroll" : ""
+        let hint =
+            switch request.action {
+            case .swipe: "; use scroll"
+            case .appearance:
+                "; a macOS app follows the system appearance, which is shared by builder's desktop and not changed "
+                    + "by mac-node. To test dark mode, have the app read a launch argument (app_launch arguments) "
+                    + "and apply .preferredColorScheme or NSApp.appearance itself"
+            default: ""
+            }
         throw CommandLineError.invalidInput("\(request.action.rawValue) is \(supportedPlatform) only\(hint)")
     }
 

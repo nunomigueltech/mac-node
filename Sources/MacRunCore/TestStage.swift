@@ -98,7 +98,7 @@ extension JobExecution {
     /// A macOS UI test runner built on the external volume asks for access to a removable volume and hangs
     /// until someone answers; run from a copy on the internal disk it does not ask.
     func isMacUITestRun(_ kind: TestKind) -> Bool {
-        request.platform == .macos && (kind == .ui || kind == .all)
+        request.platform == .macos && kind.includesUITests
     }
 
     /// Copies the products the .xctestrun refers to into this workspace's stage and returns the staged

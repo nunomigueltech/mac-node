@@ -122,7 +122,7 @@ struct AppControl {
         try runMacUI(["terminate"] + macUITargetArguments(for: app), timeoutSeconds: Self.macTerminateTimeoutSeconds)
     }
 
-    /// Stops what is still running from `directory`, such as an app an action started after the keeper's pid.
+    /// Stops every process running from `directory`.
     func stopProcesses(inside directory: URL, log: (String) -> Void) {
         desktop.stopProcesses(inside: directory, log: log)
     }

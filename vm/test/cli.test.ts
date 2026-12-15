@@ -113,8 +113,6 @@ describe("usage errors", () => {
     missingKind: ["test", "/x", "--platform", "macos"],
     badKind: ["test", "/x", "--platform", "macos", "--kind", "some"],
     missingPath: ["build", "--platform", "macos"],
-    testTimeoutZero: ["test", "/x", "--platform", "macos", "--kind", "ui", "--test-timeout", "0"],
-    testTimeoutTooLong: ["test", "/x", "--platform", "macos", "--kind", "ui", "--test-timeout", "601"],
     testTimeoutNotAnInteger: ["test", "/x", "--platform", "macos", "--kind", "ui", "--test-timeout", "1.5"],
     testTimeoutWithoutValue: ["test", "/x", "--platform", "macos", "--kind", "ui", "--test-timeout"],
     kindOnBuild: ["build", "/x", "--platform", "macos", "--kind", "unit"],

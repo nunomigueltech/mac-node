@@ -242,7 +242,7 @@ enum CommandParser {
         if request.workspaceFile != nil && request.project != nil {
             throw CommandLineError.invalidInput("--workspace-file and --project are mutually exclusive; pass only one")
         }
-        if request.testTimeoutSeconds != nil && request.kind != .ui && request.kind != .all {
+        if request.testTimeoutSeconds != nil && !(request.kind?.includesUITests ?? false) {
             throw CommandLineError.invalidInput("--test-timeout only applies to --kind ui or all; remove it")
         }
         if request.device != nil && request.platform != .iosSimulator {

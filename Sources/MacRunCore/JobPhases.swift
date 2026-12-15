@@ -157,7 +157,7 @@ extension JobExecution {
             onlyTesting: onlyTesting,
             skipTesting: skipTesting,
             isSerial: TestPlanning.runsSerially(kind, platform: request.platform),
-            testTimeoutSeconds: includesUITests(kind)
+            testTimeoutSeconds: kind.includesUITests
                 ? request.testTimeoutSeconds ?? XcodebuildInvocation.defaultTestTimeoutSeconds : nil
         )
         let exitStatus = try runLogged(XcodebuildInvocation.xcodebuildPath, arguments, in: project.directory)
@@ -181,11 +181,6 @@ extension JobExecution {
             platform: request.platform,
             modifiedSince: startedAt.addingTimeInterval(-xctestrunClockSkewAllowanceSeconds)
         )
-    }
-
-    /// `all` runs unit and UI tests in one xcodebuild invocation, so its time limit covers both.
-    private func includesUITests(_ kind: TestKind) -> Bool {
-        kind == .ui || kind == .all
     }
 
     private func testResourceLocks() -> [NamedLock] {

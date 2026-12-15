@@ -66,12 +66,12 @@ struct DesktopPreparation: Sendable {
         }
     }
 
-    /// Stops every process whose executable is inside `stageDirectory`: the app a macOS UI test or a session
+    /// Stops every process whose executable is inside `directory`: the app a macOS UI test or a session
     /// left running, which LaunchServices started and neither xcodebuild's exit nor a stale pid ends. Asks each to quit, waits up to
-    /// `quitGraceSeconds`, then forces the rest. Never fails: a process that stays is not logged as stopped.
-    func stopProcesses(inside stageDirectory: URL, log: (String) -> Void) {
-        let directory = stageDirectory.resolvingSymlinksInPath().path(percentEncoded: false)
-        let leftRunning = Self.chooseProcessesToStop(from: readProcesses(), insideDirectory: directory)
+    /// `quitGraceSeconds`, then forces the rest. Never fails.
+    func stopProcesses(inside directory: URL, log: (String) -> Void) {
+        let resolvedDirectory = directory.resolvingSymlinksInPath().path(percentEncoded: false)
+        let leftRunning = Self.chooseProcessesToStop(from: readProcesses(), insideDirectory: resolvedDirectory)
         guard !leftRunning.isEmpty else { return }
         leftRunning.forEach { requestQuit($0.pid) }
         var waitedSeconds: TimeInterval = 0
@@ -81,7 +81,7 @@ struct DesktopPreparation: Sendable {
         }
         for process in leftRunning {
             if isProcessRunning(process.pid) { forceQuit(process.pid) }
-            log("Stopped \(process.name) (pid \(process.pid)), still running from \(stageDirectory.lastPathComponent)")
+            log("Stopped \(process.name) (pid \(process.pid)), still running from \(directory.lastPathComponent)")
         }
     }
 
