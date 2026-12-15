@@ -343,7 +343,7 @@ private extension GarbageCollectionPlan {
         let json = try JSONSerialization.jsonObject(with: ContractJSON.makeEncoder().encode(action))
         let object = try #require(json as? [String: Any])
 
-        #expect(Set(object.keys) == ["rule", "path", "bytes", "action", "reason"])
+        #expect(Set(object.keys) == ["rule", "root", "path", "bytes", "action", "reason"])
         #expect(object["rule"] as? String == "old-records")
         #expect(object["action"] as? String == "delete")
     }
@@ -406,7 +406,7 @@ private extension GarbageCollectionPlan {
         #expect(result.estimatedFreeBytesAfter == 1_000)
     }
 
-    @Test func encodesTheRootOnlyForStageActions() throws {
+    @Test func encodesTheRootOfEveryAction() throws {
         let stageAction = PlannedAction(
             rule: .staleStage, root: .stage, path: "aaaaaaaaaaaaaaaa", bytes: 5, decision: .delete, reason: "unused")
         let recordAction = PlannedAction(rule: .oldRecords, path: "jobs/x", bytes: 5, decision: .delete, reason: "old")
@@ -418,6 +418,6 @@ private extension GarbageCollectionPlan {
 
         #expect(Set(stageJSON.keys) == ["rule", "root", "path", "bytes", "action", "reason"])
         #expect(stageJSON["root"] as? String == "stage")
-        #expect(!recordJSON.keys.contains("root"))
+        #expect(recordJSON["root"] as? String == "mac-test")
     }
 }

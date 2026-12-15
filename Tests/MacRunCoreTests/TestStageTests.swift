@@ -5,9 +5,10 @@ import Testing
 
 private let gigabyte = 1_000_000_000
 
-private func stage(_ id: String, gigabytes: Int, ageRank: Int) -> StageUsage {
-    StageUsage(
-        workspaceID: id, bytes: gigabytes * gigabyte, lastUsedAt: Date(timeIntervalSince1970: Double(ageRank) * 1_000))
+private func stage(_ id: String, gigabytes: Int, ageRank: Int) -> StageSnapshot {
+    StageSnapshot(
+        workspaceID: id, bytes: gigabytes * gigabyte, lastUsedAt: Date(timeIntervalSince1970: Double(ageRank) * 1_000),
+        isJobLockHeld: false)
 }
 
 @Suite struct TestStagePlannerTests {
@@ -52,7 +53,8 @@ private func stage(_ id: String, gigabytes: Int, ageRank: Int) -> StageUsage {
     }
 
     @Test func unusedStageCountsAsOldest() {
-        let neverUsed = StageUsage(workspaceID: "never", bytes: 4 * gigabyte, lastUsedAt: .distantPast)
+        let neverUsed = StageSnapshot(
+            workspaceID: "never", bytes: 4 * gigabyte, lastUsedAt: .distantPast, isJobLockHeld: false)
 
         let plan = TestStagePlanner.plan(
             productBytes: 4 * gigabyte, currentStageBytes: 0, freeBytes: 22 * gigabyte,

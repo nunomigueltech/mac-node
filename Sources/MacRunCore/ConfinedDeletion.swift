@@ -14,8 +14,8 @@ public enum ConfinedDeletionError: Error, Equatable, CustomStringConvertible {
     }
 }
 
-/// The only code that deletes what gc removes under the mac-test root, and what a job evicts under the stage
-/// root. The two fixed files `drain` and `.doctor-probe` are removed directly by `drain --resume` and by doctor.
+/// The only code that deletes what gc and stage eviction remove, under the mac-test root and the stage root.
+/// The two fixed files `drain` and `.doctor-probe` are removed directly by `drain --resume` and by doctor.
 ///
 /// A target is a path relative to the root. Every parent component is opened with `O_NOFOLLOW` from a
 /// descriptor of the root, so a symbolic link anywhere on the way is refused and nothing behind it is touched.
@@ -38,19 +38,20 @@ public struct ConfinedDeletion: Sendable {
     /// Folders that must exist; only what is inside them may be deleted.
     private let protectedFolderNames: Set<String>
 
-    /// The mac-test root, with its job, session, workspace, lock and package folders protected.
+    /// The mac-test root, with its `ci`, job, session, workspace, lock and package folders protected.
     public static func macTestRoot(_ root: URL) throws -> ConfinedDeletion {
         try ConfinedDeletion(
             root: root, untouchableTopLevelNames: ["ci", trashName],
             protectedFolderNames: ["jobs", "sessions", "workspaces", "locks", "packages"])
     }
 
-    /// The stage root: its entries are workspace folders, so only the trash is off limits.
-    public static func stageRoot(_ root: URL) throws -> ConfinedDeletion {
-        try ConfinedDeletion(root: root, untouchableTopLevelNames: [trashName], protectedFolderNames: [])
+    /// A root where only the trash is off limits and no folder is protected, such as the stage root, whose
+    /// entries are the workspace folders themselves. The root is resolved once, so a link in the root's own path
+    /// is followed here and nowhere else.
+    public init(root: URL) throws {
+        try self.init(root: root, untouchableTopLevelNames: [Self.trashName], protectedFolderNames: [])
     }
 
-    /// The root is resolved once, so a link in the root's own path is followed here and nowhere else.
     private init(root: URL, untouchableTopLevelNames: Set<String>, protectedFolderNames: Set<String>) throws {
         guard let resolvedPath = realpath(root.path, nil) else {
             throw ConfinedDeletionError.systemCall(operation: "realpath", path: root.path, code: errno)

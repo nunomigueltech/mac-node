@@ -98,9 +98,11 @@ public struct GarbageCollector: Sendable {
         defer { heldGCLock.release() }
 
         let deletion = try ConfinedDeletion.macTestRoot(paths.root)
+        let hasStageRoot = FileManager.default.fileExists(atPath: paths.stageRoot.path(percentEncoded: false))
+        let stageDeletion = hasStageRoot ? try ConfinedDeletion(root: paths.stageRoot) : nil
         if !isDryRun {
             try deletion.emptyTrash()
-            try emptyStageTrash()
+            try stageDeletion?.emptyTrash()
         }
 
         let freeBytesBefore = try readFreeBytes(paths.root)
@@ -116,9 +118,9 @@ public struct GarbageCollector: Sendable {
             actions = plan.actions
             freeBytesAfter = plan.estimatedFreeBytesAfter
         } else {
-            actions = try carryOut(plan.actions, using: deletion)
+            actions = try carryOut(plan.actions, macTestDeletion: deletion, stageDeletion: stageDeletion)
             try deletion.emptyTrash()
-            try emptyStageTrash()
+            try stageDeletion?.emptyTrash()
             freeBytesAfter = try readFreeBytes(paths.root)
         }
 
@@ -138,18 +140,9 @@ public struct GarbageCollector: Sendable {
             now: now(), schedule: schedule, freeBytes: freeBytes, goneWorkspaceIDs: goneWorkspaceIDs,
             workspaces: try readWorkspaces(deletion: deletion, liveSessionAppPaths: readLiveSessionAppPaths(sessions)),
             packageFolders: try schedule == .weekly ? readPackageFolders(deletion: deletion) : [],
-            isBuildLockHeld: isLockHeld(LockTable(paths: paths).lock(for: .build)),
+            isBuildLockHeld: LockAcquisition.isHeldWithoutCreatingFile(LockTable(paths: paths).lock(for: .build)),
             records: try readJobRecords(deletion: deletion) + readSessionRecords(sessions, deletion: deletion),
-            stages: try readStages())
-    }
-
-    private func readStages() throws -> [StageSnapshot] {
-        let locks = LockTable(paths: paths)
-        return try StageFolders.read(in: paths.stageRoot).map { usage in
-            StageSnapshot(
-                workspaceID: usage.workspaceID, bytes: usage.bytes, lastUsedAt: usage.lastUsedAt,
-                isJobLockHeld: isLockHeld(locks.workspaceLock(workspaceID: usage.workspaceID)))
-        }
+            stages: try StageFolders.read(paths: paths))
     }
 
     private func readWorkspaces(deletion: ConfinedDeletion, liveSessionAppPaths: [String]) throws -> [WorkspaceSnapshot] {
@@ -167,7 +160,7 @@ public struct GarbageCollector: Sendable {
                 totalBytes: try deletion.allocatedSize(of: "workspaces/\(id)"),
                 derivedDataBytes: try hasDerivedData ? deletion.allocatedSize(of: "workspaces/\(id)/DerivedData") : nil,
                 results: try readResultsFolders(of: id, layout: layout, deletion: deletion),
-                isJobLockHeld: isLockHeld(locks.workspaceLock(workspaceID: id.rawValue)),
+                isJobLockHeld: LockAcquisition.isHeldWithoutCreatingFile(locks.workspaceLock(workspaceID: id.rawValue)),
                 hasLiveSession: liveSessionAppPaths.contains { $0.hasPrefix(directoryPrefix) })
         }
     }
@@ -197,7 +190,7 @@ public struct GarbageCollector: Sendable {
         let jobs = JobStore(paths: paths)
         return try jobs.listJobIDs().map { id in
             let status = try? jobs.readStoredStatus(id)
-            let isEnded = status?.state.isTerminal == true && !isLockHeld(jobs.runnerLock(for: id))
+            let isEnded = status?.state.isTerminal == true && !LockAcquisition.isHeldWithoutCreatingFile(jobs.runnerLock(for: id))
             return RecordSnapshot(
                 path: "jobs/\(id)", bytes: try deletion.allocatedSize(of: "jobs/\(id)"),
                 endedAt: isEnded ? status?.updatedAt : nil)
@@ -207,7 +200,7 @@ public struct GarbageCollector: Sendable {
     private func readSessionRecords(_ sessions: SessionStore, deletion: ConfinedDeletion) throws -> [RecordSnapshot] {
         try sessions.listSessionIDs().map { id in
             let status = try? sessions.readStoredStatus(id)
-            let isEnded = status?.state == .ended && !isLockHeld(sessions.sessionLock(for: id))
+            let isEnded = status?.state == .ended && !LockAcquisition.isHeldWithoutCreatingFile(sessions.sessionLock(for: id))
             return RecordSnapshot(
                 path: "sessions/\(id)", bytes: try deletion.allocatedSize(of: "sessions/\(id)"),
                 endedAt: isEnded ? status?.updatedAt : nil)
@@ -215,19 +208,19 @@ public struct GarbageCollector: Sendable {
     }
 
     /// The app paths of sessions that are not ended: their keeper runs, or it is still starting.
-    /// Reads the stored status and asks `isLockHeld` instead of `SessionStore.readStatus`, which creates lock files.
+    /// Reads the stored status and asks `LockAcquisition.isHeldWithoutCreatingFile` instead of `SessionStore.readStatus`, which creates lock files.
     private func readLiveSessionAppPaths(_ sessions: SessionStore) throws -> [String] {
         try sessions.listSessionIDs().compactMap { id in
             guard let status = try? sessions.readStoredStatus(id), status.state != .ended else { return nil }
             let isStartingKeeper =
                 status.state == .starting
                 && now().timeIntervalSince(status.updatedAt) < SessionStore.keeperStartGraceSeconds
-            return isStartingKeeper || isLockHeld(sessions.sessionLock(for: id)) ? status.app.path : nil
+            return isStartingKeeper || LockAcquisition.isHeldWithoutCreatingFile(sessions.sessionLock(for: id)) ? status.app.path : nil
         }
     }
 
     private func readLibraryReports() throws -> [DirectoryReport] {
-        let library = try ConfinedDeletion.macTestRoot(homeDirectory)
+        let library = try ConfinedDeletion(root: homeDirectory)
         return try Self.libraryReports.map { report in
             let url = homeDirectory.appending(path: report.relativePath, directoryHint: .isDirectory)
             let entries = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
@@ -237,25 +230,15 @@ public struct GarbageCollector: Sendable {
         }
     }
 
-    /// Asks the kernel without creating the lock file, so that a dry run leaves no trace.
-    private func isLockHeld(_ lock: NamedLock) -> Bool {
-        let descriptor = open(lock.fileURL.path, O_RDONLY | O_CLOEXEC)
-        guard descriptor >= 0 else { return false }
-        defer { close(descriptor) }
-        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { return errno == EWOULDBLOCK }
-        return false
-    }
-
     // MARK: Carrying out
 
-    private func emptyStageTrash() throws {
-        guard FileManager.default.fileExists(atPath: paths.stageRoot.path(percentEncoded: false)) else { return }
-        try ConfinedDeletion.stageRoot(paths.stageRoot).emptyTrash()
-    }
-
-    private func carryOut(_ actions: [PlannedAction], using deletion: ConfinedDeletion) throws -> [PlannedAction] {
+    private func carryOut(
+        _ actions: [PlannedAction], macTestDeletion: ConfinedDeletion, stageDeletion: ConfinedDeletion?
+    ) throws -> [PlannedAction] {
         try actions.map { action in
-            let outcome = action.decision == .delete ? performDeletion(action, using: deletion) : action
+            let outcome =
+                action.decision == .delete
+                ? performDeletion(action, macTestDeletion: macTestDeletion, stageDeletion: stageDeletion) : action
             try LogFile.appendLine(describe(outcome), to: paths.gcLogFile)
             return outcome
         }
@@ -263,9 +246,13 @@ public struct GarbageCollector: Sendable {
 
     /// Holds the workspace's job lock (or the build lock for the package wipe) for the whole deletion. A stage
     /// action deletes in the stage root; everything else deletes in the mac-test root.
-    private func performDeletion(_ action: PlannedAction, using macTestDeletion: ConfinedDeletion) -> PlannedAction {
+    private func performDeletion(
+        _ action: PlannedAction, macTestDeletion: ConfinedDeletion, stageDeletion: ConfinedDeletion?
+    ) -> PlannedAction {
         do {
-            let deletion = action.root == .stage ? try ConfinedDeletion.stageRoot(paths.stageRoot) : macTestDeletion
+            guard let deletion = action.root == .stage ? stageDeletion : macTestDeletion else {
+                return action.skipped(because: "could not delete: the stage root does not exist")
+            }
             var heldLock: HeldLock?
             if let lock = lockToHold(for: action) {
                 guard let acquired = try LockAcquisition.tryAcquire(lock, holder: nil) else {

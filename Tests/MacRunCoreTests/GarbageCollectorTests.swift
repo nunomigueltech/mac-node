@@ -587,7 +587,7 @@ private func skippedPaths(_ report: GarbageCollectionReport) -> [String] {
             Set(object.keys) == ["dry_run", "schedule", "free_bytes_before", "free_bytes_after", "actions", "reports"])
         #expect(object["schedule"] as? String == "weekly")
         let action = try #require((object["actions"] as? [[String: Any]])?.first)
-        #expect(Set(action.keys) == ["rule", "path", "bytes", "action", "reason"])
+        #expect(Set(action.keys) == ["rule", "root", "path", "bytes", "action", "reason"])
         #expect(action["path"] as? String == "workspaces/\(stale)")
         let directoryReport = try #require((object["reports"] as? [[String: Any]])?.first)
         #expect(Set(directoryReport.keys) == ["name", "path", "bytes", "count"])

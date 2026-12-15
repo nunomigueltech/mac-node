@@ -257,7 +257,7 @@ private struct StageFixture {
         }
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         try Data("secret".utf8).write(to: outside.appending(path: "secret.txt"))
-        deletion = try ConfinedDeletion.stageRoot(root)
+        deletion = try ConfinedDeletion(root: root)
     }
 
     func exists(_ relativePath: String) -> Bool {

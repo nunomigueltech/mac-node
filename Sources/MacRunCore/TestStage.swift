@@ -1,26 +1,19 @@
 import Foundation
 
-/// One workspace's stage as found on disk.
-struct StageUsage: Equatable {
-    let workspaceID: String
-    let bytes: Int
-    /// `.distantPast` for a stage without a `.last-used` file, so it counts as the oldest.
-    let lastUsedAt: Date
-}
-
 enum TestStagePlan: Equatable {
     case proceed(evicting: [String])
     case refuse(String)
 }
 
 /// Decides which other workspaces' stages to evict so that staging leaves the internal disk enough free space
-/// and keeps all stages within their total cap. Pure: the caller measures and deletes.
+/// and keeps all stages within their total cap. Pure: the caller measures and deletes, and leaves out the
+/// stages whose workspace is in a job.
 enum TestStagePlanner {
     static let minimumFreeBytesAfterStaging = 20 * 1_000_000_000
     static let maximumTotalStageBytes = 20 * 1_000_000_000
 
     static func plan(
-        productBytes: Int, currentStageBytes: Int, freeBytes: Int, otherStages: [StageUsage]
+        productBytes: Int, currentStageBytes: Int, freeBytes: Int, otherStages: [StageSnapshot]
     ) -> TestStagePlan {
         guard productBytes <= maximumTotalStageBytes else {
             return .refuse(
@@ -62,15 +55,18 @@ enum TestStagePlanner {
 
 enum StageFolders {
     /// Every folder under the stage root named like a workspace id; other names, such as `.trash`, are ignored.
-    /// A missing stage root has no stages.
-    static func read(in stageRoot: URL) throws -> [StageUsage] {
+    /// A missing stage root has no stages. Asks the lock without creating its file.
+    static func read(paths: MacTestPaths) throws -> [StageSnapshot] {
+        let stageRoot = paths.stageRoot
         guard let entryNames = try? FileManager.default.contentsOfDirectory(atPath: stageRoot.path(percentEncoded: false))
         else { return [] }
-        let stageDeletion = try ConfinedDeletion.stageRoot(stageRoot)
+        let stageDeletion = try ConfinedDeletion(root: stageRoot)
+        let locks = LockTable(paths: paths)
         return try entryNames.compactMap { WorkspaceID(validating: $0) }.map { id in
-            StageUsage(
+            StageSnapshot(
                 workspaceID: id.rawValue, bytes: try stageDeletion.allocatedSize(of: id.rawValue),
-                lastUsedAt: readLastUsedAt(of: id, in: stageRoot))
+                lastUsedAt: readLastUsedAt(of: id, in: stageRoot),
+                isJobLockHeld: LockAcquisition.isHeldWithoutCreatingFile(locks.workspaceLock(workspaceID: id.rawValue)))
         }
     }
 
@@ -88,14 +84,14 @@ enum InternalDisk {
         return try GarbageCollector.readFreeDiskBytes(of: hasStageRoot ? stageRoot : homeDirectory)
     }
 
-    static func readStageBytes(stageRoot: URL) throws -> Int {
-        try StageFolders.read(in: stageRoot).reduce(0) { $0 + $1.bytes }
+    static func readStageBytes(paths: MacTestPaths) throws -> Int {
+        try StageFolders.read(paths: paths).reduce(0) { $0 + $1.bytes }
     }
 }
 
 // MARK: - Staging in a job
 
-fileprivate let lastUsedFileName = ".last-used"
+private let lastUsedFileName = ".last-used"
 private let homebrewRsyncPath = "/opt/homebrew/bin/rsync"
 
 extension JobExecution {
@@ -110,7 +106,7 @@ extension JobExecution {
     func stageTestProducts(forXctestrun xctestrun: URL) throws -> URL {
         let productFolders = try TestPlanning.productFolders(fromXctestrun: Data(contentsOf: xctestrun))
         try FileManager.default.createDirectory(at: paths.stageRoot, withIntermediateDirectories: true)
-        let stageDeletion = try ConfinedDeletion.stageRoot(paths.stageRoot)
+        let stageDeletion = try ConfinedDeletion(root: paths.stageRoot)
 
         let productBytes = try measureProducts(productFolders)
         let currentStageBytes = try stageDeletion.allocatedSize(of: workspaceID.rawValue)
@@ -136,7 +132,7 @@ extension JobExecution {
 
     private func measureProducts(_ productFolders: [String]) throws -> Int {
         let macTestRoot = try ConfinedDeletion.macTestRoot(paths.root)
-        let productsPath = "workspaces/\(workspaceID)/DerivedData/Build/Products"
+        let productsPath = String(productsDirectory.path.dropFirst(paths.root.path.count + 1))
         return try productFolders.reduce(0) { $0 + (try macTestRoot.allocatedSize(of: "\(productsPath)/\($1)")) }
     }
 
@@ -151,35 +147,31 @@ extension JobExecution {
     // MARK: Making room
 
     /// Evicts other workspaces' stages, least recently used first, as the plan says. A stage whose workspace is
-    /// in a job is left alone and the plan is made again without it.
+    /// in a job is left out of the plan, and one whose workspace lock is taken meanwhile is left in place.
     private func makeRoomForStage(productBytes: Int, currentStageBytes: Int, using stageDeletion: ConfinedDeletion) throws {
-        var busyWorkspaceIDs = Set<String>()
-        while true {
-            let otherStages = try StageFolders.read(in: paths.stageRoot)
-                .filter { $0.workspaceID != workspaceID.rawValue && !busyWorkspaceIDs.contains($0.workspaceID) }
-            let plan = TestStagePlanner.plan(
-                productBytes: productBytes, currentStageBytes: currentStageBytes,
-                freeBytes: try readFreeBytes(paths.stageRoot), otherStages: otherStages)
-            switch plan {
-            case .refuse(let message):
-                throw JobVerdict(outcome: .error, message: message)
-            case .proceed(let evictingIDs):
-                guard let busyID = try evictUntilBusy(evictingIDs, using: stageDeletion) else { return }
-                busyWorkspaceIDs.insert(busyID)
+        let otherStages = try StageFolders.read(paths: paths)
+            .filter { $0.workspaceID != workspaceID.rawValue && !$0.isJobLockHeld }
+        let plan = TestStagePlanner.plan(
+            productBytes: productBytes, currentStageBytes: currentStageBytes,
+            freeBytes: try readFreeBytes(paths.stageRoot), otherStages: otherStages)
+        switch plan {
+        case .refuse(let message):
+            throw JobVerdict(outcome: .error, message: message)
+        case .proceed(let evictingIDs):
+            for evictedID in evictingIDs {
+                try evictStageIfIdle(of: evictedID, using: stageDeletion)
             }
         }
     }
 
-    /// Returns the id of the first stage that could not be evicted because its workspace is busy.
-    private func evictUntilBusy(_ workspaceIDs: [String], using stageDeletion: ConfinedDeletion) throws -> String? {
-        for evictedID in workspaceIDs {
-            guard let jobLock = try LockAcquisition.tryAcquire(
-                locks.workspaceLock(workspaceID: evictedID), holder: nil)
-            else { return evictedID }
-            defer { jobLock.release() }
-            try evictStage(of: evictedID, using: stageDeletion)
+    private func evictStageIfIdle(of evictedID: String, using stageDeletion: ConfinedDeletion) throws {
+        guard let jobLock = try LockAcquisition.tryAcquire(locks.workspaceLock(workspaceID: evictedID), holder: nil)
+        else {
+            log("Kept the stage of workspace \(evictedID): a job took its workspace lock")
+            return
         }
-        return nil
+        defer { jobLock.release() }
+        try evictStage(of: evictedID, using: stageDeletion)
     }
 
     private func evictStage(of evictedID: String, using stageDeletion: ConfinedDeletion) throws {

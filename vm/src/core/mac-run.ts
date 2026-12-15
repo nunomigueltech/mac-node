@@ -240,8 +240,8 @@ export interface GcAction {
   rule: string;
   /** Relative to the mac-test root on the Mac, or to the stage root when `root` is "stage". */
   path: string;
-  /** Present only for "stage": the test stages on the Mac's internal disk. */
-  root?: "stage";
+  /** "stage" is the test stages on the Mac's internal disk; older mac-run versions leave `root` out for "mac-test". */
+  root?: "mac-test" | "stage";
   bytes: number;
   action: "delete" | "skip";
   reason: string;

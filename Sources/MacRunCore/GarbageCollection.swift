@@ -61,17 +61,6 @@ public struct PlannedAction: Encodable, Sendable, Equatable {
         PlannedAction(rule: rule, root: root, path: path, bytes: bytes, decision: .skip, reason: reason)
     }
 
-    /// `root` is written only for the stage, so the output for mac-test actions stays as it was.
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(rule, forKey: .rule)
-        if root == .stage { try container.encode(root, forKey: .root) }
-        try container.encode(path, forKey: .path)
-        try container.encode(bytes, forKey: .bytes)
-        try container.encode(decision, forKey: .decision)
-        try container.encode(reason, forKey: .reason)
-    }
-
     private enum CodingKeys: String, CodingKey {
         case rule
         case root
@@ -121,7 +110,7 @@ struct WorkspaceSnapshot: Equatable {
 struct StageSnapshot: Equatable {
     let workspaceID: String
     let bytes: Int
-    /// `.distantPast` for a stage without a `.last-used` file.
+    /// `.distantPast` for a stage without a `.last-used` file, so it counts as the oldest.
     let lastUsedAt: Date
     let isJobLockHeld: Bool
 }

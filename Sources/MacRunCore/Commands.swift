@@ -319,7 +319,7 @@ struct MacRun {
             wifi: readWifiStatus(),
             memoryPressure: readMemoryPressure(),
             internalDiskFreeBytes: try InternalDisk.readFreeBytes(stageRoot: paths.stageRoot),
-            stageBytes: try InternalDisk.readStageBytes(stageRoot: paths.stageRoot)
+            stageBytes: try InternalDisk.readStageBytes(paths: paths)
         )
     }
 

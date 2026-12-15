@@ -96,6 +96,8 @@ public struct Doctor: Sendable {
     static let simulatorDevicesPath = "/Volumes/Build/sims/Devices"
     private static let installedBinPath = "/usr/local/bin"
     private static let installedLibexecPath = "/usr/local/libexec/mac-node"
+    private static let installedAXePath = "\(installedLibexecPath)/AXe"
+    private static let installedRrsyncPath = "\(installedLibexecPath)/rrsync"
     private static let smartctlPath = "/opt/homebrew/bin/smartctl"
     private static let probeFileName = ".doctor-probe"
     private static let wifiPortName = "Wi-Fi"
@@ -219,22 +221,22 @@ public struct Doctor: Sendable {
         let tools = ["mac-run", "mac-node-dispatch", "macui"].map { "\(Self.installedBinPath)/\($0)" }
         let resolvedTools = tools.map { (linkPath: $0, resolvedPath: DoctorProbe.resolveSymlinks($0)) }
         let ownedPaths = resolvedTools.map(\.resolvedPath)
-            + ["rrsync", "AXe"].map { "\(Self.installedLibexecPath)/\($0)" }
+            + [Self.installedRrsyncPath, Self.installedAXePath]
         let ownership = ownedPaths.map { (path: $0, facts: DoctorProbe.readFileFacts(at: $0)) }
         // The ownership check reports each missing path once; the checks below skip those paths.
         let missingPaths = Set(ownership.filter { $0.facts == nil }.map(\.path))
         var problems = DoctorEvaluation.evaluateRootOwnership(ownership)
         problems += DoctorEvaluation.evaluateInstalledLinks(
-            resolvedTools, libexecPath: Self.installedLibexecPath, missingPaths: missingPaths)
-        if !missingPaths.contains("\(Self.installedLibexecPath)/AXe") {
+            resolvedTools.filter { !missingPaths.contains($0.resolvedPath) }, libexecPath: Self.installedLibexecPath)
+        if !missingPaths.contains(Self.installedAXePath) {
             problems += gathering {
-                let axe = try DoctorProbe.readText("\(Self.installedLibexecPath)/AXe/axe", ["--version"])
+                let axe = try DoctorProbe.readText("\(Self.installedAXePath)/axe", ["--version"])
                 return DoctorEvaluation.evaluateAXeVersion(axe)
             }
         }
-        if !missingPaths.contains("\(Self.installedLibexecPath)/rrsync") {
+        if !missingPaths.contains(Self.installedRrsyncPath) {
             problems += gathering {
-                let rrsync = try DoctorProbe.readTextFile(at: URL(filePath: "\(Self.installedLibexecPath)/rrsync"))
+                let rrsync = try DoctorProbe.readTextFile(at: URL(filePath: Self.installedRrsyncPath))
                 return DoctorEvaluation.evaluateRrsync(source: rrsync)
             }
         }
@@ -297,7 +299,7 @@ public struct Doctor: Sendable {
         var passDetail = ""
         let problems = gathering {
             let freeBytes = try InternalDisk.readFreeBytes(stageRoot: paths.stageRoot, homeDirectory: homeDirectory)
-            let stageBytes = try InternalDisk.readStageBytes(stageRoot: paths.stageRoot)
+            let stageBytes = try InternalDisk.readStageBytes(paths: paths)
             passDetail =
                 "\(TestStagePlanner.describe(bytes: freeBytes)) free on the internal disk; "
                 + "test stages use \(TestStagePlanner.describe(bytes: stageBytes))"
@@ -509,12 +511,11 @@ enum DoctorEvaluation {
         return problems
     }
 
-    /// Tools whose resolved path is in `missingPaths` are skipped: their absence is reported by the ownership check.
     static func evaluateInstalledLinks(
-        _ tools: [(linkPath: String, resolvedPath: String)], libexecPath: String, missingPaths: Set<String> = []
+        _ tools: [(linkPath: String, resolvedPath: String)], libexecPath: String
     ) -> [DoctorProblem] {
         tools.compactMap { tool in
-            tool.resolvedPath.hasPrefix(libexecPath + "/") || missingPaths.contains(tool.resolvedPath)
+            tool.resolvedPath.hasPrefix(libexecPath + "/")
                 ? nil : .fail("\(tool.linkPath) resolves to \(tool.resolvedPath), not into \(libexecPath)", fix: installFix)
         }
     }
