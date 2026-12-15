@@ -279,6 +279,14 @@ import Testing
         #expect(DoctorEvaluation.evaluateInstalledLinks(tools, libexecPath: libexec).count == 1)
     }
 
+    @Test func missingToolIsNotAlsoReportedAsAWrongLink() {
+        let libexec = "/usr/local/libexec/mac-node"
+        let tools = [("/usr/local/bin/mac-run", "/usr/local/bin/mac-run")]
+        let problems = DoctorEvaluation.evaluateInstalledLinks(
+            tools, libexecPath: libexec, missingPaths: ["/usr/local/bin/mac-run"])
+        #expect(problems.isEmpty)
+    }
+
     @Test func installedFilesMustBeRootOwnedAndNotWritableByOthers() {
         func facts(_ path: String, owner: UInt32, mode: Int) -> (path: String, facts: FileFacts?) {
             (path, FileFacts(path: path, ownerID: owner, permissions: mode))

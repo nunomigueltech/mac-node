@@ -220,16 +220,23 @@ public struct Doctor: Sendable {
         let resolvedTools = tools.map { (linkPath: $0, resolvedPath: DoctorProbe.resolveSymlinks($0)) }
         let ownedPaths = resolvedTools.map(\.resolvedPath)
             + ["rrsync", "AXe"].map { "\(Self.installedLibexecPath)/\($0)" }
-        var problems = DoctorEvaluation.evaluateInstalledLinks(resolvedTools, libexecPath: Self.installedLibexecPath)
-        problems += DoctorEvaluation.evaluateRootOwnership(
-            ownedPaths.map { (path: $0, facts: DoctorProbe.readFileFacts(at: $0)) })
-        problems += gathering {
-            let axe = try DoctorProbe.readText("\(Self.installedLibexecPath)/AXe/axe", ["--version"])
-            return DoctorEvaluation.evaluateAXeVersion(axe)
+        let ownership = ownedPaths.map { (path: $0, facts: DoctorProbe.readFileFacts(at: $0)) }
+        // The ownership check reports each missing path once; the checks below skip those paths.
+        let missingPaths = Set(ownership.filter { $0.facts == nil }.map(\.path))
+        var problems = DoctorEvaluation.evaluateRootOwnership(ownership)
+        problems += DoctorEvaluation.evaluateInstalledLinks(
+            resolvedTools, libexecPath: Self.installedLibexecPath, missingPaths: missingPaths)
+        if !missingPaths.contains("\(Self.installedLibexecPath)/AXe") {
+            problems += gathering {
+                let axe = try DoctorProbe.readText("\(Self.installedLibexecPath)/AXe/axe", ["--version"])
+                return DoctorEvaluation.evaluateAXeVersion(axe)
+            }
         }
-        problems += gathering {
-            let rrsync = try DoctorProbe.readTextFile(at: URL(filePath: "\(Self.installedLibexecPath)/rrsync"))
-            return DoctorEvaluation.evaluateRrsync(source: rrsync)
+        if !missingPaths.contains("\(Self.installedLibexecPath)/rrsync") {
+            problems += gathering {
+                let rrsync = try DoctorProbe.readTextFile(at: URL(filePath: "\(Self.installedLibexecPath)/rrsync"))
+                return DoctorEvaluation.evaluateRrsync(source: rrsync)
+            }
         }
         return DoctorCheck(name: "installed-tools", passDetail: "The tools are installed under \(Self.installedLibexecPath), root-owned, with AXe \(AXePin.version)", problems: problems)
     }
@@ -489,9 +496,12 @@ enum DoctorEvaluation {
         return problems
     }
 
-    static func evaluateInstalledLinks(_ tools: [(linkPath: String, resolvedPath: String)], libexecPath: String) -> [DoctorProblem] {
+    /// Tools whose resolved path is in `missingPaths` are skipped: their absence is reported by the ownership check.
+    static func evaluateInstalledLinks(
+        _ tools: [(linkPath: String, resolvedPath: String)], libexecPath: String, missingPaths: Set<String> = []
+    ) -> [DoctorProblem] {
         tools.compactMap { tool in
-            tool.resolvedPath.hasPrefix(libexecPath + "/")
+            tool.resolvedPath.hasPrefix(libexecPath + "/") || missingPaths.contains(tool.resolvedPath)
                 ? nil : .fail("\(tool.linkPath) resolves to \(tool.resolvedPath), not into \(libexecPath)", fix: installFix)
         }
     }
