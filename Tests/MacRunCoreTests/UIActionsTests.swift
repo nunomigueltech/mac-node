@@ -175,6 +175,7 @@ private final class UIScenario: @unchecked Sendable {
             status.simulator = SessionSimulator(udid: copy.udid, name: copy.name, model: copy.modelName)
         }
         try environment.store.writeStatus(status, for: id)
+        try FileManager.default.createDirectory(at: files.internalDirectory, withIntermediateDirectories: true)
     }
 
     deinit { keeperLock.release() }

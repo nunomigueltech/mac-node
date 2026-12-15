@@ -16,12 +16,13 @@ public enum GarbageCollectionRule: String, Codable, Sendable, CaseIterable {
     case oldRecords = "old-records"
     case stageOfRemovedWorkspace = "stage-of-removed-workspace"
     case staleStage = "stale-stage"
+    case sessionStageOfEndedSession = "session-stage-of-ended-session"
 }
 
 /// The folder an action's path is relative to.
 public enum GarbageCollectionRoot: String, Codable, Sendable {
     case macTest = "mac-test"
-    /// The per-workspace test stages on the internal disk.
+    /// The per-workspace test stages and the per-session folders (under `sessions/`) on the internal disk.
     case stage
 }
 
@@ -115,6 +116,14 @@ struct StageSnapshot: Equatable {
     let isJobLockHeld: Bool
 }
 
+/// A session's folder on the internal disk.
+struct SessionStageSnapshot: Equatable {
+    let sessionID: String
+    let bytes: Int
+    /// The session is not ended, or its keeper still runs.
+    let isSessionLive: Bool
+}
+
 struct PackageFolderSnapshot: Equatable {
     let path: String
     let bytes: Int
@@ -139,6 +148,7 @@ struct GarbageCollectionSnapshot {
     let isBuildLockHeld: Bool
     let records: [RecordSnapshot]
     let stages: [StageSnapshot]
+    let sessionStages: [SessionStageSnapshot]
 }
 
 struct GarbageCollectionPlan: Equatable {
@@ -148,7 +158,7 @@ struct GarbageCollectionPlan: Equatable {
 
 /// The rules of gc as a pure function of what is on disk. Rules run in this order: gone workspaces, stale
 /// workspaces, old results, the nightly wipe of ci DerivedData, the weekly package wipe, the low-disk wipe of
-/// DerivedData, old records, stages of removed workspaces, stale stages. The low-disk rule comes after the wipes so it counts what they free.
+/// DerivedData, old records, stages of removed workspaces, stale stages, session folders of ended sessions. The low-disk rule comes after the wipes so it counts what they free.
 struct GarbageCollectionPlanner {
     static func plan(_ snapshot: GarbageCollectionSnapshot) -> GarbageCollectionPlan {
         var planner = GarbageCollectionPlanner(snapshot: snapshot)
@@ -161,6 +171,7 @@ struct GarbageCollectionPlanner {
         planner.planOldRecords()
         planner.planStagesOfRemovedWorkspaces()
         planner.planStaleStages()
+        planner.planSessionStagesOfEndedSessions()
         return GarbageCollectionPlan(actions: planner.actions, estimatedFreeBytesAfter: planner.estimatedFreeBytes)
     }
 
@@ -276,6 +287,15 @@ struct GarbageCollectionPlanner {
                 hasLastUsedMarker
                 ? "unused for \(GarbageCollectionPolicy.wholeDays(unusedSeconds)) days" : "it has no last-used marker"
             removeStage(stage, rule: .staleStage, reason: reason)
+        }
+    }
+
+    private mutating func planSessionStagesOfEndedSessions() {
+        for sessionStage in snapshot.sessionStages where !sessionStage.isSessionLive {
+            let path = "\(MacTestPaths.sessionStagesFolderName)/\(sessionStage.sessionID)"
+            delete(
+                .sessionStageOfEndedSession, path, root: .stage, bytes: sessionStage.bytes,
+                "its session is ended or gone")
         }
     }
 

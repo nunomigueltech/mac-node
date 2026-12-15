@@ -12,6 +12,10 @@ public struct MacTestPaths: Sendable {
         stageRoot: FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/Caches/mac-node/stage", directoryHint: .isDirectory))
 
+    /// The folder of the stage root that holds one folder per UI session. It is not a workspace stage, and
+    /// its name is not a workspace id.
+    public static let sessionStagesFolderName = "sessions"
+
     public init(root: URL, stageRoot: URL) {
         self.root = root
         self.stageRoot = stageRoot
@@ -35,6 +39,12 @@ public struct MacTestPaths: Sendable {
 
     public func sessionDirectory(id: String) -> URL {
         sessionsDirectory.appending(path: id, directoryHint: .isDirectory)
+    }
+
+    /// Where the files of a session that `macui` or the app touch live, on the internal disk.
+    public func sessionStageDirectory(id: String) -> URL {
+        stageRoot.appending(path: Self.sessionStagesFolderName, directoryHint: .isDirectory)
+            .appending(path: id, directoryHint: .isDirectory)
     }
 
     public func workspaceDirectory(id: String) -> URL {

@@ -92,7 +92,7 @@ enum InternalDisk {
 // MARK: - Staging in a job
 
 private let lastUsedFileName = ".last-used"
-private let homebrewRsyncPath = "/opt/homebrew/bin/rsync"
+let homebrewRsyncPath = "/opt/homebrew/bin/rsync"
 
 extension JobExecution {
     /// A macOS UI test runner built on the external volume asks for access to a removable volume and hangs

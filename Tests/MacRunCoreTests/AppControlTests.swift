@@ -24,6 +24,29 @@ struct AppControlTests {
         #expect(FileManager.default.fileExists(atPath: home.path))
     }
 
+    @Test func copiesTheAppWithRsyncAndReturnsTheAppRecordedForTheCopy() throws {
+        let environment = try SessionTestEnvironment()
+        let copy = environment.root.appending(path: "app/Fixture.app", directoryHint: .isDirectory)
+
+        let copied = try environment.appControl.copyMacApp(app, to: copy)
+
+        #expect(copied.path == copy.path)
+        #expect(copied.bundleID == app.bundleID)
+        #expect(copied.pid == app.pid)
+        #expect(environment.tools.calls.map(\.arguments) == [["-a", "--delete", app.path + "/", copy.path + "/"]])
+        #expect(FileManager.default.fileExists(atPath: copy.deletingLastPathComponent().path))
+    }
+
+    @Test func refusesWhenRsyncFailsAndNamesTheAppAndItsDestination() throws {
+        let environment = try SessionTestEnvironment()
+        let copy = environment.root.appending(path: "app/Fixture.app", directoryHint: .isDirectory)
+        environment.tools.fail(homebrewRsyncPath, exitStatus: 11, standardError: "disk full")
+
+        #expect(throws: CommandLineError.self) {
+            try environment.appControl.copyMacApp(app, to: copy)
+        }
+    }
+
     @Test func terminatesWithTheRecordedIdentityAndDoesNothingWithoutAPid() throws {
         let environment = try SessionTestEnvironment()
 

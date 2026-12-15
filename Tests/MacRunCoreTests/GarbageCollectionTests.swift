@@ -38,12 +38,12 @@ private func makeSnapshot(
     schedule: GarbageCollectionSchedule = .regular, freeBytes: Int = plentyOfFreeBytes,
     goneWorkspaceIDs: [String] = [], workspaces: [WorkspaceSnapshot] = [],
     packageFolders: [PackageFolderSnapshot] = [], isBuildLockHeld: Bool = false, records: [RecordSnapshot] = [],
-    stages: [StageSnapshot] = []
+    stages: [StageSnapshot] = [], sessionStages: [SessionStageSnapshot] = []
 ) -> GarbageCollectionSnapshot {
     GarbageCollectionSnapshot(
         now: now, schedule: schedule, freeBytes: freeBytes, goneWorkspaceIDs: goneWorkspaceIDs,
         workspaces: workspaces, packageFolders: packageFolders, isBuildLockHeld: isBuildLockHeld, records: records,
-        stages: stages)
+        stages: stages, sessionStages: sessionStages)
 }
 
 private func makeStage(
@@ -52,6 +52,12 @@ private func makeStage(
     StageSnapshot(
         workspaceID: id, bytes: bytes, lastUsedAt: lastUsedDaysAgo.map(daysAgo) ?? .distantPast,
         isJobLockHeld: isJobLockHeld)
+}
+
+private func makeSessionStage(
+    _ id: String = "20261214-093000-a1b2c3", bytes: Int = 900, isSessionLive: Bool = false
+) -> SessionStageSnapshot {
+    SessionStageSnapshot(sessionID: id, bytes: bytes, isSessionLive: isSessionLive)
 }
 
 private func plan(_ snapshot: GarbageCollectionSnapshot) -> GarbageCollectionPlan {
@@ -419,5 +425,31 @@ private extension GarbageCollectionPlan {
         #expect(Set(stageJSON.keys) == ["rule", "root", "path", "bytes", "action", "reason"])
         #expect(stageJSON["root"] as? String == "stage")
         #expect(recordJSON["root"] as? String == "mac-test")
+    }
+}
+
+@Suite struct SessionStageRuleTests {
+    @Test func deletesTheFolderOfAnEndedSessionInTheStageRoot() {
+        let result = plan(makeSnapshot(sessionStages: [makeSessionStage()]))
+
+        let action = result.actions.first
+        #expect(action?.rule == .sessionStageOfEndedSession)
+        #expect(action?.root == .stage)
+        #expect(action?.path == "sessions/20261214-093000-a1b2c3")
+        #expect(action?.displayPath == "stage/sessions/20261214-093000-a1b2c3")
+        #expect(action?.decision == .delete)
+        #expect(action?.bytes == 900)
+    }
+
+    @Test func keepsTheFolderOfALiveSession() {
+        let result = plan(makeSnapshot(sessionStages: [makeSessionStage(isSessionLive: true)]))
+
+        #expect(result.actions.isEmpty)
+    }
+
+    @Test func doesNotCountFolderBytesAsFreeSpaceOnTheBuildVolume() {
+        let result = plan(makeSnapshot(freeBytes: plentyOfFreeBytes, sessionStages: [makeSessionStage(bytes: 5_000)]))
+
+        #expect(result.estimatedFreeBytesAfter == plentyOfFreeBytes)
     }
 }

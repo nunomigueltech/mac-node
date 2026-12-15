@@ -5,6 +5,18 @@ import Testing
 
 private let otherJob = "20261214-080000-deadbe"
 
+/// The text a scripted reaction saw, kept for the test to assert on.
+private final class ObservedText: @unchecked Sendable {
+    private let stateLock = NSLock()
+    private var recorded: String?
+
+    var value: String? { stateLock.withLock { recorded } }
+
+    func record(_ text: String) {
+        stateLock.withLock { recorded = text }
+    }
+}
+
 /// Counts the keeper's one-second ticks and runs scripted reactions on chosen ticks.
 private final class TickScript: @unchecked Sendable {
     private let stateLock = NSLock()
@@ -56,21 +68,76 @@ struct SessionKeeperTests {
         let environment = try SessionTestEnvironment()
         let id = try environment.createSession(target: .mac)
         let files = environment.store.files(for: id)
+        let appCopy = files.appCopy(named: "Fixture.app")
 
         _ = environment.makeKeeper().run(id)
 
         let launches = environment.tools.calls(of: "macui launch")
         #expect(launches.map(\.executable) == ["/opt/test-bin/macui"])
         #expect(launches.map(\.arguments) == [[
-            "launch", "--app", sessionTestApp.path, "--home", files.homeDirectory(generation: 1).path,
+            "launch", "--app", appCopy.path, "--home", files.homeDirectory(generation: 1).path,
             "--output-log", files.appOutputLog.path,
         ]])
         #expect(launches.map(\.timeoutSeconds) == [30])
         let terminations = environment.tools.calls(of: "macui terminate")
         #expect(terminations.map(\.arguments) == [[
-            "terminate", "--pid", "4321", "--bundle-id", "dev.macnode.fixture", "--app-path", sessionTestApp.path,
+            "terminate", "--pid", "4321", "--bundle-id", "dev.macnode.fixture", "--app-path", appCopy.path,
         ]])
         #expect(terminations.map(\.timeoutSeconds) == [15])
+    }
+
+    @Test func runsAMacSessionFromACopyOfTheAppOnTheInternalDisk() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let files = environment.store.files(for: id)
+        let appCopy = files.appCopy(named: "Fixture.app")
+        let appPathWhileRunning = ObservedText()
+        let store = environment.store
+        let script = TickScript()
+        script.on(tick: 1) { appPathWhileRunning.record((try? store.readStoredStatus(id))?.app.path ?? "") }
+
+        _ = environment.makeKeeper(onSleep: script.tick).run(id)
+
+        #expect(environment.tools.calls(of: homebrewRsyncPath).map(\.arguments) == [[
+            "-a", "--delete", sessionTestApp.path + "/", appCopy.path + "/",
+        ]])
+        #expect(appPathWhileRunning.value == appCopy.path)
+        #expect(files.internalDirectory.path.hasPrefix(environment.paths.stageRoot.path + "/sessions/"))
+        #expect(files.appOutputLog.deletingLastPathComponent().path == files.internalDirectory.path)
+    }
+
+    @Test func endsAsStartFailedNamingTheAppWhenCopyingItFails() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        environment.tools.fail(homebrewRsyncPath, exitStatus: 23, standardError: "No space left on device")
+
+        _ = environment.makeKeeper().run(id)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.endReason == .startFailed)
+        #expect(status.message.contains(sessionTestApp.path))
+        #expect(status.message.contains("No space left on device"))
+        #expect(environment.tools.calls(of: "macui launch").isEmpty)
+    }
+
+    @Test(arguments: [SessionTarget.mac, SessionTarget.ios])
+    func deletesTheInternalFolderOfTheSessionAtTheEnd(target: SessionTarget) throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: target, device: target == .ios ? "iphone" : nil)
+        let files = environment.store.files(for: id)
+        let store = environment.store
+        let script = TickScript()
+        let wasThereWhileRunning = ObservedText()
+        script.on(tick: 1) {
+            wasThereWhileRunning.record(String(FileManager.default.fileExists(atPath: files.internalDirectory.path)))
+            try? store.requestEnd(id)
+        }
+
+        #expect(environment.makeKeeper(onSleep: script.tick).run(id) == 0)
+
+        #expect(wasThereWhileRunning.value == "true")
+        #expect(!FileManager.default.fileExists(atPath: files.internalDirectory.path))
+        #expect(FileManager.default.fileExists(atPath: files.directory.path))
     }
 
     @Test func holdsBothLocksWhileActiveAndReleasesThemAtTheEnd() throws {

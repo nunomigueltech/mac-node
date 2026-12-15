@@ -72,9 +72,9 @@ protocol UIDriver {
 }
 
 extension SessionFiles {
-    var screenshotPNG: URL { directory.appending(path: "screen.png") }
+    var screenshotPNG: URL { internalDirectory.appending(path: "screen.png") }
     /// The text of a `ui type` call, for the length of that call only.
-    var typedText: URL { directory.appending(path: "type.txt") }
+    var typedText: URL { internalDirectory.appending(path: "type.txt") }
 }
 
 extension MacRun {

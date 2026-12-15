@@ -91,9 +91,18 @@ struct DeadSessionSweeper {
         guard derived.state == .ended else { return false }
 
         if stored.target == .mac { terminateLeftoverApp(of: stored, id: id) }
+        deleteInternalFiles(of: id)
         try store.writeStatus(derived, for: id)
         try? store.appendLog("[mac-run] Swept: \(SessionEndReason.keeperDied.message)", to: id)
         return true
+    }
+
+    private func deleteInternalFiles(of id: SessionID) {
+        do {
+            try store.deleteInternalFiles(of: id)
+        } catch {
+            report("Could not delete the files of dead session \(id) on the internal disk: \(describeForUser(error))")
+        }
     }
 
     private func terminateLeftoverApp(of stored: SessionStatus, id: SessionID) {

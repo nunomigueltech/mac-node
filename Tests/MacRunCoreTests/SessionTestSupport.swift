@@ -140,6 +140,7 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
         case "macui": return answerMacUI(arguments)
         case "axe" where arguments.contains("describe-ui"): return answerDescribeUI()
         case "axe": return success(axeVersionOutput + "\n")
+        case "rsync": return success("")
         default: return answerSimctl(Array(arguments.dropFirst()))
         }
     }

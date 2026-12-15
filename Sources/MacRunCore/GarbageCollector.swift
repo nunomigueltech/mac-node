@@ -108,7 +108,7 @@ public struct GarbageCollector: Sendable {
         let freeBytesBefore = try readFreeBytes(paths.root)
         let snapshot = try readSnapshot(
             schedule: schedule, freeBytes: freeBytesBefore, goneWorkspaceIDs: goneWorkspaces.map(\.rawValue),
-            deletion: deletion)
+            deletion: deletion, stageDeletion: stageDeletion)
         let plan = GarbageCollectionPlanner.plan(snapshot)
         let reports = try schedule == .weekly ? readLibraryReports() : []
 
@@ -133,7 +133,8 @@ public struct GarbageCollector: Sendable {
     // MARK: Reading the disk
 
     private func readSnapshot(
-        schedule: GarbageCollectionSchedule, freeBytes: Int, goneWorkspaceIDs: [String], deletion: ConfinedDeletion
+        schedule: GarbageCollectionSchedule, freeBytes: Int, goneWorkspaceIDs: [String], deletion: ConfinedDeletion,
+        stageDeletion: ConfinedDeletion?
     ) throws -> GarbageCollectionSnapshot {
         let sessions = SessionStore(paths: paths)
         return GarbageCollectionSnapshot(
@@ -142,7 +143,8 @@ public struct GarbageCollector: Sendable {
             packageFolders: try schedule == .weekly ? readPackageFolders(deletion: deletion) : [],
             isBuildLockHeld: LockAcquisition.isHeldWithoutCreatingFile(LockTable(paths: paths).lock(for: .build)),
             records: try readJobRecords(deletion: deletion) + readSessionRecords(sessions, deletion: deletion),
-            stages: try StageFolders.read(paths: paths))
+            stages: try StageFolders.read(paths: paths),
+            sessionStages: try readSessionStages(sessions, stageDeletion: stageDeletion))
     }
 
     private func readWorkspaces(deletion: ConfinedDeletion, liveSessionAppPaths: [String]) throws -> [WorkspaceSnapshot] {
@@ -204,6 +206,22 @@ public struct GarbageCollector: Sendable {
             return RecordSnapshot(
                 path: "sessions/\(id)", bytes: try deletion.allocatedSize(of: "sessions/\(id)"),
                 endedAt: isEnded ? status?.updatedAt : nil)
+        }
+    }
+
+    /// The folders under `sessions/` of the stage root. A folder whose session has no readable state counts as ended.
+    /// Like `readLiveSessionAppPaths`, it asks the lock without creating its file.
+    private func readSessionStages(_ sessions: SessionStore, stageDeletion: ConfinedDeletion?) throws -> [SessionStageSnapshot] {
+        let sessionStagesDirectory = paths.stageRoot.appending(path: MacTestPaths.sessionStagesFolderName)
+        let folderNames = (try? FileManager.default.contentsOfDirectory(atPath: sessionStagesDirectory.path)) ?? []
+        return try folderNames.compactMap { SessionID(validating: $0) }.map { id in
+            let status = try? sessions.readStoredStatus(id)
+            let isSessionLive =
+                LockAcquisition.isHeldWithoutCreatingFile(sessions.sessionLock(for: id))
+                || (status != nil && status?.state != .ended)
+            let path = "\(MacTestPaths.sessionStagesFolderName)/\(id)"
+            return SessionStageSnapshot(
+                sessionID: id.rawValue, bytes: try stageDeletion?.allocatedSize(of: path) ?? 0, isSessionLive: isSessionLive)
         }
     }
 
@@ -279,7 +297,7 @@ public struct GarbageCollector: Sendable {
             return LockTable(paths: paths).lock(for: .build)
         case .stageOfRemovedWorkspace, .staleStage:
             return LockTable(paths: paths).workspaceLock(workspaceID: action.path)
-        case .oldRecords:
+        case .oldRecords, .sessionStageOfEndedSession:
             return nil
         }
     }

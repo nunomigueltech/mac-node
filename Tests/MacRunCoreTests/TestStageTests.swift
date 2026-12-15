@@ -100,3 +100,23 @@ private func stage(_ id: String, gigabytes: Int, ageRank: Int) -> StageSnapshot 
         #expect(incrementalRun == .proceed(evicting: []))
     }
 }
+
+@Suite struct StageFoldersTests {
+    @Test func ignoresTheSessionsFolderAndOtherNamesThatAreNotWorkspaceIds() throws {
+        let base = try makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let paths = makeTestPaths(root: base.appending(path: "mac-test", directoryHint: .isDirectory))
+        let workspaceID = WorkspaceID.forSourcePath("/src/app")
+        let stage = paths.stageRoot.appending(path: workspaceID.rawValue, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+        try Data("product".utf8).write(to: stage.appending(path: "App"))
+        let sessionFolder = paths.sessionStageDirectory(id: "20261214-093000-a1b2c3")
+        try FileManager.default.createDirectory(at: sessionFolder, withIntermediateDirectories: true)
+        try Data(count: 100_000).write(to: sessionFolder.appending(path: "app-output.log"))
+
+        let stages = try StageFolders.read(paths: paths)
+
+        #expect(stages.map(\.workspaceID) == [workspaceID.rawValue])
+        #expect(try InternalDisk.readStageBytes(paths: paths) == stages[0].bytes)
+    }
+}

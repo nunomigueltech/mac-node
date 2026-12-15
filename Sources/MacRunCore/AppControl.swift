@@ -7,6 +7,7 @@ import UICore
 struct AppControl {
     static let macLaunchTimeoutSeconds: TimeInterval = 30
     static let macTerminateTimeoutSeconds: TimeInterval = 15
+    static let macCopyTimeoutSeconds: TimeInterval = 120
     static let axeVersionTimeoutSeconds: TimeInterval = 20
     /// After an iOS launch the app is polled for until it is the frontmost app, so the first screenshot shows it.
     static let frontmostPollSeconds: TimeInterval = 0.5
@@ -36,6 +37,27 @@ struct AppControl {
     private var axePath: String { executableDirectory.appending(path: "AXe/axe").path }
 
     // MARK: macOS
+
+    /// Copies the app to `destination` with the rsync the test stage uses, replacing what is there, and
+    /// returns the app as it is recorded for the copy. The caller runs with the Full Disk Access that
+    /// `macui` lacks, so it is the one to read the app from the build volume.
+    func copyMacApp(_ app: SessionApp, to destination: URL) throws -> SessionApp {
+        try FileManager.default.createDirectory(
+            at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let output = try tools.run(
+            homebrewRsyncPath, ["-a", "--delete", app.path + "/", destination.path + "/"], currentDirectory: nil,
+            timeoutSeconds: Self.macCopyTimeoutSeconds)
+        guard output.exitStatus == 0 else {
+            let message = String(decoding: output.standardError, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            throw CommandLineError.internalFailure(
+                "Cannot copy the app \(app.path) to \(destination.path): rsync exited with status "
+                    + "\(output.exitStatus): \(String(message.suffix(Self.standardErrorTailLength)))")
+        }
+        var copy = app
+        copy.path = destination.path
+        return copy
+    }
 
     /// Launches the app with its data under `homeDirectory` and its output in `outputLog`. Returns its pid.
     func launchMacApp(_ app: SessionApp, homeDirectory: URL, outputLog: URL, arguments: [String]) throws -> Int32 {

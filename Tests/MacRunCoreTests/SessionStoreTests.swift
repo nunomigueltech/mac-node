@@ -194,6 +194,50 @@ struct SessionStoreTests {
         #expect(store.files(for: id).homeDirectory(generation: 1).lastPathComponent == "home-1")
         #expect(store.files(for: id).homeDirectory(generation: 3).lastPathComponent == "home-3")
     }
+
+    @Test func keepsRecordsOnTheBuildVolumeAndWhatMacUITouchesOnTheInternalDisk() throws {
+        let (store, root) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = try createSession(store)
+        let files = store.files(for: id)
+        let internalDirectory = files.internalDirectory
+
+        #expect(internalDirectory.path == makeTestPaths(root: root).stageRoot.path + "/sessions/\(id)")
+        for movedFile in [files.appOutputLog, files.screenshotPNG, files.typedText, files.homeDirectory(generation: 2)] {
+            #expect(movedFile.deletingLastPathComponent().path == internalDirectory.path)
+        }
+        #expect(files.appCopy(named: "Fixture.app").path == internalDirectory.path + "/app/Fixture.app")
+        for recordFile in [files.request, files.state, files.log, files.activity, files.logsCursor, files.pushPayload, files.keeperPID] {
+            #expect(recordFile.deletingLastPathComponent().path == files.directory.path)
+        }
+    }
+
+    @Test func deletesTheInternalFolderAndNothingElse() throws {
+        let (store, root) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = try createSession(store)
+        let otherID = try createSession(store)
+        for sessionID in [id, otherID] {
+            try FileManager.default.createDirectory(
+                at: store.files(for: sessionID).homeDirectory(generation: 1), withIntermediateDirectories: true)
+        }
+
+        try store.deleteInternalFiles(of: id)
+
+        #expect(!FileManager.default.fileExists(atPath: store.files(for: id).internalDirectory.path))
+        #expect(FileManager.default.fileExists(atPath: store.files(for: otherID).internalDirectory.path))
+        #expect(FileManager.default.fileExists(atPath: store.files(for: id).state.path))
+    }
+
+    @Test func deletingWithoutAnInternalFolderOrStageRootDoesNothing() throws {
+        let (store, root) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = try createSession(store)
+
+        try store.deleteInternalFiles(of: id)
+        try FileManager.default.createDirectory(at: makeTestPaths(root: root).stageRoot, withIntermediateDirectories: true)
+        try store.deleteInternalFiles(of: id)
+    }
 }
 
 struct SessionLimitsTests {

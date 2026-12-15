@@ -239,7 +239,7 @@ Output:
 - `wifi` (object or `null`): signal of the Mac's Wi-Fi interface from CoreWLAN, in dBm and Mbit/s; `null` when there is no Wi-Fi interface or it is not associated.
 - `memory_pressure` (string or `null`): the kernel's memory pressure level, read from the sysctl `kern.memorystatus_vm_pressure_level`: `normal` (green), `warning` (yellow) or `critical` (red). `null` when the sysctl cannot be read or reports an unknown level.
 - `internal_disk_free_bytes` (integer): space available on the internal disk, read from the volume of the stage root, or of builder's home folder while the stage root does not exist.
-- `stage_bytes` (integer): allocated size of all test stages together; 0 when there are none (see The test stage).
+- `stage_bytes` (integer): allocated size of all test stages together, not counting the session folders; 0 when there are none (see The test stage).
 
 ### `sims-setup`
 
@@ -351,7 +351,7 @@ Option values are validated before anything runs (the rules in Value rules). Pid
 
 - `--service` is one of `all`, `calendar`, `contacts-limited`, `contacts`, `location`, `location-always`, `photos-add`, `photos`, `media-library`, `microphone`, `motion`, `reminders`, `siri`.
 - `--key` is one of `return`, `escape`, `tab`, `space`, `delete`, `forward-delete`, `up`, `down`, `left`, `right`, `home`, `end`, `page-up`, `page-down`, `a` to `z`, `0` to `9`; `--modifier` (repeatable) is `cmd`, `shift`, `option` or `control`.
-- `--text` must not be empty and must not contain NUL or line breaks; press `return` with `key` instead. It may start with `-`. Typed text never travels as an argument: it is written to `type.txt` in the session directory (readable by the owner only) for the length of the call and removed on every path.
+- `--text` must not be empty and must not contain NUL or line breaks; press `return` with `key` instead. It may start with `-`. Typed text never travels as an argument: it is written to `type.txt` in the session's internal folder (readable by the owner only) for the length of the call and removed on every path.
 - `launch --arg` values are passed to the app and may start with `-`; they may not be empty or contain NUL or line breaks.
 - On macOS an action that needs the app to run (every target-bound one) fails with 65 `The app of this session is not running; launch it first` after `terminate`. `launch`, `terminate`, `reset`, `appearance`, `screenshot` and `logs` still work (a screenshot is then omitted).
 - Exit codes of the tools become mac-run's: `macui` 65 and 77 stay 65 and 77; a missing permission (macui 69) and every other failure is 70 with macui's message; AXe `elementNotFound` and `ambiguousElement` are 65, `busy` is 75, everything else is 70.
@@ -409,12 +409,14 @@ The regular rules run on every schedule, in this order:
 4. `low-disk-derived-data`: while the estimated free space is below 150 GB (150 * 10^9 bytes), delete the `DerivedData` folder of the remaining workspaces, least recently used first, until the estimate reaches 150 GB. The estimate counts what the earlier rules free. A workspace whose `DerivedData` was already wiped is not counted twice.
 5. `old-records`: delete job folders under `jobs/` and session folders under `sessions/` that ended more than 14 days ago. A job has ended when its state is terminal and its `runner.lock` is not held; a session when its state is `ended` and its `session.lock` is not held. The age is the `updated_at` of its state. A record that is not ended, or whose state cannot be read, is never deleted.
 
-Then, on every schedule, the rules for test stages (see The test stage), which delete in the stage root on the internal disk. Their paths are the workspace id, and their JSON actions carry `"root": "stage"`:
+Then, on every schedule, the rules for test stages (see The test stage), which delete in the stage root on the internal disk. Their paths are the workspace id (rule 8: `sessions/<session-id>`), and their JSON actions carry `"root": "stage"`:
 
 6. `stage-of-removed-workspace`: delete the stage of a workspace that an earlier rule of this plan deletes, or whose folder under `workspaces/` no longer exists.
 7. `stale-stage`: delete a stage unused for more than 7 days (the same limit as `stale-workspace`). Its last use is the modification time of its `.last-used` file; a stage without that file counts as never used.
 
-A stage is planned by at most one of the two rules. Stage bytes are on another disk, so they do not count toward the estimate of free space. A stage is deleted under its workspace's `.job.lock`, taken without waiting; if a job holds it, the action is a `skip` (reason `a job holds the workspace lock`).
+8. `session-stage-of-ended-session`: delete a folder under `sessions/` of the stage root (see The session's internal folder), path `sessions/<session-id>`, whose session is ended or has no readable state, as a crash leftover. A session whose keeper holds `session.lock`, or whose state is readable and not `ended`, keeps its folder. It takes no lock.
+
+A workspace stage is planned by at most one of rules 6 and 7. Stage and session folder bytes are on another disk, so they do not count toward the estimate of free space. A stage is deleted under its workspace's `.job.lock`, taken without waiting; if a job holds it, the action is a `skip` (reason `a job holds the workspace lock`).
 
 Any deletion inside a workspace (the workspace itself, its `DerivedData` or a `results` folder) takes that workspace's `.job.lock` without waiting and holds it for the whole deletion; if a job holds it, the action is a `skip` (reason `a job holds the workspace lock`). A workspace that a live session uses (a session that is not ended whose keeper runs or is still starting, with its app inside that workspace) is also skipped. Records are deleted without a lock because the rule only touches ended ones.
 
@@ -438,7 +440,7 @@ Any deletion inside a workspace (the workspace itself, its `DerivedData` or a `r
 }
 ```
 
-- `rule` is one of `gone-workspace`, `stale-workspace`, `old-results`, `ci-derived-data`, `packages-wipe`, `low-disk-derived-data`, `old-records`, `stage-of-removed-workspace`, `stale-stage`.
+- `rule` is one of `gone-workspace`, `stale-workspace`, `old-results`, `ci-derived-data`, `packages-wipe`, `low-disk-derived-data`, `old-records`, `stage-of-removed-workspace`, `stale-stage`, `session-stage-of-ended-session`.
 - `path` is relative to the mac-test root, or, for an action with `"root": "stage"`, to the stage root. `root` is `"mac-test"` or `"stage"` on every action. For `packages-wipe` it names the package folder whose contents are deleted. `bytes` is the allocated size, measured without following links.
 - `action` is `delete` or `skip`. In a real run an action that could not be carried out (a lock was taken meanwhile, a deletion failed) is reported as a `skip` with the reason, and gc goes on with the next one.
 - `free_bytes_before` and `free_bytes_after` are the space available on the volume of the root. In a dry run `free_bytes_after` is an estimate: `free_bytes_before` plus the bytes of the `delete` actions.
@@ -503,7 +505,7 @@ The only thing `drain --resume` removes is the one file `<root>/drain`, with `un
 
 Housekeeping the VM runs every 10 minutes. It takes no options.
 
-1. Sweeps dead sessions of every session (see UI sessions, Dead sessions): marks each one whose keeper died as `ended` / `keeper_died` and stops its macOS app when it is certainly the session's.
+1. Sweeps dead sessions of every session (see UI sessions, Dead sessions): marks each one whose keeper died as `ended` / `keeper_died`, stops its macOS app when it is certainly the session's and deletes its folder on the internal disk.
 2. Removes stale simulator copies (see Simulator pool, Stale copies). This runs `simctl`, like an iOS checkout does; a stuck simulator service makes `reap` exit 70 after the sessions were swept.
 
 ```json
@@ -570,7 +572,7 @@ A UI session lets a client drive the app that a job built: the app runs on the M
 | --- | --- |
 | `starting` | Created by `session-start`; the keeper is taking its resource and launching the app |
 | `active` | The app runs; `ui` actions are accepted |
-| `ending` | The keeper is tearing the session down (stopping the app, giving back the simulator copy) |
+| `ending` | The keeper is tearing the session down (stopping the app, deleting the session's folder on the internal disk, giving back the simulator copy) |
 | `ended` | Terminal. `end_reason` says why |
 
 | End reason | When |
@@ -578,7 +580,7 @@ A UI session lets a client drive the app that a job built: the app runs on the M
 | `ended_by_client` | `session-end` was called, or the keeper received SIGTERM |
 | `idle` | No activity for 120 s |
 | `time_limit` | 20 minutes since the session became `active` |
-| `start_failed` | The session could not start: the resource is held by someone else, `macui` or the pinned AXe is missing or wrong, the simulator or the app failed to launch. `message` has the reason |
+| `start_failed` | The session could not start: the resource is held by someone else, `macui` or the pinned AXe is missing or wrong, the app could not be copied (macOS), the simulator or the app failed to launch. `message` has the reason |
 | `keeper_died` | The keeper exited without recording the end (a crash, SIGKILL, a reboot) |
 
 A session that ended is never reused; start a new one.
@@ -596,17 +598,17 @@ A session that ended is never reused; start a new one.
 1. Takes `session.lock`.
 2. iOS: checks the pinned AXe (see Tools beside mac-run).
 3. Takes the resource (see Locks).
-4. macOS: launches the app with `macui launch`. iOS: checks a simulator copy out of the pool, installs the app and launches it.
+4. Creates the session's folder on the internal disk (see The session's internal folder). macOS: copies the app into it (see The app), then launches the copy with `macui launch`. iOS: checks a simulator copy out of the pool, installs the app and launches it.
 5. Becomes `active`, and every second checks the limits.
-6. Teardown: takes the session's `action.lock` so no action is running (waits at most 60 s, then goes on anyway), state `ending`, stops the app (macOS: `macui terminate`; iOS: the simulator copy is checked in to the pool, which removes it and never fails the session), releases the resource, writes `ended`, then releases `session.lock`. A client that sees `ended` can therefore start a new session at once.
+6. Teardown: takes the session's `action.lock` so no action is running (waits at most 60 s, then goes on anyway), state `ending`, stops the app (macOS: `macui terminate`), deletes the session's folder on the internal disk, checks the simulator copy in to the pool (iOS; the pool removes it), releases the resource, writes `ended`, then releases `session.lock`. A client that sees `ended` can therefore start a new session at once.
 
-Any failure while starting goes through the same teardown with `start_failed`.
+Any failure while starting goes through the same teardown with `start_failed`. A failure to stop the app, to delete the internal folder or to check the copy in is logged in `log.txt` and does not fail the teardown.
 
 If the keeper dies without writing the end, every reader (`session`, `status`, `ui`, the pool) reports the session as `ended` with `end_reason` `keeper_died` and message `Session keeper exited without finishing`, derived from `session.lock` not being held. Reading never writes that state; the dead-session sweep does (below). A freshly created `starting` session is given 30 s to get its keeper running before that applies.
 
 ### Dead sessions
 
-`session-start` (for every session) and `session-end` (for the session it ends) sweep dead sessions: sessions not recorded as `ended` whose keeper is gone. The sweep writes `ended` / `keeper_died` and, for a macOS session whose state has an app pid, terminates that process only when all three hold: the pid is running, its enclosing app's bundle identifier equals the recorded one, and its executable is inside the recorded app path. Any mismatch leaves the process alone (the pid may have been reused) and is reported on stderr. iOS copies are not touched by the sweep: the copy's name carries the session id and the pool's stale sweep removes it at the next iOS checkout, because its session lock is not held. The flock on the resource is dropped by the kernel with the keeper, so the resource is free at once.
+`session-start` (for every session) and `session-end` (for the session it ends) sweep dead sessions: sessions not recorded as `ended` whose keeper is gone. The sweep writes `ended` / `keeper_died` and, for a macOS session whose state has an app pid, terminates that process only when all three hold: the pid is running, its enclosing app's bundle identifier equals the recorded one, and its executable is inside the recorded app path. Any mismatch leaves the process alone (the pid may have been reused) and is reported on stderr. After that step, for every dead session it ends (macOS or iOS), the sweep deletes the session's folder on the internal disk; a failure is reported on stderr and does not stop the sweep. iOS copies are not touched by the sweep: the copy's name carries the session id and the pool's stale sweep removes it at the next iOS checkout, because its session lock is not held. The flock on the resource is dropped by the kernel with the keeper, so the resource is free at once.
 
 ### Locks
 
@@ -614,19 +616,23 @@ A session holds one resource for its whole life: `mac-desktop` for `mac`, the fi
 
 ### The app
 
-`session-start` finds the app in the job's workspace, in `<workspace>/DerivedData/Build/Products/Debug` (macOS) or `.../Debug-iphonesimulator` (iOS): the `*.app` directories there, ignoring names ending in `-Runner.app` (UI test runners). One candidate is used. Several: the one named `<scheme>.app` when the job's request has a scheme, otherwise 65 listing the candidates. Its bundle identifier and executable name are read from `Contents/Info.plist` (macOS) or `Info.plist` (iOS). The session drives the workspace's current product, not a copy: a later build in the same workspace replaces it, so build again and start a new session after changing the code. A session does not take the workspace lock, so a build that runs in the workspace meanwhile can replace the app under it.
+`session-start` finds the app in the job's workspace, in `<workspace>/DerivedData/Build/Products/Debug` (macOS) or `.../Debug-iphonesimulator` (iOS): the `*.app` directories there, ignoring names ending in `-Runner.app` (UI test runners). One candidate is used. Several: the one named `<scheme>.app` when the job's request has a scheme, otherwise 65 listing the candidates. Its bundle identifier and executable name are read from `Contents/Info.plist` (macOS) or `Info.plist` (iOS). macOS: the keeper then copies the app to `<internal>/app/<Name>.app` with Homebrew `rsync -a --delete` (the copy mechanism of The test stage) and the session runs that copy: the copy's path is the app path in `state.json`, in every `macui` call and in the dead-session sweep's check that the executable is inside the app. If the copy fails, the session ends with `start_failed` and a message naming the app's path and the destination. A later build in the workspace therefore does not replace the app under a running session: build again and start a new session after changing the code. iOS: the session installs the workspace's current product from the workspace, as before; a build that runs in the workspace meanwhile can replace it before the install. A session does not take the workspace lock.
+
+### The session's internal folder
+
+`macui` re-executes itself with responsibility disclaimed, so it does not inherit sshd's Full Disk Access; anything it or the app it launches touches on the external volume raises a "removable volume" prompt that nobody answers, and the call blocks. So everything of a session that they touch is in `~/Library/Caches/mac-node/stage/sessions/<session-id>/` on the internal disk (`MacTestPaths.sessionStageDirectory`), which the keeper (which has sshd's access) creates before it launches the app: `app-output.log`, `home-<n>/`, `screen.png`, `type.txt` and, on macOS, `app/<Name>.app`. This holds for both targets except the app copy, which only macOS has. Everything else of the session (`state.json`, locks, `log.txt`, `request.json`, `activity`, `logs-cursor`, `push.json`, `keeper.pid`) stays in `sessions/<session-id>/` on the build volume. The folder has no size cap and no eviction. It is deleted with `ConfinedDeletion` on the stage root: by the keeper at teardown after the app is stopped, by the dead-session sweep for each dead session it ends, and by `gc` (rule 8) for a crash leftover. Because it is deleted at the end of the session, `app-output.log` and the old `home-<n>/` folders are gone once the session has ended.
 
 ### The macOS data home
 
-The app starts with its home directory redirected to `<session>/home-<n>/` (`CFFIXED_USER_HOME`), so its data is kept apart from builder's. `n` is 1 at start and is shown as `home_generation`. `launch` and `appearance` keep the same home; `reset` terminates the app, switches to `home-<n+1>` (new and empty) and launches. Old homes are left on disk. Which files an app keeps there depends on how it finds its data directory.
+The app starts with its home directory redirected to `<internal>/home-<n>/` (`CFFIXED_USER_HOME`; `<internal>` is the session's internal folder), so its data is kept apart from builder's. `n` is 1 at start and is shown as `home_generation`. `launch` and `appearance` keep the same home; `reset` terminates the app, switches to `home-<n+1>` (new and empty) and launches. Old homes stay in the internal folder until the session ends. Which files an app keeps there depends on how it finds its data directory.
 
 ### Screenshots
 
-A screenshot is a JPEG (quality 0.7), base64 in `screenshot.data`, with `mime_type` `image/jpeg`, `width`, `height` and `scale`. There is one image pixel per point, and the long edge is capped at 1280 pixels; `scale` is image pixels per point (1.0 unless capped). macOS: the app's frontmost normal on-screen window (that window only, without the cursor), in window points. iOS: the simulator screen in screen points (for example 402x874). Coordinates for `tap`, `scroll` and `swipe` are pixels of the screenshot, converted to points with the scale; a pixel outside the image is 65. The geometry is read at the time of the call, so after a resize read a new screenshot first.
+The screenshot is first written as a PNG, `screen.png` in the session's internal folder, and encoded from there. A screenshot is a JPEG (quality 0.7), base64 in `screenshot.data`, with `mime_type` `image/jpeg`, `width`, `height` and `scale`. There is one image pixel per point, and the long edge is capped at 1280 pixels; `scale` is image pixels per point (1.0 unless capped). macOS: the app's frontmost normal on-screen window (that window only, without the cursor), in window points. iOS: the simulator screen in screen points (for example 402x874). Coordinates for `tap`, `scroll` and `swipe` are pixels of the screenshot, converted to points with the scale; a pixel outside the image is 65. The geometry is read at the time of the call, so after a resize read a new screenshot first.
 
 ### Logs
 
-`logs` returns what the app itself wrote to standard output and standard error since the last `logs` call, plus its `os_log`/`Logger` messages, which are mirrored to standard error (`OS_ACTIVITY_DT_MODE=YES`; iOS: `SIMCTL_CHILD_OS_ACTIVITY_DT_MODE`), all while launched by the session (also after a `launch`, `reset` or `appearance`). Not included: system logs, crash reports, anything another process wrote. The system log is not used because `log show` is denied for the builder user. The text is in `<session>/app-output.log`; `logs-cursor` holds the byte offset already returned. `--max-bytes` (default 65536) limits one call to that many bytes, cut at a character boundary; `truncated` is true when more is waiting. If the log is shorter than the cursor (it was emptied), reading starts again at 0.
+`logs` returns what the app itself wrote to standard output and standard error since the last `logs` call, plus its `os_log`/`Logger` messages, which are mirrored to standard error (`OS_ACTIVITY_DT_MODE=YES`; iOS: `SIMCTL_CHILD_OS_ACTIVITY_DT_MODE`), all while launched by the session (also after a `launch`, `reset` or `appearance`). Not included: system logs, crash reports, anything another process wrote. The system log is not used because `log show` is denied for the builder user. The text is in `<internal>/app-output.log` (the session's internal folder); `logs-cursor`, in the session directory, holds the byte offset already returned. `--max-bytes` (default 65536) limits one call to that many bytes, cut at a character boundary; `truncated` is true when more is waiting. If the log is shorter than the cursor (it was emptied), reading starts again at 0.
 
 ### Target enforcement
 
@@ -644,8 +650,7 @@ The session's state records the app's path, bundle identifier, executable and, o
     runner.pid  runner.lock  cancel-requested
   sessions/<session-id>/
     request.json  state.json  log.txt  session.lock  action.lock
-    keeper.pid  activity  end-requested  logs-cursor  app-output.log
-    screen.png  push.json  type.txt  home-<n>/
+    keeper.pid  activity  end-requested  logs-cursor  push.json
   workspaces/<workspace-id>/
     src/  DerivedData/  results/<job-id>/  meta.json  .job.lock
   locks/
@@ -661,6 +666,8 @@ The session's state records the app's path, bundle identifier, executable and, o
 ~/Library/Caches/mac-node/stage/      (the stage root, on the internal disk; see The test stage)
   <workspace-id>/
     <product folder>/  <name>.xctestrun  .last-used
+  sessions/<session-id>/
+    app-output.log  screen.png  type.txt  home-<n>/  app/<Name>.app
   .trash/        (gc and eviction move what they delete here, then empty it)
 ```
 
@@ -673,7 +680,8 @@ All files are written atomically as JSON with sorted keys and ISO 8601 dates. Cl
   - `log.txt`: the keeper's own lines and its output. It never contains typed text or payloads.
   - `session.lock`: flock held by the live keeper, with the holder JSON; its liveness. `action.lock`: held by one `ui` call at a time and by the keeper during teardown. `keeper.pid`: the keeper's process id.
   - `activity`: empty; its modification time is the last activity. `end-requested`: empty marker written by `session-end`.
-  - `app-output.log` and `logs-cursor`: see Logs. `home-<n>/`: macOS app data homes. `screen.png`: the latest screenshot before JPEG encoding. `push.json`: exists only during a `push` call. `type.txt`: exists only during a `type` call.
+  - `logs-cursor`: see Logs. `push.json`: exists only during a `push` call.
+  - Not here but in the session's internal folder under the stage root (see The session's internal folder): `app-output.log` (see Logs), `home-<n>/` (macOS app data homes), `screen.png` (the latest screenshot before JPEG encoding), `type.txt` (exists only during a `type` call) and `app/<Name>.app` (the macOS app copy).
 - `locks/*.lock` carry the holder JSON while held; lock files are never deleted.
 - `src/` is the rsync target. `DerivedData/` and `results/` are runner outputs. `.job.lock` is the workspace lock.
 
@@ -768,7 +776,8 @@ A macOS UI test runner built into `DerivedData` on `/Volumes/Build` asks macOS f
 - Kept and synced: the stage stays after the job and the next job updates it with Homebrew `rsync -a --delete --delete-excluded`, so unchanged files are not copied again and product folders or `.xctestrun` files that the new build no longer has are removed. `.last-used` is rewritten after each copy.
 - Eviction: before copying, the runner evicts the stages of other workspaces, least recently used first (a stage without `.last-used` is the oldest), until staging leaves at least 20 GB free on the internal disk and all stages together are at most 20 GB. A stage whose workspace lock is held is left out of the plan; one whose lock is taken after the plan is made is kept and logged. Each eviction is logged in the job log and in `gc.log` (`rule=stage-eviction`).
 - Refusals: the job ends with outcome `error` when the products alone are larger than the 20 GB cap, or when evicting every other stage still would not leave 20 GB free. The message names the free space and the floor.
-- `gc` also prunes stages (see `gc`, rules 6 and 7); `status` reports `internal_disk_free_bytes` and `stage_bytes`; `doctor` has the `internal-disk` check.
+- The stage root also holds `sessions/`, one folder per UI session (see The session's internal folder). It is not a workspace stage: eviction, the stage rules of `gc` and `stage_bytes` consider only folders named like a workspace id, so they ignore it.
+- `gc` also prunes stages (see `gc`, rules 6 and 7) and removes the session folders of ended sessions (rule 8); `status` reports `internal_disk_free_bytes` and `stage_bytes`; `doctor` has the `internal-disk` check.
 
 ## Simulator pool
 

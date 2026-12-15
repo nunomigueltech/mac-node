@@ -146,6 +146,20 @@ private struct CollectorFixture {
         FileManager.default.fileExists(atPath: paths.stageRoot.appending(path: id.rawValue).path)
     }
 
+    /// A session's folder on the internal disk with an app copy in it. The session is `state`, or has no
+    /// record at all when `state` is nil.
+    @discardableResult
+    func addSessionStage(state: SessionState?) throws -> SessionID {
+        let id = try state.map { try addSession(state: $0, stateChangedDaysAgo: 0) }
+            ?? SessionID.generate(now: now)
+        try write("app", to: "app/Fixture.app/Contents/MacOS/Fixture", under: sessions.files(for: id).internalDirectory)
+        return id
+    }
+
+    func sessionStageExists(_ id: SessionID) -> Bool {
+        FileManager.default.fileExists(atPath: sessions.files(for: id).internalDirectory.path)
+    }
+
     func hold(_ lock: NamedLock) throws -> HeldLock {
         try #require(try LockAcquisition.tryAcquire(lock, holder: nil))
     }
@@ -226,6 +240,70 @@ private func skippedPaths(_ report: GarbageCollectionReport) -> [String] {
         let report = try fixture.makeCollector().run(schedule: .regular, isDryRun: false, goneWorkspaces: [])
 
         #expect(report.actions.isEmpty)
+    }
+}
+
+@Suite struct GarbageCollectorSessionStageTests {
+    @Test func aDryRunListsTheFolderOfAnEndedSessionAndLeavesIt() throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        let id = try fixture.addSessionStage(state: .ended)
+
+        let report = try fixture.makeCollector().run(schedule: .regular, isDryRun: true, goneWorkspaces: [])
+
+        let action = try #require(report.actions.first { $0.rule == .sessionStageOfEndedSession })
+        #expect(action.root == .stage)
+        #expect(action.path == "sessions/\(id)")
+        #expect(action.decision == .delete)
+        #expect(fixture.sessionStageExists(id))
+    }
+
+    @Test func aRealRunDeletesTheFoldersOfEndedAndMissingSessionsAndLogsThem() throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        let ended = try fixture.addSessionStage(state: .ended)
+        let missing = try fixture.addSessionStage(state: nil)
+
+        _ = try fixture.makeCollector().run(schedule: .regular, isDryRun: false, goneWorkspaces: [])
+
+        #expect(!fixture.sessionStageExists(ended))
+        #expect(!fixture.sessionStageExists(missing))
+        #expect(fixture.logLines.contains { $0.contains("delete rule=session-stage-of-ended-session path=stage/sessions/\(ended) ") })
+        #expect(fixture.exists("sessions/\(ended)/state.json"))
+    }
+
+    @Test func aRealRunKeepsTheFolderOfASessionThatIsNotEnded() throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        let active = try fixture.addSessionStage(state: .active)
+
+        let report = try fixture.makeCollector().run(schedule: .regular, isDryRun: false, goneWorkspaces: [])
+
+        #expect(fixture.sessionStageExists(active))
+        #expect(report.actions.isEmpty)
+    }
+
+    @Test func aRealRunKeepsTheFolderOfAnEndedSessionWhoseKeeperStillHoldsItsLock() throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        let id = try fixture.addSessionStage(state: .ended)
+        let held = try fixture.hold(fixture.sessions.sessionLock(for: id))
+        defer { held.release() }
+
+        _ = try fixture.makeCollector().run(schedule: .regular, isDryRun: false, goneWorkspaces: [])
+
+        #expect(fixture.sessionStageExists(id))
+    }
+
+    @Test func theSessionsFolderIsNeverTakenForAWorkspaceStage() throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        let active = try fixture.addSessionStage(state: .active)
+
+        let report = try fixture.makeCollector().run(schedule: .regular, isDryRun: false, goneWorkspaces: [])
+
+        #expect(report.actions.allSatisfy { $0.rule != .staleStage && $0.rule != .stageOfRemovedWorkspace })
+        #expect(fixture.sessionStageExists(active))
     }
 }
 
@@ -536,6 +614,7 @@ private func skippedPaths(_ report: GarbageCollectionReport) -> [String] {
         }
         try fixture.addEndedJobRecord(jobNumber: 20, endedDaysAgo: 30)
         try fixture.addSession(state: .ended, stateChangedDaysAgo: 30)
+        try fixture.addSessionStage(state: .ended)
         try fixture.write("a", to: "packages/xcode/a/a.bin")
         try fixture.write("b", to: "packages/swiftpm/b.bin")
         try fixture.write("left over", to: ".trash/leftover/file.txt")

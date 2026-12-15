@@ -81,9 +81,9 @@ Job runners and session keepers are started from the SSH session as their own se
 
 1. The app must first be built by a passing `mac_build` or `mac_test` job for the same platform.
 2. `ui_session_start` runs `mac-run session-start --target mac|ios --app-job <job-id>`. The Mac creates `sessions/<session-id>/`, starts `mac-run run-session <session-id>` detached and answers with state `starting`. `mac-node-mcp` polls `mac-run session` and returns the first screenshot once the state is `active`.
-3. The keeper takes `session.lock` and then its resource, without waiting. On macOS it launches the app with `macui launch`, with its home directory redirected to `sessions/<session-id>/home-<n>/`. On iOS it first checks the pinned AXe version, then checks out a copy of a golden simulator, installs the app and launches it.
+3. The keeper takes `session.lock` and then its resource, without waiting. On macOS it first copies the app into the session's folder on the internal disk, `~/Library/Caches/mac-node/stage/sessions/<session-id>/` (`macui` disclaims responsibility, so it lacks sshd's Full Disk Access, and anything it touches on `/Volumes/Build` raises a removable-volume prompt and blocks), then launches the copy with `macui launch`, with its home directory redirected to `home-<n>/` in that folder; the app's output, screenshots and typed text are there too. On iOS it first checks the pinned AXe version, then checks out a copy of a golden simulator, installs the app and launches it.
 4. Each tool call (`tap`, `type_text`, `screenshot` and the others) runs `mac-run ui <action> --session <id>`. One action runs at a time per session. Each call counts as activity and returns a screenshot. On macOS the action goes through `macui`, which refuses anything but the app under test's windows (exit 77). On iOS it goes through AXe and `simctl`, aimed at the session's own simulator copy.
-5. The session ends when the agent calls `ui_session_end`, after 2 minutes without activity (`idle`), or 20 minutes after it became active (`time_limit`). The keeper checks every second. It then stops the app, deletes the simulator copy (iOS), releases the lock and writes `ended` with its `end_reason`.
+5. The session ends when the agent calls `ui_session_end`, after 2 minutes without activity (`idle`), or 20 minutes after it became active (`time_limit`). The keeper checks every second. It then stops the app, deletes the session's internal folder and the simulator copy (iOS), releases the lock and writes `ended` with its `end_reason`.
 6. If the keeper dies, readers report the session as `ended` with `keeper_died`, and `reap` records it and stops the macOS app.
 
 ### Scheduled work
@@ -94,7 +94,7 @@ Systemd timers on the VM run `mac-test reap` every 10 minutes, `mac-test gc --ni
 
 - VM: the installed code in `/usr/local/lib/mac-node` and the wrappers in `/usr/local/bin`; the systemd units; the `mac-builder` alias in `~/.ssh/config`; downloaded results in `~/screenshots/mac-test/`. Poll positions of `mac_job` live in the memory of `mac-node-mcp`.
 - Mac, under `/Volumes/Build/mac-test`: `jobs/<job-id>/` (status, log, result), `sessions/<session-id>/`, `workspaces/<id>/` (`src/`, `DerivedData/`, `results/`, `meta.json`), `locks/`, the `drain` marker and `gc.log`. The simulator device set (goldens and per-run copies) is in `/Volumes/Build/sims`.
-- Mac, internal disk: the test stages in `~/Library/Caches/mac-node/stage/<workspace-id>/` (kept between runs, pruned by `gc` and by the next stage that needs room).
+- Mac, internal disk: the test stages in `~/Library/Caches/mac-node/stage/<workspace-id>/` (kept between runs, pruned by `gc` and by the next stage that needs room), and the files of each UI session that `macui` or the app touch, in `~/Library/Caches/mac-node/stage/sessions/<session-id>/` (the app copy, app output, home folders, screenshot; deleted when the session ends).
 - Mac, elsewhere: the installed binaries in `/usr/local/libexec/mac-node` and the dispatch log in `~/Library/Logs/mac-node/dispatch.log`.
 
 The full layout is in [`docs/mac-run.md`](docs/mac-run.md) (On-disk layout).

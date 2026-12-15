@@ -74,6 +74,7 @@ struct SessionKeeper {
         log("Starting \(session.request.target.rawValue) session for \(session.status.app.bundleID)", session)
         if session.request.target == .ios { try appControl.requireInstalledAXe() }
         let resource = try takeResource(for: session)
+        try prepareInternalFiles(of: session)
         try record(session, state: .starting, message: "Launching \(session.status.app.bundleID)")
 
         switch session.request.target {
@@ -110,6 +111,18 @@ struct SessionKeeper {
             return "\(lock.name) is held by \(holderText)"
         }
         throw SessionKeeperError.resourceBusy(holders.joined(separator: "; "))
+    }
+
+    /// Creates the session's folder on the internal disk and, on macOS, runs the session from a copy of the app
+    /// in it: a path on the build volume would stop `macui` and the app at a removable-volume prompt.
+    private func prepareInternalFiles(of session: RunningSession) throws {
+        let files = store.files(for: session.id)
+        try FileManager.default.createDirectory(at: files.internalDirectory, withIntermediateDirectories: true)
+        guard session.request.target == .mac else { return }
+        let builtApp = session.status.app
+        let copyPath = files.appCopy(named: URL(filePath: builtApp.path).lastPathComponent)
+        session.status.app = try appControl.copyMacApp(builtApp, to: copyPath)
+        log("Copied \(builtApp.path) to \(copyPath.path)", session)
     }
 
     private func launchMacApp(of session: RunningSession) throws {
@@ -151,9 +164,9 @@ struct SessionKeeper {
 
     // MARK: Ending
 
-    /// Takes the action lock so no action runs while the app goes away, and always checks the simulator copy
-    /// in. Failures are logged: whatever is left over is for the next dead-session sweep. Returns whether the
-    /// final state was written.
+    /// Takes the action lock so no action runs while the app goes away, deletes the session's folder on the
+    /// internal disk once the app is stopped, and always checks the simulator copy in. Failures are logged:
+    /// whatever is left over is for the next dead-session sweep. Returns whether the final state was written.
     private func tearDown(_ session: RunningSession, reason: SessionEndReason, message: String) -> Bool {
         log("Ending the session: \(reason.rawValue): \(message)", session)
         let actionLock = acquireActionLockForTeardown(of: session)
@@ -163,6 +176,7 @@ struct SessionKeeper {
         if session.request.target == .mac {
             attempt("stop the app", session) { try appControl.terminateMacApp(session.status.app) }
         }
+        attempt("delete the session's files on the internal disk", session) { try store.deleteInternalFiles(of: session.id) }
         if let copy = session.simulator { simulatorPool.checkIn(copy) }
 
         // The resource goes first: a client that sees `ended` may start a session at once.
