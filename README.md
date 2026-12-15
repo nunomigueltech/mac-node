@@ -24,6 +24,80 @@ VM (paseo)                                      Mac mini (builder)
 - `docs/`: the contracts of `mac-run` and `macui`.
 - `Makefile`: `make dist` builds what the installers install, into `dist/`.
 
+## How it runs
+
+There is no long-running mac-node daemon on either machine. Every process below starts when something asks for it and ends when its work is done. The VM side keeps no state of its own besides the downloaded results; the Mac side keeps all state in files and kernel locks.
+
+### Processes
+
+| Process | Machine | Started by | Lives |
+|---|---|---|---|
+| `mac-node-mcp` | VM | the agent's client (Claude Code or Codex), over stdio | until the client closes it |
+| `mac-test` | VM | a person, a script, or a systemd timer | one command |
+| `ssh mac-builder ...` | VM | `mac-node-mcp` or `mac-test`, once per call | one call |
+| `mac-node-dispatch` | Mac | `sshd`, as the forced command of the key | one call |
+| `mac-run <subcommand>` or `rrsync` | Mac | `mac-node-dispatch`, from its allowlist, never through a shell | one call |
+| `mac-run run-job <id>` (job runner) | Mac | `mac-run submit` | until the job is finished, failed or cancelled |
+| `mac-run run-session <id>` (session keeper) | Mac | `mac-run session-start` | until the session ends |
+| `xcodebuild`, `swift test`, `macui`, AXe, `simctl` | Mac | the runner or the keeper | one step of a job or one UI action |
+
+Job runners and session keepers are started from the SSH session as their own session leaders, not by launchd (macOS privacy protection blocks launchd agents from `/Volumes/Build`). They keep running when the SSH connection ends. The GitHub runner on the Mac is another client of `mac-run`, so CI and agents share one queue.
+
+### One `mac_test` call
+
+1. The agent calls `mac_test` with `path`, `kind` and `platform`. `mac-node-mcp` checks that `path` resolves under `~/.paseo/worktrees`, `~/dev` or `~/projects` and takes the git repository containing it as the source root.
+2. It runs `mac-run workspace-init --source-path <git root>` over SSH. The Mac derives the workspace id from that path (16 hex digits of its SHA-256) and returns `<id>/src/`, creating `workspaces/<id>/` if needed.
+3. It runs `mac-run status` and stops with `workspace_busy` if a job of that workspace is still queued or running.
+4. It runs `rsync -a --delete` into `<id>/src/`, skipping `.git`, secrets and build output (see Security notes). `rrsync` accepts only paths under the workspaces folder.
+5. It runs `mac-run submit --workspace <id> --action test ...`. The Mac creates `jobs/<job-id>/` (`request.json`, `status.json`, `log.txt`), starts `mac-run run-job <job-id>` detached and answers at once. `mac_test` returns the `job_id` with state `queued`.
+6. The runner takes the workspace lock, then the `build` lock, and runs `xcodebuild build-for-testing`. It releases `build` and takes `mac-desktop` (macOS) or a free `sim-slot` (iOS). It then runs the tests with `test-without-building`. On iOS it first checks out a throwaway copy of a golden simulator, and it deletes the copy before releasing the slot. Progress goes to `status.json` and `log.txt`.
+7. The agent calls `mac_job`, which runs `mac-run job <job-id> --wait-seconds N --log-offset M` and returns the state and the new log lines. `mac_job` waits at most 40 seconds per call.
+8. The runner writes the summary and attachments to `workspaces/<id>/results/<job-id>/`, then `result.json` and a terminal state.
+9. The agent calls `mac_results`. It runs `mac-run results <job-id>`, then rsyncs the results folder (without `*.xcresult`) to `~/screenshots/mac-test/<workspace-id>/<job-id>/` on the VM and returns the summary, the failures and the local paths of the screenshots.
+
+`mac-test test` does the same steps in one process: it starts the job, polls it until it ends, downloads the results and exits with the job's exit code. Ctrl-C cancels the job (`mac-run cancel`) and exits 130.
+
+### When the connection drops
+
+- A job never depends on SSH. The runner keeps going and `status.json` keeps changing.
+- An SSH failure (exit 255), a timeout or an rsync connection error counts as "Mac unreachable". The client retries the call after 2, 4, 8 and 16 seconds, then every 30 seconds, until the call's own time budget is spent.
+- `mac_job` then returns the state `unreachable_retrying`. This state is made up by `mac-node-mcp`, not by the Mac. The job keeps running, so the agent calls `mac_job` again later. `mac_status` answers `reachable: false` instead of failing.
+- `mac-test test` prints `Mac unreachable since <time>` and keeps retrying. After 10 minutes it exits with 4 and leaves the job running. Check it with `mac-test status`.
+- `submit` is not retried, because a timed-out call may still have queued a job. Starting again then reports `workspace_busy` with that job's id.
+- `ui` calls that change the app are not retried. Screenshots, `ui_tree` and logs are.
+- A UI session keeper is detached in the same way, so a dropped connection does not end the session. The idle limit still applies.
+
+### When a resource is busy
+
+- The three resources are `mac-desktop` (1), `sim-slot` (2: `sim-slot-1` and `sim-slot-2`) and `build` (1). They are kernel `flock` locks, which the kernel drops when their holder dies, so a crash leaves nothing stale. A job also holds its workspace lock, so two jobs never run in one workspace.
+- A job never holds two of the three at once. A UI session holds `mac-desktop` or one `sim-slot` for its whole life, so a job and a session exclude each other.
+- A job that cannot get a lock stays in the state `waiting_for_lock`, with a message such as `Waiting for mac-desktop: ci job <id> since 14:02`, and polls for the lock.
+- The wait limit is 20 minutes counted from submission (`--lock-wait-seconds`, default 1200). After that the job ends with outcome `lock_timeout`, and `mac-test` exits with 3. Retry later or do other work.
+- A session keeper never waits. If its resource is held, the session ends with `start_failed` and a message naming the holder.
+- While the Mac is draining (`mac-test drain`), `submit` and `session-start` exit 75. Jobs and sessions that already exist keep running.
+- Job outcomes and `mac-test` exit codes: `passed` 0, `tests_failed` 1, `build_failed` 2, `lock_timeout` 3, `cancelled` 5, `error` 70. Exit 4 is the client's own "Mac unreachable".
+
+### A UI session
+
+1. The app must first be built by a passing `mac_build` or `mac_test` job for the same platform.
+2. `ui_session_start` runs `mac-run session-start --target mac|ios --app-job <job-id>`. The Mac creates `sessions/<session-id>/`, starts `mac-run run-session <session-id>` detached and answers with state `starting`. `mac-node-mcp` polls `mac-run session` and returns the first screenshot once the state is `active`.
+3. The keeper takes `session.lock` and then its resource, without waiting. On macOS it launches the app with `macui launch`, with its home directory redirected to `sessions/<session-id>/home-<n>/`. On iOS it first checks the pinned AXe version, then checks out a copy of a golden simulator, installs the app and launches it.
+4. Each tool call (`tap`, `type_text`, `screenshot` and the others) runs `mac-run ui <action> --session <id>`. One action runs at a time per session. Each call counts as activity and returns a screenshot. On macOS the action goes through `macui`, which refuses anything but the app under test's windows (exit 77). On iOS it goes through AXe and `simctl`, aimed at the session's own simulator copy.
+5. The session ends when the agent calls `ui_session_end`, after 2 minutes without activity (`idle`), or 20 minutes after it became active (`time_limit`). The keeper checks every second. It then stops the app, deletes the simulator copy (iOS), releases the lock and writes `ended` with its `end_reason`.
+6. If the keeper dies, readers report the session as `ended` with `keeper_died`, and `reap` records it and stops the macOS app.
+
+### Scheduled work
+
+Systemd timers on the VM run `mac-test reap` every 10 minutes, `mac-test gc --nightly` at 03:00 and `mac-test gc --weekly` on Sundays at 04:00. Each one runs `mac-run` on the Mac over SSH, like any other client. Nothing is scheduled on the Mac. For `gc`, the VM first lists the workspaces and tells the Mac which agent workspaces' source folders no longer exist (`--gone-workspace`). See [Scheduled cleanup](#scheduled-cleanup).
+
+### Where state lives
+
+- VM: the installed code in `/usr/local/lib/mac-node` and the wrappers in `/usr/local/bin`; the systemd units; the `mac-builder` alias in `~/.ssh/config`; downloaded results in `~/screenshots/mac-test/`. Poll positions of `mac_job` live in the memory of `mac-node-mcp`.
+- Mac, under `/Volumes/Build/mac-test`: `jobs/<job-id>/` (status, log, result), `sessions/<session-id>/`, `workspaces/<id>/` (`src/`, `DerivedData/`, `results/`, `meta.json`), `locks/`, the `drain` marker and `gc.log`. The simulator device set (goldens and per-run copies) is in `/Volumes/Build/sims`.
+- Mac, elsewhere: the installed binaries in `/usr/local/libexec/mac-node` and the dispatch log in `~/Library/Logs/mac-node/dispatch.log`.
+
+The full layout is in [`docs/mac-run.md`](docs/mac-run.md) (On-disk layout).
+
 ## Install
 
 The owner runs every step. The installers are idempotent. Each is run from a clone that only the installing user can write: they refuse a clone, a `dist/` folder or a parent folder that another user (or group, or everyone) could change.
