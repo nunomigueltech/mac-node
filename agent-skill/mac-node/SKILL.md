@@ -68,6 +68,7 @@ Paste this into the AGENTS.md of a repo that builds on the Mac:
 - Run the fastest checks first: `package` tests, then `unit`, then `ui`.
 - "Done" means the automated tests pass on macOS, and on iOS where the change is relevant. Interactive sessions (`ui_session_start` and the UI tools) are for exploring and debugging. They never count as passing.
 - Every new feature gets an XCUITest. Use accessibility identifiers, and a launch argument that starts the app with a clean, empty data store.
+- Every new screen's UI test runs the accessibility audit (`performAccessibilityAudit()`), and its findings are fixed in the app.
 - Look at the failure screenshot before changing code. Attach screenshots to the pull request for any UI change.
 - Always end UI sessions with `ui_session_end`.
 - "Mac unreachable" or "busy" means wait and retry, or do other work in the meantime. It is not a test failure.
