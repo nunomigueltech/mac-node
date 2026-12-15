@@ -81,7 +81,9 @@ private func exitCode(_ arguments: [String]) -> Int32? {
 }
 
 @Test func pointActionsCheckThePointBeforeAnyPermission() {
-    #expect(TargetAction.click(windowPoint: Point(x: 1, y: 1)).requiredChecks == [.identity, .pointOnTargetWindow, .accessibilityPermission])
+    #expect(
+        TargetAction.click(windowPoint: Point(x: 1, y: 1)).requiredChecks
+            == [.identity, .pointOnTargetWindow, .accessibilityPermission, .elementAtPointOnTarget])
     #expect(TargetAction.terminate.requiredChecks == [.identity])
 }
 

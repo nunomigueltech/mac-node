@@ -46,6 +46,12 @@ public struct WindowInfo: Equatable, Sendable {
     }
 }
 
+/// What an accessibility hit test found at a screen point.
+public enum ElementHit: Equatable, Sendable {
+    case element(pid: Int32)
+    case failed(errorCode: Int32)
+}
+
 /// Decides whether macui may touch a process, a screen point or an accessibility element.
 /// Every refusal is `MacUIError.refused`, which macui reports as exit code 77.
 public enum TargetGuard {
@@ -68,23 +74,36 @@ public enum TargetGuard {
         }
     }
 
-    /// The topmost window under `screenPoint` must be a normal window of the target. `windows` is front to back.
+    /// The topmost normal (layer 0) window under `screenPoint` must be a window of the target. Windows at
+    /// other layers are not looked at: the Dock and Notification Center keep full-display overlays that take
+    /// no clicks, so `checkHitElement` decides what really covers the point. `windows` is front to back.
     public static func checkPoint(_ screenPoint: Point, windows: [WindowInfo], expected: ExpectedTarget) throws {
-        for window in windows where window.bounds.contains(screenPoint) {
-            let isTargetWindow = window.ownerPID == expected.pid
-            if window.layer == normalWindowLayer {
-                if isTargetWindow { return }
-                throw MacUIError.refused(
-                    "Point \(describe(screenPoint)) lands on \(window.ownerName)'s window, not on a window of \(expected.displayName)"
-                )
-            }
-            if !isTargetWindow {
-                throw MacUIError.refused(
-                    "Point \(describe(screenPoint)) is covered by \(window.ownerName)'s window at layer \(window.layer) in front of \(expected.displayName)"
-                )
-            }
+        let topNormalWindow = windows.first { $0.layer == normalWindowLayer && $0.bounds.contains(screenPoint) }
+        guard let topNormalWindow else {
+            throw MacUIError.refused("Point \(describe(screenPoint)) is not on a window of \(expected.displayName)")
         }
-        throw MacUIError.refused("Point \(describe(screenPoint)) is not on a window of \(expected.displayName)")
+        guard topNormalWindow.ownerPID == expected.pid else {
+            throw MacUIError.refused(
+                "Point \(describe(screenPoint)) lands on \(topNormalWindow.ownerName)'s window, not on a window of \(expected.displayName)"
+            )
+        }
+    }
+
+    /// The accessibility element the window server reports under `screenPoint` must belong to the target.
+    /// `ownerName` names a process for the message and is only called on a mismatch.
+    public static func checkHitElement(
+        _ hit: ElementHit, at screenPoint: Point, expected: ExpectedTarget, ownerName: (Int32) -> String
+    ) throws {
+        switch hit {
+        case .element(let pid) where pid == expected.pid:
+            return
+        case .element(let pid):
+            throw MacUIError.refused(
+                "Point \(describe(screenPoint)) lands on \(ownerName(pid))'s element, not on \(expected.displayName)")
+        case .failed(let errorCode):
+            throw MacUIError.refused(
+                "Cannot tell what is at point \(describe(screenPoint)): accessibility error \(errorCode)")
+        }
     }
 
     public static func checkElementOwnership(elementPID: Int32, expected: ExpectedTarget) throws {

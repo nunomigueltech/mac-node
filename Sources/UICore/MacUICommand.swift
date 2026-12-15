@@ -16,6 +16,7 @@ public enum TargetCheck: Equatable, Sendable {
     case identity
     case pointOnTargetWindow
     case accessibilityPermission
+    case elementAtPointOnTarget
     case screenRecordingPermission
 }
 
@@ -31,13 +32,13 @@ public enum TargetAction: Equatable, Sendable {
     case menu(items: [String])
     case resize(width: Int, height: Int)
 
-    /// Identity first, then refusals that need no permission, then permissions, so a refusal is
-    /// observable on a machine that granted nothing.
+    /// Identity first, then refusals that need no permission, then permissions, then the refusals that
+    /// need Accessibility, so a refusal is observable on a machine that granted nothing.
     public var requiredChecks: [TargetCheck] {
         switch self {
         case .terminate: [.identity]
         case .capture: [.identity, .screenRecordingPermission]
-        case .click, .scroll: [.identity, .pointOnTargetWindow, .accessibilityPermission]
+        case .click, .scroll: [.identity, .pointOnTargetWindow, .accessibilityPermission, .elementAtPointOnTarget]
         case .tree, .press, .type, .key, .menu, .resize: [.identity, .accessibilityPermission]
         }
     }
@@ -52,5 +53,5 @@ public enum MacUICommand: Equatable, Sendable {
 }
 
 public enum MacUIVersion {
-    public static let current = "0.4.0"
+    public static let current = "0.5.0"
 }

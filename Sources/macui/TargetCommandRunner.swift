@@ -21,6 +21,8 @@ struct TargetCommandRunner {
             case .pointOnTargetWindow: verifiedScreenPoint = try checkPoint(of: action)
             case .accessibilityPermission: try Permissions.requireAccessibility()
             case .screenRecordingPermission: try Permissions.requireScreenRecording()
+            case .elementAtPointOnTarget:
+                try AccessibilityAdapter(target: target).checkElementAtPoint(try requirePoint(verifiedScreenPoint))
             }
         }
         return try await perform(action, verifiedScreenPoint: verifiedScreenPoint)
@@ -105,6 +107,7 @@ struct TargetCommandRunner {
         case .needsClick(let center):
             let windows = WindowListing.currentWindows()
             try TargetGuard.checkPoint(center, windows: windows, expected: target)
+            try AccessibilityAdapter(target: target).checkElementAtPoint(center)
             try EventPosting.click(at: center)
             return TargetCommandOutput(action: "press", method: "click")
         }

@@ -7,7 +7,7 @@ Contract of the `macui` command line. `mac-run ui` is its only client in product
 
 `macui` launches one macOS app and acts on it for a UI session: screenshots, the accessibility tree, clicks, keys, text, scrolling, menus, window size. Its one rule is that it never acts on anything but that app. Every command except `launch`, `permissions` and `--version` is told the app (a pid, a bundle identifier and the path of the `.app`) and refuses (exit 77) when the process, the screen point or the accessibility element it would touch is not that app. `mac-run` takes the three values from the session's state, never from a client option.
 
-`macui` sits beside `mac-run` (see mac-run.md, Tools beside mac-run). Version: `macui --version` prints `{"version": "0.4.0"}`.
+`macui` sits beside `mac-run` (see mac-run.md, Tools beside mac-run). Version: `macui --version` prints `{"version": "0.5.0"}`.
 
 ## Output and errors
 
@@ -29,7 +29,7 @@ Free-form values (`--bundle-id`, `--id`, `--label`, `--item`) are rejected (65) 
 
 | Command | Output |
 | --- | --- |
-| `--version` | `{"version": "0.4.0"}` |
+| `--version` | `{"version": "0.5.0"}` |
 | `permissions [--prompt]` | `{"accessibility": false, "screen_recording": false, "responsibility": "disclaimed"}` |
 | `launch --app <path.app> --home <dir> --output-log <file> [--arg A]...` | `{"bundle_id": "dev.example.app", "pid": 4242}` |
 
@@ -39,7 +39,7 @@ Target-bound commands all take `--pid <2..2147483647> --bundle-id <id> --app-pat
 
 | Command | Options | Does | Output |
 | --- | --- | --- | --- |
-| `terminate` | | Asks the app to quit; forces it after 5 s (error 70 if it still runs 2 s later). A process that has exited fails the identity check (77) | `{"action": "terminate"}` |
+| `terminate` | | Asks the app to quit; forces it after 5 s (error 70 if it still runs 2 s later). It waits on the process itself (`kill(pid, 0)` failing with `ESRCH`, polled every 0.2 s), not on `NSRunningApplication.isTerminated`, which only changes through a run loop this tool never runs. A process that has exited fails the identity check (77) | `{"action": "terminate"}` |
 | `capture` | `--output <png>` | Writes the frontmost normal on-screen window of the app as a PNG (ScreenCaptureKit, one pixel per point, no cursor) | `{"action": "capture", "window": {x, y, width, height}}`, the window's frame in screen points |
 | `tree` | `[--max-depth 1..50]` (50) | Reads the app's accessibility tree | `{"action": "tree", "window": {x, y, width, height}, "tree": [<root>]}`; `window` is the frontmost window's frame in screen points, as in `capture`, and absent when the app has no window on screen |
 | `press` | `--id I` or `--label L` | Presses one element | `{"action": "press", "method": "ax_press" or "click"}` |
@@ -50,7 +50,7 @@ Target-bound commands all take `--pid <2..2147483647> --bundle-id <id> --app-pat
 | `menu` | `--item A [--item B]...` (1 to 6) | Presses the item reached from the menu bar by these titles | `{"action": "menu"}` |
 | `resize` | `--width N --height N` (200 to 4000) | Sets the size of the app's focused, else main, window | `{"action": "resize"}` |
 
-- A tree node is `{role, subrole?, identifier?, label?, value?, frame: {x, y, width, height}, enabled, children}`. `label` is the accessibility description, else the title. Frames are in global screen points, origin at the top left of the main display. `--id` and `--label` match `identifier` and `label` exactly.
+- A tree node is `{role, subrole?, identifier?, label?, value?, frame: {x, y, width, height}, enabled, children}`. `label` is the accessibility description, else the title, else, for role `AXStaticText` only, the value (SwiftUI `Text` on macOS exposes its string only as the value). Frames are in global screen points, origin at the top left of the main display. `--id` and `--label` match `identifier` and `label` exactly.
 - `--x`/`--y` of `click` and `scroll` are points relative to the window's top left corner (0 to 10000). A `scroll` without a point aims at the middle of the window.
 - `key` names: `return`, `escape`, `tab`, `space`, `delete`, `forward-delete`, `up`, `down`, `left`, `right`, `home`, `end`, `page-up`, `page-down`, `a` to `z`, `0` to `9` (US layout key codes); modifiers `cmd`, `shift`, `option`, `control`.
 - `type` posts the text in pieces of at most 20 UTF-16 units without splitting a character.
@@ -61,23 +61,24 @@ Target-bound commands all take `--pid <2..2147483647> --bundle-id <id> --app-pat
 Every target-bound command runs its checks in this order and stops at the first failure:
 
 1. Identity, on every call (also `type` and `key`; nothing is remembered between calls).
-2. Refusals that need no permission: the point check (`click`, `scroll`).
+2. Refusals that need no permission: the window part of the point check (`click`, `scroll`).
 3. Permission: Accessibility for `tree`, `press`, `click`, `type`, `key`, `scroll`, `menu`, `resize`; Screen Recording for `capture` (exit 69).
-4. The action. Its own refusals come here: the element's owner (`press`, `menu`, `resize`) and, for `capture`, the app having no window on screen.
+4. Refusals that need Accessibility: the hit test of the point check (`click`, `scroll`).
+5. The action. Its own refusals come here: the element's owner (`press`, `menu`, `resize`), the hit test of the point under `press`'s click fallback, and, for `capture`, the app having no window on screen.
 
 | Command | Checks |
 | --- | --- |
 | `terminate` | identity |
 | `capture` | identity, Screen Recording, then no window refused |
-| `click`, `scroll` | identity, point, Accessibility |
+| `click`, `scroll` | identity, point (window part), Accessibility, point (hit test) |
 | `tree`, `press`, `type`, `key`, `menu`, `resize` | identity, Accessibility, then element ownership where it applies |
 
-So a refusal for identity or for a point is observable on a Mac where nothing has been granted; a refusal for element ownership, and `capture` finding no window, are only reached with the permission.
+So a refusal for identity or for the window part of a point is observable on a Mac where nothing has been granted; a refusal for the hit test, for element ownership, and `capture` finding no window, are only reached with the permission.
 
 ## Refusal rules
 
 - Identity: the process with the pid must be running, its bundle identifier must equal `--bundle-id`, and its executable (symlinks resolved) must be inside `--app-path` (symlinks resolved). A process that exited, or whose pid another program reused, fails the first or the second test. Messages: `Process N is not running`, `... has bundle id X, expected Y`, `... runs <path>, outside <app>`.
-- Point (`click`, `scroll`, and the click that `press` falls back to): the point is converted to screen coordinates from the app's frontmost normal on-screen window (an app with no window on screen is refused: `<app> has no window on screen`). The on-screen windows are then read front to back, without any permission. The first normal window (layer 0) that contains the point must belong to the pid, else `Point (x, y) lands on <owner>'s window, not on a window of <app>`. A window of another process at a higher layer (a menu, a panel, the Dock) that is in front of the point refuses it as covered. Windows of the app itself at other layers do not refuse. A point on no window is refused.
+- Point (`click`, `scroll`, and the click that `press` falls back to), in two parts. Window part, no permission: the point is converted to screen coordinates from the app's frontmost normal on-screen window (an app with no window on screen is refused: `<app> has no window on screen`). The on-screen windows are then read front to back. The first normal window (layer 0) that contains the point must belong to the pid, else `Point (x, y) lands on <owner>'s window, not on a window of <app>`; a point on no normal window is refused (`Point (x, y) is not on a window of <app>`). Windows at other layers are not examined here, because the Dock (layer 20) and Notification Center (layer 23) each keep a full-display window on screen at all times that takes no clicks, so a rule on windows in front would refuse every point. Hit test part, after the Accessibility permission check: `AXUIElementCopyElementAtPosition` on the system-wide element asks the window server what is really under the point, and the pid of that element must equal the pid, else `Point (x, y) lands on <owner>'s element, not on <app>` (`<owner>` is the process name of that pid). An accessibility error at the point (or on reading the element's pid) is refused with `Cannot tell what is at point (x, y): accessibility error <code>`. A real dialog, the visible Dock or an open Notification Center panel in front of the point therefore still refuse it.
 - Element ownership: `press` searches only the accessibility tree of the pid; the match must be unique (0 or several matches: 65) and the element's own pid must equal the pid, else refused. `resize` checks the window's owner the same way.
 - Menu: `menu` walks only the menu bar of the target application (`AXMenuBar` of the pid), item by item by title; every item found must belong to the pid, else refused. A missing title is 65.
 - Keys and text: events are posted to the pid (`CGEvent.postToPid`), not to the system, so they cannot reach another app even if focus moves, and identity is checked again before each. Mouse events (`click`, `scroll`) go to the screen at a point that passed the point check.
