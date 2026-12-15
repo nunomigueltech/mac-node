@@ -98,8 +98,10 @@ struct AppControl {
         }
         let printed = String(decoding: output.standardOutput, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let words = printed.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard output.exitStatus == 0, words.contains(AXePin.version) else {
+        // AXe 2.2.0 prints "v2.2.0".
+        let versions = printed.split(whereSeparator: \.isWhitespace)
+            .map { $0.hasPrefix("v") ? String($0.dropFirst()) : String($0) }
+        guard output.exitStatus == 0, versions.contains(AXePin.version) else {
             throw CommandLineError.internalFailure(
                 "AXe at \(axePath) printed \"\(String(printed.prefix(Self.standardErrorTailLength)))\" "
                     + "(exit status \(output.exitStatus)), expected version \(AXePin.version)")

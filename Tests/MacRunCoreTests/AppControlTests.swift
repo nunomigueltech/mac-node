@@ -84,7 +84,14 @@ struct AppControlTests {
         #expect(environment.tools.calls.map(\.executable) == ["/opt/test-bin/AXe/axe"])
     }
 
-    @Test(arguments: ["", "2.1.9", "12.2.0", "garbage"])
+    @Test func acceptsTheVersionWithAVPrefixAsAXePrintsIt() throws {
+        let environment = try SessionTestEnvironment()
+        environment.tools.setAXeVersionOutput("v\(AXePin.version)")
+
+        try environment.appControl.requireInstalledAXe()
+    }
+
+    @Test(arguments: ["", "2.1.9", "12.2.0", "v2.2.01", "vv2.2.0", "garbage"])
     func rejectsAnyOtherAXeVersion(printed: String) throws {
         let environment = try SessionTestEnvironment()
         environment.tools.setAXeVersionOutput(printed)
