@@ -50,6 +50,7 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
     private var launchedPID: Int32 = 4321
     private var launchedBundleID: String?
     private var axeVersionOutput = AXePin.version
+    private var scriptedRootLabels: [String] = []
 
     init(dataDirectory: URL) {
         self.dataDirectory = dataDirectory
@@ -82,6 +83,12 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
 
     func setAXeVersionOutput(_ output: String) {
         stateLock.withLock { axeVersionOutput = output }
+    }
+
+    /// The root labels that successive `describe-ui` calls report; the last one repeats. The default is the
+    /// label of the app under test, so a launch finds it frontmost at once.
+    func setDescribeUIRootLabels(_ labels: [String]) {
+        stateLock.withLock { scriptedRootLabels = labels }
     }
 
     func setLaunchedApp(pid: Int32, bundleID: String) {
@@ -131,9 +138,16 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
     private func answer(_ executablePath: String, _ arguments: [String]) -> ProcessOutput {
         switch URL(filePath: executablePath).lastPathComponent {
         case "macui": return answerMacUI(arguments)
+        case "axe" where arguments.contains("describe-ui"): return answerDescribeUI()
         case "axe": return success(axeVersionOutput + "\n")
         default: return answerSimctl(Array(arguments.dropFirst()))
         }
+    }
+
+    private func answerDescribeUI() -> ProcessOutput {
+        let label = scriptedRootLabels.count > 1 ? scriptedRootLabels.removeFirst() : (scriptedRootLabels.first ?? sessionTestApp.executableName)
+        let root = #"{"type":"Application","AXLabel":"\#(label)","frame":{"x":0,"y":0,"width":402,"height":874},"children":[]}"#
+        return success(#"{"didError":false,"data":{"result":[\#(root)]}}"#)
     }
 
     private func answerMacUI(_ arguments: [String]) -> ProcessOutput {
@@ -224,7 +238,10 @@ final class SessionTestEnvironment: @unchecked Sendable {
     }
 
     var appControl: AppControl {
-        AppControl(tools: tools, executableDirectory: executableDirectory, simulatorPool: pool)
+        let clock = clock
+        return AppControl(
+            tools: tools, executableDirectory: executableDirectory, simulatorPool: pool, now: { clock.now },
+            pause: { clock.advance(by: $0) })
     }
 
     /// `onSleep` runs after the fake clock moved on, once per second of the keeper's loop.

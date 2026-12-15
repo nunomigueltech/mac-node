@@ -129,7 +129,8 @@ struct SessionKeeper {
 
         try appControl.installIOSApp(session.status.app, on: copy)
         try appControl.launchIOSApp(
-            session.status.app, on: copy, outputLog: store.files(for: session.id).appOutputLog, arguments: [])
+            session.status.app, on: copy, outputLog: store.files(for: session.id).appOutputLog, arguments: [],
+            log: { log($0, session) })
     }
 
     // MARK: Running

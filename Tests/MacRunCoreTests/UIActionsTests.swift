@@ -102,7 +102,7 @@ private final class ScriptedUITools: ToolRunning, @unchecked Sendable {
         }
         switch arguments[2] {
         case "describe-ui":
-            let root = #"{"type":"Application","frame":{"x":0,"y":0,"width":\#(screenSize.width),"height":\#(screenSize.height)},"children":[{"type":"Button","AXLabel":"Save","AXUniqueId":"save","frame":{"x":1,"y":2,"width":3,"height":4},"children":[]}]}"#
+            let root = #"{"type":"Application","AXLabel":"Fixture","frame":{"x":0,"y":0,"width":\#(screenSize.width),"height":\#(screenSize.height)},"children":[{"type":"Button","AXLabel":"Save","AXUniqueId":"save","frame":{"x":1,"y":2,"width":3,"height":4},"children":[]}]}"#
             return success(#"{"didError":false,"data":{"result":[\#(root)]}}"#)
         case "screenshot":
             try writeScreenshot(after: "--output", in: Array(arguments.dropFirst(2)), size: screenSize)

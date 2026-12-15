@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 
+import UICore
+
 @testable import MacRunCore
 
 struct AppControlTests {
@@ -114,7 +116,7 @@ struct AppControlTests {
         let log = environment.root.appending(path: "app-output.log")
 
         try environment.appControl.installIOSApp(app, on: simulator)
-        try environment.appControl.launchIOSApp(app, on: simulator, outputLog: log, arguments: ["--flag", "x"])
+        try environment.appControl.launchIOSApp(app, on: simulator, outputLog: log, arguments: ["--flag", "x"], log: { _ in })
 
         let calls = environment.tools.calls
         #expect(calls[0].arguments == ["simctl", "install", "UDID-7", app.path])
@@ -124,6 +126,62 @@ struct AppControlTests {
             "UDID-7", "dev.macnode.fixture", "--flag", "x",
         ])
         #expect(calls[1].environment == ["SIMCTL_CHILD_OS_ACTIVITY_DT_MODE": "YES"])
+    }
+
+    // MARK: Waiting for the iOS app to be frontmost
+
+    private func launchOnSimulator(_ environment: SessionTestEnvironment, log: (String) -> Void = { _ in }) throws {
+        let copy = try environment.pool.checkOut(device: nil, slot: .simSlot1, owner: .session(try environment.createSession(target: .ios)))
+        try environment.appControl.launchIOSApp(
+            app, on: copy, outputLog: environment.root.appending(path: "app-output.log"), arguments: [], log: log)
+    }
+
+    @Test func isFrontmostWhenTheRootLabelIsTheAppName() {
+        func root(labeled label: String?) -> AccessibilityNode { AccessibilityNode(role: "AXApplication", label: label) }
+
+        #expect(AppControl.isFrontmost(root: root(labeled: "Fixture"), appName: "Fixture"))
+        #expect(!AppControl.isFrontmost(root: root(labeled: " "), appName: "Fixture"))
+        #expect(!AppControl.isFrontmost(root: root(labeled: nil), appName: "Fixture"))
+        #expect(!AppControl.isFrontmost(root: nil, appName: "Fixture"))
+    }
+
+    @Test func displayNameComesFromTheInfoPlistBeforeTheBundleNameAndTheExecutable() throws {
+        let environment = try SessionTestEnvironment()
+        func readName(infoPlist: [String: String]) throws -> String {
+            let bundle = environment.root.appending(path: "\(UUID().uuidString).app", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+            try (infoPlist as NSDictionary).write(to: bundle.appending(path: "Info.plist"))
+            return AppControl.readDisplayName(
+                of: SessionApp(path: bundle.path, bundleID: "b", executableName: "Executable"))
+        }
+
+        #expect(try readName(infoPlist: ["CFBundleDisplayName": "Shown", "CFBundleName": "Named"]) == "Shown")
+        #expect(try readName(infoPlist: ["CFBundleName": "Named"]) == "Named")
+        #expect(try readName(infoPlist: [:]) == "Executable")
+        #expect(AppControl.readDisplayName(of: app) == "Fixture")  // no Info.plist at all
+    }
+
+    @Test func launchPollsUntilTheAppIsFrontmost() throws {
+        let environment = try SessionTestEnvironment()
+        environment.tools.setDescribeUIRootLabels([" ", " ", "Fixture"])
+        let start = environment.clock.now
+
+        try launchOnSimulator(environment) { _ in Issue.record("The app became frontmost in time") }
+
+        #expect(environment.tools.calls.filter { $0.arguments.contains("describe-ui") }.count == 3)
+        #expect(environment.clock.now.timeIntervalSince(start) == 2 * AppControl.frontmostPollSeconds)
+    }
+
+    @Test func launchContinuesAndLogsOnceWhenTheAppIsNeverFrontmost() throws {
+        let environment = try SessionTestEnvironment()
+        environment.tools.setDescribeUIRootLabels([" "])
+        let start = environment.clock.now
+        var logged: [String] = []
+
+        try launchOnSimulator(environment) { logged.append($0) }
+
+        #expect(environment.clock.now.timeIntervalSince(start) == AppControl.frontmostTimeoutSeconds)
+        #expect(logged == ["dev.macnode.fixture was not the frontmost app after 10 s; continuing"])
     }
 }
 

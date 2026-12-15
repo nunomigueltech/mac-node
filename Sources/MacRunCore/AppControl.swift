@@ -1,4 +1,5 @@
 import Foundation
+import UICore
 
 /// Starts and stops the app under test: through `macui` on macOS, through `simctl` on the session's own
 /// simulator copy on iOS. The session keeper and the `ui` actions share it.
@@ -7,16 +8,28 @@ struct AppControl {
     static let macLaunchTimeoutSeconds: TimeInterval = 30
     static let macTerminateTimeoutSeconds: TimeInterval = 15
     static let axeVersionTimeoutSeconds: TimeInterval = 20
+    /// After an iOS launch the app is polled for until it is the frontmost app, so the first screenshot shows it.
+    static let frontmostPollSeconds: TimeInterval = 0.5
+    static let frontmostTimeoutSeconds: TimeInterval = 10
+    private static let axeDescribeTimeoutSeconds: TimeInterval = 20
     private static let standardErrorTailLength = 500
 
     private let tools: any ToolRunning
     private let executableDirectory: URL
     private let simulatorPool: SimulatorPool
+    private let now: @Sendable () -> Date
+    private let pause: @Sendable (TimeInterval) -> Void
 
-    init(tools: any ToolRunning, executableDirectory: URL, simulatorPool: SimulatorPool) {
+    init(
+        tools: any ToolRunning, executableDirectory: URL, simulatorPool: SimulatorPool,
+        now: @escaping @Sendable () -> Date = { Date() },
+        pause: @escaping @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
+    ) {
         self.tools = tools
         self.executableDirectory = executableDirectory
         self.simulatorPool = simulatorPool
+        self.now = now
+        self.pause = pause
     }
 
     private var macUIPath: String { executableDirectory.appending(path: "macui").path }
@@ -129,12 +142,52 @@ struct AppControl {
     }
 
     /// Launches the app, ending a running instance first, with its stdout and stderr in `outputLog` and
-    /// os_log mirrored to stderr.
-    func launchIOSApp(_ app: SessionApp, on simulator: PooledSimulator, outputLog: URL, arguments: [String]) throws {
+    /// os_log mirrored to stderr. Returns once the app is the frontmost app, or after
+    /// `frontmostTimeoutSeconds` with a line to `log`.
+    func launchIOSApp(
+        _ app: SessionApp, on simulator: PooledSimulator, outputLog: URL, arguments: [String],
+        log: (String) -> Void
+    ) throws {
         try simulatorPool.simctl(
             ["launch", "--terminate-running-process", "--stdout=\(outputLog.path)", "--stderr=\(outputLog.path)",
                 simulator.udid, app.bundleID] + arguments,
             environment: ["SIMCTL_CHILD_OS_ACTIVITY_DT_MODE": "YES"])
+        waitUntilIOSAppIsFrontmost(app, on: simulator, log: log)
+    }
+
+    /// The root element of the accessibility tree is the frontmost app; the home screen's root has a blank label.
+    static func isFrontmost(root: AccessibilityNode?, appName: String) -> Bool {
+        root?.label == appName
+    }
+
+    /// `CFBundleDisplayName`, else `CFBundleName`, else the executable's name, which an app is labelled with by default.
+    static func readDisplayName(of app: SessionApp) -> String {
+        let infoPlist = BuiltAppLocation.infoPlistURL(ofApp: URL(filePath: app.path), platform: .iosSimulator)
+        let entries =
+            (try? Data(contentsOf: infoPlist))
+            .flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) } as? [String: Any]
+        let names = ["CFBundleDisplayName", "CFBundleName"].compactMap { entries?[$0] as? String }
+        return names.first { !$0.isEmpty } ?? app.executableName
+    }
+
+    private func waitUntilIOSAppIsFrontmost(_ app: SessionApp, on simulator: PooledSimulator, log: (String) -> Void) {
+        let appName = Self.readDisplayName(of: app)
+        let deadline = now().addingTimeInterval(Self.frontmostTimeoutSeconds)
+        while true {
+            if Self.isFrontmost(root: readIOSRootElement(on: simulator), appName: appName) { return }
+            guard now() < deadline else {
+                log("\(app.bundleID) was not the frontmost app after \(Int(Self.frontmostTimeoutSeconds)) s; continuing")
+                return
+            }
+            pause(Self.frontmostPollSeconds)
+        }
+    }
+
+    /// Nil while AXe cannot describe the screen yet, which counts as the app not being in front.
+    private func readIOSRootElement(on simulator: PooledSimulator) -> AccessibilityNode? {
+        guard let result = try? runAXe(AXeInvocation.describeUI(udid: simulator.udid), timeoutSeconds: Self.axeDescribeTimeoutSeconds)
+        else { return nil }
+        return (try? AXeDescribeUIShaping.shape(json: result))?.first
     }
 }
 
