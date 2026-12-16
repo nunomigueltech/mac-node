@@ -1,0 +1,15 @@
+#!/bin/sh
+# Fake ssh that simulates a network outage in acceptance tests.
+# Put this folder first on PATH. While the flag file
+# ${MAC_NODE_OUTAGE_FLAG:-${TMPDIR:-/tmp}/mac-node-outage} exists and was modified less than
+# 30 seconds ago, every call fails like an unreachable network; otherwise it runs the real ssh.
+# Start an outage with: touch "${MAC_NODE_OUTAGE_FLAG:-${TMPDIR:-/tmp}/mac-node-outage}"
+
+flag="${MAC_NODE_OUTAGE_FLAG:-${TMPDIR:-/tmp}/mac-node-outage}"
+
+if [ -n "$(find "$flag" -maxdepth 0 -newermt '30 seconds ago' 2>/dev/null)" ]; then
+  echo "ssh: connect to host mac-builder port 22: Network is unreachable" >&2
+  exit 255
+fi
+
+exec /usr/bin/ssh "$@"

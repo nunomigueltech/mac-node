@@ -1,0 +1,24 @@
+{
+  "name": "mac-node-vm",
+  "version": "0.0.0",
+  "private": true,
+  "description": "VM-side clients of mac-run: the mac-node-mcp MCP server and the mac-test CLI",
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "check": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.5.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.5.0",
+    "@types/node": "26.6.12",
+    "typescript": "7.0.2"
+  }
+}

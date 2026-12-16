@@ -254,9 +254,12 @@ private struct Fixture {
     let launchedJobs = LaunchRecorder()
     var macRun: MacRun
 
-    init(launchError: Error? = nil) throws {
-        root = try makeTemporaryDirectory()
-        paths = MacTestPaths(root: root)
+    init(
+        root: URL? = nil, launchError: Error? = nil, wifiStatus: WifiStatus? = nil,
+        stopJob: @escaping @Sendable (JobID, Int32) throws -> Void = { _, _ in }
+    ) throws {
+        self.root = try root ?? makeTemporaryDirectory()
+        paths = MacTestPaths(root: self.root)
         let recorder = launchedJobs
         macRun = MacRun(
             paths: paths,
@@ -266,8 +269,9 @@ private struct Fixture {
                     if let launchError { throw launchError }
                     recorder.record(id)
                 },
-                stop: { _, _ in }
-            )
+                stop: stopJob
+            ),
+            readWifiStatus: { wifiStatus }
         )
     }
 
@@ -511,6 +515,7 @@ struct ResultsCommandTests {
 
         let output = try fixture.json(["results", id.rawValue])
 
+        #expect(output["workspace_id"] as? String == workspaceID)
         #expect(output["state"] as? String == "finished")
         #expect(output["outcome"] as? String == "tests_failed")
         #expect(output["exit_code"] as? Int == 1)
@@ -564,6 +569,41 @@ struct CancelCommandTests {
         #expect(result.resultsDirectory.hasSuffix("\(workspace)/results/\(id)"))
     }
 
+    @Test func cancelsAJobWhoseRunnerWasKilledMidway() throws {
+        let fixture = try Fixture()
+        let workspace = try fixture.initializeWorkspace()
+        let id = try fixture.createJob(workspace: workspace)
+        let store = JobStore(paths: fixture.paths)
+        try store.writeStatus(JobStatus(state: .testing, message: "Testing", updatedAt: fixedNow), for: id)
+
+        let output = try fixture.json(["cancel", id.rawValue])
+
+        #expect(output["state"] as? String == "cancelled")
+        #expect(output["outcome"] as? String == "cancelled")
+        let status = try store.readStoredStatus(id)
+        #expect(status.state == .cancelled)
+        #expect(status.exitCode == 5)
+        #expect(try store.readResult(id)?.outcome == .cancelled)
+    }
+
+    @Test func keepsTheCancelledStatusTheRunnerWroteItself() throws {
+        let root = try makeTemporaryDirectory()
+        let runnerStatus = JobStatus(
+            state: .cancelled, message: "Cancelled by the runner", updatedAt: fixedNow, outcome: .cancelled, exitCode: 5)
+        let fixture = try Fixture(root: root, stopJob: { id, _ in
+            try JobStore(paths: MacTestPaths(root: root)).writeStatus(runnerStatus, for: id)
+        })
+        let id = try fixture.createJob()
+        try JobStore(paths: fixture.paths).writeStatus(
+            JobStatus(state: .testing, message: "Testing", updatedAt: fixedNow), for: id)
+
+        let output = try fixture.json(["cancel", id.rawValue])
+
+        #expect(output["state"] as? String == "cancelled")
+        #expect(try JobStore(paths: fixture.paths).readStoredStatus(id).message == "Cancelled by the runner")
+        #expect(try JobStore(paths: fixture.paths).readResult(id) == nil)
+    }
+
     @Test func leavesATerminalJobUnchanged() throws {
         let fixture = try Fixture()
         let id = try fixture.createJob()
@@ -612,5 +652,21 @@ struct StatusCommandTests {
         #expect(jobs[0]["submitted_at"] as? String == "2023-11-14T22:13:20Z")
         #expect((output["disk_free_bytes"] as? Int ?? 0) > 0)
         #expect(output.keys.contains("xcode_version"))
+    }
+
+    @Test func reportsWifiSignalWhenAssociated() throws {
+        let fixture = try Fixture(wifiStatus: WifiStatus(rssiDbm: -25, noiseDbm: -95, transmitRateMbps: 2401))
+
+        let wifi = try #require(try fixture.json(["status"])["wifi"] as? [String: Any])
+
+        #expect(wifi["rssi_dbm"] as? Int == -25)
+        #expect(wifi["noise_dbm"] as? Int == -95)
+        #expect(wifi["transmit_rate_mbps"] as? Double == 2401)
+    }
+
+    @Test func reportsNullWifiWithoutAssociation() throws {
+        let fixture = try Fixture(wifiStatus: nil)
+
+        #expect(try fixture.json(["status"])["wifi"] is NSNull)
     }
 }

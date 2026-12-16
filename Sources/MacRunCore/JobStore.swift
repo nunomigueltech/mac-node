@@ -309,9 +309,14 @@ public struct JobStore: Sendable {
         try ContractJSON.write(status, to: files(for: id).status)
     }
 
+    /// The status exactly as the runner last wrote it, without any derivation.
+    public func readStoredStatus(_ id: JobID) throws -> JobStatus {
+        try read(JobStatus.self, from: files(for: id).status, of: id)
+    }
+
     /// Reports a runner that died without writing a terminal state as failed. Never writes.
     public func readStatus(_ id: JobID, now: Date) throws -> JobStatus {
-        let storedStatus = try read(JobStatus.self, from: files(for: id).status, of: id)
+        let storedStatus = try readStoredStatus(id)
         if storedStatus.state.isTerminal || LockAcquisition.isHeld(runnerLock(for: id)) {
             return storedStatus
         }
