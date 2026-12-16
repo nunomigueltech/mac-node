@@ -101,12 +101,32 @@ jobs:
             src_path=$(printf '%s' "$init_json" | /usr/bin/plutil -extract src_path raw -o - -)
             [[ $src_path =~ ^[0-9a-f]{16}/src/$ ]] || { echo "unexpected src_path '$src_path'" >&2; exit 70; }
             wait_for_idle_workspace
-            # src_path is relative to the folder that rrsync, behind mac-node-dispatch, is limited to.
-            /opt/homebrew/bin/rsync -a --delete --timeout=60 -e "/usr/bin/ssh -F $ssh_config -T" \
-              --exclude=.git --exclude=.claude/worktrees '--exclude=.env*' '--exclude=*.pem' '--exclude=*.p12' \
-              '--exclude=*.key' '--exclude=id_*' --exclude=DerivedData --exclude=.build --exclude=build/ \
-              --exclude=node_modules \
-              "$GITHUB_WORKSPACE/" "mac-node-local:$src_path"
+            sync_checkout_to "$src_path"
+          }
+
+          # Runs rsync of the checkout into $1, the src_path relative to the folder that rrsync, behind mac-node-dispatch,
+          # is limited to. rrsync takes an exclusive lock on that folder, which holds every workspace, so a sync from another
+          # runner on the same Mac can be refused with the message below. That refusal ends as soon as the other sync does:
+          # retry it, at most 5 attempts in all, after 2, 4, 8 and 16 s. Any other failure ends the function at once.
+          sync_checkout_to() {
+            local rrsync_busy_message='Another instance of rrsync is already accessing this directory' max_attempts=5
+            local rsync_stderr_file="$RUNNER_TEMP/rsync-stderr.txt" attempt rsync_exit retry_delay_s=2
+            for ((attempt = 1; ; attempt++)); do
+              rsync_exit=0
+              /opt/homebrew/bin/rsync -a --delete --timeout=60 -e "/usr/bin/ssh -F $ssh_config -T" \
+                --exclude=.git --exclude=.claude/worktrees '--exclude=.env*' '--exclude=*.pem' '--exclude=*.p12' \
+                '--exclude=*.key' '--exclude=id_*' --exclude=DerivedData --exclude=.build --exclude=build/ \
+                --exclude=node_modules \
+                "$GITHUB_WORKSPACE/" "mac-node-local:$1" 2> "$rsync_stderr_file" || rsync_exit=$?
+              cat "$rsync_stderr_file" >&2
+              if [ "$rsync_exit" -eq 0 ]; then return 0; fi
+              if [ "$attempt" -ge "$max_attempts" ] || ! grep -q -F "$rrsync_busy_message" "$rsync_stderr_file"; then
+                return "$rsync_exit"
+              fi
+              echo "rrsync is busy with another sync (attempt $attempt of $max_attempts); retrying in $retry_delay_s s"
+              sleep "$retry_delay_s"
+              retry_delay_s=$((retry_delay_s * 2))
+            done
           }
 
           # Waits until no job of this workspace is queued or running: GitHub may kill a cancelled run before its trap has
