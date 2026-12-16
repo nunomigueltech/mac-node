@@ -1,0 +1,59 @@
+# Instructions for agents working on mac-node
+
+This file is for agents who change this repository. Agents who only use mac-node read [`agent-skill/mac-node/SKILL.md`](agent-skill/mac-node/SKILL.md).
+
+## What this repo is
+
+mac-node lets agents on a Linux VM build, test and drive native macOS and iOS apps on a Mac mini. `mac-run` on the Mac owns every rule; the MCP server `mac-node-mcp`, the `mac-test` command and the GitHub runner are clients of it. Read [How it runs](README.md#how-it-runs) before changing anything.
+
+## Layout and where things run
+
+- `Sources/` and `Tests/`: the Swift package (`mac-run`, `mac-node-dispatch`, `macui` and their cores). It builds and tests only on the Mac.
+- `vm/`: TypeScript that runs on the VM (`vm/src/mcp`, `vm/src/cli`, `vm/src/core`).
+- `install/`: `mac.sh`, `vm.sh`, `common.sh` and the systemd units. `scripts/`: helper scripts. `Makefile`: `make dist`.
+- `agent-skill/`: the skill text agents load. `ci/`: the workflow template for client repos. `fixtures/`: the small app and package used to test the service. `docs/`: the contracts of `mac-run` and `macui`.
+
+## How to check your work
+
+- VM code: `cd vm && npm run check` (type check, then tests).
+- Swift code: the VM has no Swift toolchain. Build and test on the Mac in development mode (see [Development mode](README.md#development-mode)): copy the tree with `mac-dev push`, run `swift build` or `swift test` there with `mac-dev run`, and copy output back with `mac-dev pull`. The `mac-dev` helper is temporary; if it is missing or fails, stop and tell the owner.
+- Shell scripts: `sh -n <file>` for each script you touched.
+- A change is not done until the checks that cover it have run. Paste their output in the PR.
+
+## Rules that must not be broken
+
+- Deletion on the Mac goes only through the confined-deletion routine (`ConfinedDeletion`), and only inside its roots: `/Volumes/Build/mac-test`, and the internal stage root `~/Library/Caches/mac-node/stage`. The stage root exists because macOS UI test runners and `macui` sessions must run from the internal disk; it is the one owner-approved place outside `/Volumes/Build` where `mac-run` deletes. Simulator copies are removed only through the simulator pool. See [The confined delete routine](docs/mac-run.md#the-confined-delete-routine) and [Deletion safety](docs/mac-run.md#deletion-safety).
+- `mac-node-dispatch` runs only the allowlisted `mac-run` subcommands (`DispatchPolicy`) and `rrsync` limited to the workspaces folder. It never passes the client's command to a shell.
+- `macui` acts only on the app under test.
+- Add no dependency without asking the owner. Pin every external tool and package to an exact version: no `@latest`, no `npx -y`.
+- No secrets in the repo, logs, MCP config or tool results.
+- The VM syncs only paths that resolve, after symlinks, under `~/.paseo/worktrees`, `~/dev` or `~/projects`, and keeps the skip list in [Security notes](README.md#security-notes-and-known-risks).
+- Never change the signing settings of client projects.
+
+## The owner does privileged steps
+
+`sudo`, installing into `/usr/local`, privacy grants and anything clicked at the Mac's screen are the owner's. Write the script, then give the owner the exact step. Never ask for a password. Never click or dismiss a macOS privacy dialog. Never work around a sandbox or permission refusal: stop and report it. A step the owner must do at the Mac is not a failure of the code.
+
+## macOS privacy rules that shape the design
+
+- Privacy grants for an ad-hoc signed binary are tied to that exact build, so any rebuild of `macui` voids its Accessibility and Screen Recording grants. A change under `Sources/macui` or `Sources/UICore` relinks `macui`: batch such changes into one rebuild, compare `codesign -dvvv <macui> 2>&1 | grep CDHash` before and after a build, and tell the owner when it changes. After every install or upgrade the owner removes the old `macui` entries and adds the binary again ([Install](README.md#install), [Maintenance](README.md#maintenance)). macOS also shows a screen-capture alert for `macui` at its first capture and about monthly ([macui](docs/macui.md#permissions-and-the-responsibility-disclaim)).
+- `/Volumes/Build` is a removable volume. A process that is its own responsible process (an app, a UI test runner, or `macui`, which disclaims its parent) triggers a consent prompt when it touches files there, and nobody answers it. Anything launched into the desktop session therefore runs from the internal stage, never from `/Volumes/Build`. Processes that stay children of the SSH session (`xcodebuild`, compilers, `mac-run`) are covered by sshd's Full Disk Access. See [The test stage](docs/mac-run.md#the-test-stage).
+- launchd agents cannot reach `/Volumes/Build`, so jobs and session keepers are detached processes started from the SSH session, and schedules run from the VM.
+- `xcodebuild` can only target simulators in the default device set, so that set is a link into `/Volumes/Build/sims` ([Simulator pool](docs/mac-run.md#simulator-pool)).
+- A system dialog on the desktop swallows clicks. `mac-run` never clicks it; runs fail fast with a message naming the dialog instead of hanging ([Desktop preparation](docs/mac-run.md#desktop-preparation)).
+- A macOS app follows the system appearance, which mac-node does not change. `set_appearance` is iOS only and fails with exit 65 on macOS.
+
+## Working method
+
+- Prove risky platform behaviour with a small spike on the real Mac before designing around it. Unit tests with fakes are needed but prove nothing about macOS privacy, the desktop or simulators.
+- Bound every remote command with a timeout.
+- Run `gc` on the Mac only with `--dry-run` during development.
+- Develop under `~/mac-node-dev` on the Mac and never use `sudo` there. Leave the Mac's desktop and `~/mac-node-dev` clean, and list anything you could not clean up.
+
+## Pull requests
+
+Follow the `pr-authoring` skill. When behaviour changes, update the docs in the same PR:
+
+- `docs/mac-run.md` is the contract the VM client is built from; `docs/macui.md` is the contract of `macui`.
+- `README.md`, where it describes what changed.
+- `agent-skill/mac-node/SKILL.md`, when what agents may do changes.

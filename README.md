@@ -242,3 +242,4 @@ Until the forced command is installed, set `MAC_NODE_DEV_DISPATCH` on the VM to 
 - `docs/macui.md`: the contract of `macui`.
 - `agent-skill/mac-node/SKILL.md`: the skill text for agents.
 - `ci/mac-app.yml`: the workflow template for client repos.
+- `AGENTS.md`: the instructions for agents who change this repository.
