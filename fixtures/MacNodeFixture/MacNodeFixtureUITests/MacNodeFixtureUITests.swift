@@ -8,10 +8,19 @@ final class MacNodeFixtureUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    /// Launches without restoring earlier windows: each restored window has its own counter and drop state, so a test could act on one window and read another.
+    @MainActor
+    @discardableResult
+    private func launchFixtureApp() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments += ["-ApplePersistenceIgnoreState", "YES"]
+        app.launch()
+        return app
+    }
+
     @MainActor
     func testIncrementUpdatesLabel() {
-        let app = XCUIApplication()
-        app.launch()
+        let app = launchFixtureApp()
 
         app.buttons["incrementButton"].tap()
 
@@ -20,8 +29,7 @@ final class MacNodeFixtureUITests: XCTestCase {
 
     @MainActor
     func testAccessibilityAudit() throws {
-        let app = XCUIApplication()
-        app.launch()
+        let app = launchFixtureApp()
 
         try app.performAccessibilityAudit()
     }
@@ -40,8 +48,7 @@ final class MacNodeFixtureUITests: XCTestCase {
             }
             try? FileManager.default.removeItem(at: folderURL)
         }
-        let app = XCUIApplication()
-        app.launch()
+        let app = launchFixtureApp()
 
         NSWorkspace.shared.open(folderURL)
         let fileElement = finder.windows.firstMatch.descendants(matching: .any)[fileName].firstMatch
@@ -68,7 +75,7 @@ final class MacNodeFixtureUITests: XCTestCase {
     @MainActor
     func testLaunchPerformance() {
         measure(metrics: [XCTApplicationLaunchMetric()]) {
-            XCUIApplication().launch()
+            launchFixtureApp()
         }
     }
 }
