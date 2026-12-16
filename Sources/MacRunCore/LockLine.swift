@@ -34,7 +34,6 @@ public struct WaitingPlace: Sendable, Equatable {
     /// 1 for the waiter that is first in line.
     public let position: Int
     public let waiterDirectlyAhead: LockWaiter?
-    public let firstCandidate: NamedLock
     public let firstCandidateHolder: LockHolder?
 }
 
@@ -95,12 +94,11 @@ public struct LockLine: Sendable {
             deadline: deadline,
             pollInterval: pollInterval,
             isTurn: isTurn,
-            onWaiting: { firstCandidate, firstCandidateHolder in
+            onWaiting: { _, firstCandidateHolder in
                 try onWaiting(
                     WaitingPlace(
                         position: waitersAhead.count + 1,
                         waiterDirectlyAhead: waitersAhead.last,
-                        firstCandidate: firstCandidate,
                         firstCandidateHolder: firstCandidateHolder))
             }
         )

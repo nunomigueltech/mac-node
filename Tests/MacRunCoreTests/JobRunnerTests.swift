@@ -589,7 +589,7 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
 
         func message(position: Int, ahead: LockWaiter?, holder: LockHolder?) -> String {
             let place = WaitingPlace(
-                position: position, waiterDirectlyAhead: ahead, firstCandidate: build, firstCandidateHolder: holder)
+                position: position, waiterDirectlyAhead: ahead, firstCandidateHolder: holder)
             return JobExecution.waitingMessage(at: place, for: [build])
         }
 
@@ -605,7 +605,7 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
     @Test func waitingMessageJoinsCandidateNamesWithOr() {
         let slots = Resource.simSlots.map { NamedLock(name: $0.rawValue, fileURL: URL(filePath: "/unused")) }
         let place = WaitingPlace(
-            position: 1, waiterDirectlyAhead: nil, firstCandidate: slots[0], firstCandidateHolder: nil)
+            position: 1, waiterDirectlyAhead: nil, firstCandidateHolder: nil)
 
         #expect(JobExecution.waitingMessage(at: place, for: slots) == "Waiting for sim-slot-1 or sim-slot-2: 1st in line…")
     }
@@ -614,7 +614,7 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
     func waitingMessageUsesOrdinals(position: Int, ordinal: String) {
         let build = NamedLock(name: "build", fileURL: URL(filePath: "/unused"))
         let place = WaitingPlace(
-            position: position, waiterDirectlyAhead: nil, firstCandidate: build, firstCandidateHolder: nil)
+            position: position, waiterDirectlyAhead: nil, firstCandidateHolder: nil)
 
         #expect(JobExecution.waitingMessage(at: place, for: [build]) == "Waiting for build: \(ordinal) in line…")
     }

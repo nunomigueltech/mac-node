@@ -315,11 +315,12 @@ struct MacRun {
     private func showStatus() throws -> StatusOutput {
         let lockTable = LockTable(paths: paths)
         let lockLine = LockLine(store: jobStore, now: clock)
-        let resources = try Resource.allCases.map { resource in
+        let waiters = try lockLine.readWaiters(for: Resource.allCases.map(\.rawValue))
+        let resources = Resource.allCases.map { resource in
             ResourceStatus(
                 name: resource.rawValue,
                 holder: LockAcquisition.currentHolder(of: lockTable.lock(for: resource)),
-                waiting: try lockLine.readWaiters(for: [resource.rawValue]))
+                waiting: waiters.filter { $0.lockNames.contains(resource.rawValue) })
         }
         return StatusOutput(
             resources: resources,

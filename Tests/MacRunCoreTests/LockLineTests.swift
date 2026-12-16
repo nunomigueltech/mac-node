@@ -259,6 +259,5 @@ private struct LineFixture {
 
         #expect(reportedPlace?.position == 3)
         #expect(reportedPlace?.waiterDirectlyAhead?.jobID.rawValue == "20231114-221320-bbbbbb")
-        #expect(reportedPlace?.firstCandidate == build)
     }
 }
