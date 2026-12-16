@@ -191,9 +191,11 @@ Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait l
 
 The CI job for a client repo is a reusable workflow, `.github/workflows/mac-app.yml` in this repository. A client repo holds only a short caller, copied from `ci/mac-app.yml` to `.github/workflows/mac.yml`: it owns the triggers, the `paths` lists, the concurrency group, the draft check and the four inputs. The reusable workflow owns the job: the runner label, the matrix, the checkout, the helper script and the steps. Its steps queue their jobs in the same `mac-run` queue as the agents. The `github` context in the reusable workflow is the caller's, so its event conditions follow the caller's triggers.
 
-The inputs, all optional strings that default to empty: `project-subdir` (the folder with the Xcode project or workspace), `scheme`, `package-subdir` (the Swift package folder; empty skips the package tests) and `workspace-file`. This file is public API: an input is renamed or removed only in a new major version.
+The inputs are `project-subdir` (the folder with the Xcode project or workspace), `scheme`, `package-subdir` (the Swift package folder; empty skips the package tests) and `workspace-file`. `scheme` is required; the other three are optional and default to empty. The reusable workflow is public API: an input is renamed or removed only in a new major version.
 
-**Versions.** A caller pins `uses:` to the full commit SHA of a mac-node release, with the tag in a comment: `uses: nunomigueltech/mac-node/.github/workflows/mac-app.yml@<sha> # v1.0.0`. mac-node gets semver tags (`vMAJOR.MINOR.PATCH`) after merges to `main`; there is no moving major tag such as `v1`. To bump, take the SHA of the new tag from the mac-node repository itself: only a tag on `main` counts, and never a SHA from a fork.
+A client repo must belong to the same GitHub account as mac-node: a reusable workflow uses the caller's self-hosted runners only then.
+
+**Versions.** A caller pins `uses:` to the full commit SHA of a mac-node release, with the tag in a comment: `uses: nunomigueltech/mac-node/.github/workflows/mac-app.yml@<sha> # v1.0.0`. mac-node is tagged `vX.Y.Z` after merges to `main`, the first tag following the PR that added this workflow; there is no moving major tag such as `v1`. To bump, take the SHA of the new tag from the mac-node repository itself: only a tag on `main` counts, and never a SHA from a fork.
 
 **Never attach a self-hosted runner to the public mac-node repository.** The Mac's runners serve the private client repos only, and a runner on a public repository would run code from anyone's pull request on the Mac.
 
@@ -219,7 +221,7 @@ Before it copies the checkout, the reusable workflow waits (10 s polls, 20 minut
 
 The caller's `on.paths` lists cannot use expressions: set the literal `apple/**` in both lists to the folder that `project-subdir` names.
 
-To add instance 2, the owner runs these on the Mac, as the admin user (`rhif`), with `<owner>/<repo>` the repository. `gh` must be installed there and logged in with access to the repository's runners. The registration token goes from `gh` through a pipe into the environment of `config.sh` (`ACTIONS_RUNNER_INPUT_TOKEN`), so nobody copies it and it appears in no command line.
+To add instance 2, the owner runs these on the Mac, as the admin user (`rhif`), with `<owner>/<repo>` the client repository (never mac-node). `gh` must be installed there and logged in with access to the repository's runners. The registration token goes from `gh` through a pipe into the environment of `config.sh` (`ACTIONS_RUNNER_INPUT_TOKEN`), so nobody copies it and it appears in no command line.
 
 ```
 sudo -u builder -H rsync -a --exclude=_work --exclude=_diag '--exclude=.runner*' '--exclude=.credentials*' --exclude=.service /Users/builder/actions-runner/ /Users/builder/actions-runner-2/

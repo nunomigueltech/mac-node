@@ -1,15 +1,7 @@
 # Reusable workflow: builds and tests a client app repo on the Mac mini through mac-run. A client repo calls it from a short
-# caller workflow (the template is ci/mac-app.yml) and pins it to a commit SHA of this repository.
+# caller workflow (the template is ci/mac-app.yml). What runs on which event, the versions and the runner rules: README, "CI".
 #
 # This file is public API: an input is renamed or removed only in a new major version.
-# Never attach a self-hosted runner to the public mac-node repository: the Mac's runners serve the private client repos only.
-#
-# The `github` context is the caller's, so the event conditions on the steps below follow the caller's triggers:
-#   push to main, workflow_dispatch   package tests (macOS leg only) and UI tests
-#   pull_request                      UI tests
-#   schedule                          package tests (macOS leg only) and a clean build
-# The plain build runs only on schedule: the UI test job builds the app itself (build-for-testing), so a plain build before it
-# would be a second build of the same code, queued on the same build lock.
 name: mac-app
 
 on:
@@ -18,23 +10,19 @@ on:
       project-subdir:
         description: The folder inside the repository that holds the Xcode project or workspace. Empty when it is the repository root.
         type: string
-        required: false
-        default: ""
       scheme:
         description: The shared scheme to build and test.
         type: string
-        required: false
-        default: ""
+        required: true
       package-subdir:
         description: The folder inside the repository that holds the Swift package. Empty when the repository has none.
         type: string
-        required: false
-        default: ""
       workspace-file:
         description: Optional .xcworkspace to build, relative to the repository root (not to project-subdir). Empty lets mac-run pick the project.
         type: string
-        required: false
-        default: ""
+
+permissions:
+  contents: read
 
 defaults:
   run:
