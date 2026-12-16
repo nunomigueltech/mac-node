@@ -87,7 +87,7 @@ public struct Doctor: Sendable {
         DoctorReport(checks: [
             checkMacIP(), checkBuildVolume(), checkFolders(), checkConsoleUser(), checkScreenAwake(),
             checkDisplay(), checkAutomationMode(), checkWifi(), checkXcode(), checkIOSRuntime(),
-            checkSimulators(), checkInstalledTools(), checkMacUIPermissions(), checkAuthorizedKey(),
+            checkSimulators(), checkInstalledTools(), checkMacUIPermissions(), checkXcodeDiskAccess(), checkAuthorizedKey(),
             checkSSDTemperature(), checkMemoryPressure(), checkFreeDisk(), checkInternalDisk(), checkDesktop(), checkLastCleanup(), checkDrain(),
         ])
     }
@@ -273,6 +273,15 @@ public struct Doctor: Sendable {
             name: "macui-permissions",
             passDetail: "macui has Accessibility and Screen Recording, is its own responsible process, is \(signatureDescription) and has not asked for file access\(reminderDescription)",
             problems: problems)
+    }
+
+    private func checkXcodeDiskAccess() -> DoctorCheck {
+        let problems = gathering {
+            let selectedPath = try? DoctorProbe.readText("/usr/bin/xcode-select", ["-p"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let clients = [DoctorProbe.xcodeBundleID] + (selectedPath.flatMap(DoctorEvaluation.xcodeAppPath(inSelectedPath:)).map { [$0] } ?? [])
+            return DoctorEvaluation.evaluateXcodeDiskAccess(try DoctorProbe.readTCCEntries(ofAnyOf: clients))
+        }
+        return DoctorCheck(name: "xcode-disk-access", passDetail: "Xcode has Full Disk Access", problems: problems)
     }
 
     private func checkAuthorizedKey() -> DoctorCheck {
@@ -610,6 +619,25 @@ enum DoctorEvaluation {
             .warn(
                 "macui is signed ad hoc, so macOS ties its grants to this exact build",
                 fix: "Approve macui again after every install, or install a macui signed with a Developer ID (make dist SIGN_IDENTITY=\"...\", see the README) to approve it once.")
+        ]
+    }
+
+    /// The `.app` folder inside the path `xcode-select -p` prints; nil for the Command Line Tools.
+    static func xcodeAppPath(inSelectedPath selectedPath: String) -> String? {
+        let components = selectedPath.components(separatedBy: "/")
+        guard let appIndex = components.firstIndex(where: { $0.hasSuffix(".app") }) else { return nil }
+        return components[...appIndex].joined(separator: "/")
+    }
+
+    /// `xctest` runs for package and unit tests and macOS charges its access to `/Volumes/Build` to Xcode. A missing row
+    /// is only a warning: the per-user Removable Volumes grant is in builder's own TCC database, which is not readable here.
+    static func evaluateXcodeDiskAccess(_ xcodeEntries: [TCCEntry]) -> [DoctorProblem] {
+        let isAllowed = xcodeEntries.contains { $0.service == DoctorProbe.allFilesService && $0.authValue == DoctorProbe.allowedAuthValue }
+        guard !isAllowed else { return [] }
+        return [
+            .warn(
+                "the system TCC database has no Full Disk Access row for Xcode; macOS package and unit tests may stop at a removable-volume prompt on \(Doctor.buildVolumePath)",
+                fix: "System Settings › Privacy & Security › Full Disk Access: add /Applications/Xcode.app and switch it on; without it macOS package and unit tests can stop at a removable-volume prompt")
         ]
     }
 

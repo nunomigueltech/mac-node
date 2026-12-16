@@ -30,6 +30,7 @@ it("macResultsAttachesReadablePreviewsAsImagesAndSkipsMissingOnes", async () => 
     job_id: jobId,
     workspace_id: workspaceId,
     state: "failed",
+    message: "A system dialog is on the desktop",
     results_directory: "dir",
     summary: {
       failures: [], build_errors: [], log_excerpt: [], failure_screenshots: [],
@@ -56,7 +57,8 @@ it("macResultsAttachesReadablePreviewsAsImagesAndSkipsMissingOnes", async () => 
   assert.deepEqual(content.map((block) => block.type), ["text", "image"]);
   assert.equal(content[1]?.data, jpegBase64);
   assert.equal(content[1]?.mimeType, "image/jpeg");
-  const structured = response.structuredContent as { failure_previews: string[] };
+  const structured = response.structuredContent as { failure_previews: string[]; message: string };
+  assert.equal(structured.message, "A system dialog is on the desktop");
   assert.equal(structured.failure_previews.length, 2);
   await client.close();
 });

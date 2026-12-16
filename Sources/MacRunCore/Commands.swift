@@ -228,9 +228,15 @@ struct MacRun {
     private func reportFollowedJobEnd(_ id: JobID, _ status: JobStatus) -> Int32 {
         let exitCode = status.exitCode ?? status.outcome?.exitCode ?? JobOutcome.error.exitCode
         let outcomeName = status.outcome?.rawValue ?? "unknown"
-        let line = "mac-run: job \(id) \(status.state.rawValue): \(outcomeName) (exit \(exitCode))\n"
+        let line = Self.followedJobEndLine(id, status, outcomeName: outcomeName, exitCode: exitCode)
         FileHandle.standardError.write(Data(line.utf8))
         return exitCode
+    }
+
+    /// The message is the job's final one, which says why a job ended with `error` (for example a system dialog).
+    static func followedJobEndLine(_ id: JobID, _ status: JobStatus, outcomeName: String, exitCode: Int32) -> String {
+        let message = status.message.isEmpty ? "" : ": \(status.message)"
+        return "mac-run: job \(id) \(status.state.rawValue): \(outcomeName) (exit \(exitCode))\(message)\n"
     }
 
     // MARK: results
@@ -239,7 +245,7 @@ struct MacRun {
         let status = try jobStore.readStatus(id, now: clock())
         var output = ResultsOutput(
             jobID: id.rawValue, workspaceID: try jobStore.readRequest(id).workspaceID, state: status.state, outcome: status.outcome, exitCode: status.exitCode,
-            resultsDirectory: nil, summary: nil
+            message: status.message, resultsDirectory: nil, summary: nil
         )
         guard status.state.isTerminal, let result = try jobStore.readResult(id) else { return output }
 
@@ -568,6 +574,7 @@ struct ResultsOutput: Encodable {
     let state: JobState
     let outcome: JobOutcome?
     let exitCode: Int32?
+    let message: String
     var resultsDirectory: String?
     var summary: ResultSummary?
 
@@ -578,6 +585,7 @@ struct ResultsOutput: Encodable {
         try container.encode(state, forKey: .state)
         try container.encodeIfPresent(outcome, forKey: .outcome)
         try container.encodeIfPresent(exitCode, forKey: .exitCode)
+        try container.encode(message, forKey: .message)
         try container.encodeIfPresent(resultsDirectory, forKey: .resultsDirectory)
         try container.encode(summary, forKey: .summary)  // null when absent, never omitted
     }
@@ -585,7 +593,7 @@ struct ResultsOutput: Encodable {
     private enum CodingKeys: String, CodingKey {
         case jobID = "job_id"
         case workspaceID = "workspace_id"
-        case state, outcome
+        case state, outcome, message
         case exitCode = "exit_code"
         case resultsDirectory = "results_directory"
         case summary
