@@ -1,18 +1,26 @@
-# Template for a client repo: copy it to .github/workflows/mac.yml and set the three values under env.
+# Template for a client repo: copy it to .github/workflows/mac.yml and set the values under env and the two `paths` lists.
 #
 # Every heavy step goes through mac-run on the Mac mini, so CI shares one queue with the agents.
-# The runner must live on the Mac's internal disk (/Users/builder/actions-runner), and the steps reach mac-run over ssh to
-# localhost: ssh alias mac-node-local, configured in ~/.ssh/mac_node_local.config. Before the first run the owner runs
-# `sudo install/mac.sh authorize-runner` on the Mac. Why: the README section "CI".
-#   push                 package tests and builds
-#   pull_request         macOS UI tests and iOS simulator UI tests
-#   schedule (04:30)     a clean build, an hour after the 03:00 cleanup wipes the CI build folders
+# The runners must live on the Mac's internal disk (/Users/builder/actions-runner, -2, ...), and the steps reach mac-run over
+# ssh to localhost: ssh alias mac-node-local, configured in ~/.ssh/mac_node_local.config. Before the first run the owner runs
+# `sudo install/mac.sh authorize-runner` on the Mac, once for all runners. Why, and how to add a runner: the README section "CI".
+# The job is a matrix of two platforms, so macOS and iOS run at the same time on separate runners.
+#   push to main         package tests (macOS leg only), builds and UI tests, when the push changes the app folder or this file
+#   pull_request         UI tests, for ready PRs that change the app folder or this file
+#                        (draft PRs are skipped; marking a PR ready for review starts the run)
+#   schedule (04:30)     package tests and a clean build, an hour after the 03:00 cleanup wipes the CI build folders
 #   workflow_dispatch    all of them
 name: mac
 
 on:
   push:
+    branches: [main]
+    # Literal paths: `on.paths` cannot use expressions. Set the first to the folder named by PROJECT_SUBDIR.
+    paths: ['apple/**', '.github/workflows/mac.yml']
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+    # The same list as under push.
+    paths: ['apple/**', '.github/workflows/mac.yml']
   schedule:
     - cron: "30 4 * * *"
   workflow_dispatch:
@@ -25,7 +33,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: mac-${{ github.workflow }}-${{ github.ref }}
+  # A run for a draft is skipped, and must not cancel the run of the same PR once it is ready.
+  group: mac-${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.draft && 'draft' || 'ready' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -38,8 +47,17 @@ env:
 
 jobs:
   mac:
+    name: mac (${{ matrix.platform }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, mac-builder]
     timeout-minutes: 90
+    strategy:
+      # One failing platform must not cancel or hide the other.
+      fail-fast: false
+      matrix:
+        platform: [macos, ios-sim]
+    env:
+      PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -109,37 +127,23 @@ jobs:
           prepare_workspace
           echo "WORKSPACE_ID=$workspace_id" >> "$GITHUB_ENV"
       - name: Package tests
-        if: github.event_name != 'pull_request' && env.PACKAGE_SUBDIR != ''
+        if: matrix.platform == 'macos' && github.event_name != 'pull_request' && env.PACKAGE_SUBDIR != ''
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/mac-ci.sh"
           workspace_id=$WORKSPACE_ID
           run_job --action test --kind package --platform macos --subdir "$PACKAGE_SUBDIR"
-      - name: Build for macOS
+      - name: Build for ${{ matrix.platform }}
         if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/mac-ci.sh"
           workspace_id=$WORKSPACE_ID
-          run_job --action build --platform macos --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"}
-      - name: Build for the iOS simulator
-        if: github.event_name != 'pull_request'
+          run_job --action build --platform "$PLATFORM" --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"}
+      - name: UI tests on ${{ matrix.platform }}
+        if: github.event_name != 'schedule'
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/mac-ci.sh"
           workspace_id=$WORKSPACE_ID
-          run_job --action build --platform ios-sim --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"}
-      - name: macOS UI tests
-        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/mac-ci.sh"
-          workspace_id=$WORKSPACE_ID
-          run_job --action test --kind ui --platform macos --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"}
-      - name: iOS simulator UI tests
-        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/mac-ci.sh"
-          workspace_id=$WORKSPACE_ID
-          run_job --action test --kind ui --platform ios-sim --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"}
+          run_job --action test --kind ui --platform "$PLATFORM" --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"}
