@@ -193,19 +193,23 @@ public struct JobStatus: Codable, Sendable, Equatable {
     public var updatedAt: Date
     public var outcome: JobOutcome?
     public var exitCode: Int32?
+    /// The names of the locks the job waits for; set only in state `waiting_for_lock`.
+    public var waitingFor: [String]?
 
     public init(
         state: JobState,
         message: String,
         updatedAt: Date,
         outcome: JobOutcome? = nil,
-        exitCode: Int32? = nil
+        exitCode: Int32? = nil,
+        waitingFor: [String]? = nil
     ) {
         self.state = state
         self.message = message
         self.updatedAt = updatedAt
         self.outcome = outcome
         self.exitCode = exitCode
+        self.waitingFor = waitingFor
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -214,6 +218,7 @@ public struct JobStatus: Codable, Sendable, Equatable {
         case updatedAt = "updated_at"
         case outcome
         case exitCode = "exit_code"
+        case waitingFor = "waiting_for"
     }
 }
 

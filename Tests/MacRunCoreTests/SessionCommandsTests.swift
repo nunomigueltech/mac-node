@@ -546,9 +546,15 @@ struct SessionStatusCommandTests {
     @Test func aJobWaitingForMacDesktopNamesTheSessionHolder() {
         let holder = LockHolder(sessionID: sessionText, client: .agent, since: now)
 
-        let message = JobExecution.waitingMessage(lockName: "mac-desktop", holder: holder)
+        let place = WaitingPlace(
+            position: 1, waiterDirectlyAhead: nil,
+            firstCandidate: NamedLock(name: "mac-desktop", fileURL: URL(filePath: "/unused")),
+            firstCandidateHolder: holder)
+        let candidates = [place.firstCandidate]
 
-        #expect(message.hasPrefix("Waiting for mac-desktop: agent session \(sessionText) since "))
+        let message = JobExecution.waitingMessage(at: place, for: candidates)
+
+        #expect(message.hasPrefix("Waiting for mac-desktop: 1st in line; held by agent session \(sessionText) since "))
     }
 }
 

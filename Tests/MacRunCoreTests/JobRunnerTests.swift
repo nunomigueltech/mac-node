@@ -406,7 +406,7 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         #expect(status.outcome == .lockTimeout)
         #expect(status.message.hasPrefix("Gave up after 1 s waiting for build: held by ci job 20250101-000000-aaaaaa"))
         let log = try harness.log(of: id)
-        #expect(log.contains("[mac-run] Waiting for build: ci job 20250101-000000-aaaaaa since "))
+        #expect(log.contains("[mac-run] Waiting for build: 1st in line; held by ci job 20250101-000000-aaaaaa since "))
     }
 
     @Test func buildLockIsReleasedBeforeTheDesktopLockIsTaken() throws {
@@ -581,14 +581,42 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         #expect(harness.tools.remainingCopies.isEmpty)
     }
 
-    @Test func waitingMessageNamesTheHolderOrJustTheLock() {
+    @Test func waitingMessageNamesPlaceAheadWaiterAndHolder() {
         let holder = LockHolder(jobID: "20250101-000000-aaaaaa", client: .agent, since: Date())
+        let waiterAhead = LockWaiter(
+            jobID: JobID(validating: "20250101-000001-bbbbbb")!, client: .ci, submittedAt: Date(), lockNames: ["build"])
+        let build = NamedLock(name: "build", fileURL: URL(filePath: "/unused"))
 
-        let withHolder = JobExecution.waitingMessage(lockName: "build", holder: holder)
+        func message(position: Int, ahead: LockWaiter?, holder: LockHolder?) -> String {
+            let place = WaitingPlace(
+                position: position, waiterDirectlyAhead: ahead, firstCandidate: build, firstCandidateHolder: holder)
+            return JobExecution.waitingMessage(at: place, for: [build])
+        }
 
-        #expect(withHolder.hasPrefix("Waiting for build: agent job 20250101-000000-aaaaaa since "))
-        #expect(withHolder.hasSuffix("…"))
-        #expect(JobExecution.waitingMessage(lockName: "build", holder: nil) == "Waiting for build…")
+        let first = message(position: 1, ahead: nil, holder: holder)
+        #expect(first.hasPrefix("Waiting for build: 1st in line; held by agent job 20250101-000000-aaaaaa since "))
+        #expect(first.hasSuffix("…"))
+        #expect(
+            message(position: 3, ahead: waiterAhead, holder: nil)
+                == "Waiting for build: 3rd in line, behind ci job 20250101-000001-bbbbbb…")
+        #expect(message(position: 2, ahead: waiterAhead, holder: holder).contains("2nd in line, behind ci job 20250101-000001-bbbbbb; held by agent job"))
+    }
+
+    @Test func waitingMessageJoinsCandidateNamesWithOr() {
+        let slots = Resource.simSlots.map { NamedLock(name: $0.rawValue, fileURL: URL(filePath: "/unused")) }
+        let place = WaitingPlace(
+            position: 1, waiterDirectlyAhead: nil, firstCandidate: slots[0], firstCandidateHolder: nil)
+
+        #expect(JobExecution.waitingMessage(at: place, for: slots) == "Waiting for sim-slot-1 or sim-slot-2: 1st in line…")
+    }
+
+    @Test(arguments: [(1, "1st"), (2, "2nd"), (3, "3rd"), (4, "4th"), (11, "11th"), (12, "12th"), (13, "13th"), (21, "21st"), (22, "22nd"), (101, "101st"), (111, "111th")])
+    func waitingMessageUsesOrdinals(position: Int, ordinal: String) {
+        let build = NamedLock(name: "build", fileURL: URL(filePath: "/unused"))
+        let place = WaitingPlace(
+            position: position, waiterDirectlyAhead: nil, firstCandidate: build, firstCandidateHolder: nil)
+
+        #expect(JobExecution.waitingMessage(at: place, for: [build]) == "Waiting for build: \(ordinal) in line…")
     }
 
     @Test func userFacingDescriptionsPreferTheErrorsOwnWording() {

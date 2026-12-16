@@ -113,6 +113,20 @@ private func jsonObject(at file: URL) throws -> [String: Any] {
         #expect(Set(status.keys) == ["state", "message", "updated_at"])
     }
 
+    @Test func waitingForIsEncodedOnlyWhenSet() throws {
+        let (store, root) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = try makeJob(in: store)
+        let waiting = JobStatus(
+            state: .waitingForLock, message: "Waiting", updatedAt: submittedAt, waitingFor: ["sim-slot-1", "sim-slot-2"])
+
+        try store.writeStatus(waiting, for: id)
+        #expect(try jsonObject(at: store.files(for: id).status)["waiting_for"] as? [String] == ["sim-slot-1", "sim-slot-2"])
+
+        try store.writeStatus(JobStatus(state: .building, message: "Building", updatedAt: submittedAt), for: id)
+        #expect(try jsonObject(at: store.files(for: id).status)["waiting_for"] == nil)
+    }
+
     @Test func readingUnknownJobThrowsNotFound() throws {
         let (store, root) = try makeStore()
         defer { try? FileManager.default.removeItem(at: root) }

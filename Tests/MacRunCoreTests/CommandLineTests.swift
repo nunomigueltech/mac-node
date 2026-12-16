@@ -456,12 +456,14 @@ private struct Fixture {
         try #require(json(["workspace-init", "--source-path", sourcePath])["workspace_id"] as? String)
     }
 
-    func createJob(workspace: String = workspaceID, log: String = "") throws -> JobID {
+    func createJob(
+        workspace: String = workspaceID, log: String = "", client: ClientKind = .ci, submittedAt: Date = fixedNow
+    ) throws -> JobID {
         let store = JobStore(paths: paths)
         let request = JobRequest(
             workspaceID: workspace, action: .test, platform: .macos, kind: .unit, subdir: nil,
             workspaceFile: nil, project: nil, scheme: nil, device: nil, only: [], includePerformance: false,
-            client: .ci, lockWaitSeconds: 60, submittedAt: fixedNow)
+            client: client, lockWaitSeconds: 60, submittedAt: submittedAt)
         let id = try store.create(request, now: fixedNow)
         for line in log.split(separator: "\n") { try store.appendLog(String(line), to: id) }
         return id
@@ -977,6 +979,43 @@ struct CancelCommandTests {
 }
 
 struct StatusCommandTests {
+    @Test func listsTheWaitersOfEachResourceInLineOrder() throws {
+        let fixture = try Fixture()
+        let store = JobStore(paths: fixture.paths)
+        let laterAgentID = try fixture.createJob(client: .agent, submittedAt: fixedNow + 5)
+        let ciID = try fixture.createJob(client: .ci, submittedAt: fixedNow + 10)
+        let earlierAgentID = try fixture.createJob(client: .agent, submittedAt: fixedNow)
+        let otherResourceID = try fixture.createJob(client: .agent, submittedAt: fixedNow)
+        var runnerLocks: [HeldLock] = []
+        defer { runnerLocks.forEach { $0.release() } }
+        for (id, waitedNames) in [
+            (laterAgentID, ["sim-slot-1", "sim-slot-2"]), (ciID, ["sim-slot-1", "sim-slot-2"]),
+            (earlierAgentID, ["sim-slot-1", "sim-slot-2"]), (otherResourceID, ["build"]),
+        ] {
+            try store.writeStatus(
+                JobStatus(state: .waitingForLock, message: "Waiting", updatedAt: fixedNow, waitingFor: waitedNames),
+                for: id)
+            runnerLocks.append(try #require(try LockAcquisition.tryAcquire(store.runnerLock(for: id), holder: nil)))
+        }
+
+        let resources = try #require(try fixture.json(["status"])["resources"] as? [[String: Any]])
+
+        func waitingJobIDs(of resourceName: String) throws -> [String?] {
+            let resource = try #require(resources.first { $0["name"] as? String == resourceName })
+            let waiting = try #require(resource["waiting"] as? [[String: Any]])
+            return waiting.map { $0["job_id"] as? String }
+        }
+        let expectedSlotLine = [ciID, earlierAgentID, laterAgentID].map(\.rawValue)
+        #expect(try waitingJobIDs(of: "sim-slot-1") == expectedSlotLine)
+        #expect(try waitingJobIDs(of: "sim-slot-2") == expectedSlotLine)
+        #expect(try waitingJobIDs(of: "build") == [otherResourceID.rawValue])
+        #expect(try waitingJobIDs(of: "mac-desktop").isEmpty)
+        let slotOne = try #require(resources.first { $0["name"] as? String == "sim-slot-1" })
+        let firstWaiting = try #require(slotOne["waiting"] as? [[String: Any]])
+        #expect(firstWaiting[0]["client"] as? String == "ci")
+        #expect(firstWaiting[0]["submitted_at"] as? String == "2023-11-14T22:13:30Z")
+    }
+
     @Test func listsResourcesHoldersQueuedJobsAndDisk() throws {
         let fixture = try Fixture()
         let queuedID = try fixture.createJob()

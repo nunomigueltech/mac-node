@@ -314,8 +314,12 @@ struct MacRun {
 
     private func showStatus() throws -> StatusOutput {
         let lockTable = LockTable(paths: paths)
-        let resources = Resource.allCases.map { resource in
-            ResourceStatus(name: resource.rawValue, holder: LockAcquisition.currentHolder(of: lockTable.lock(for: resource)))
+        let lockLine = LockLine(store: jobStore, now: clock)
+        let resources = try Resource.allCases.map { resource in
+            ResourceStatus(
+                name: resource.rawValue,
+                holder: LockAcquisition.currentHolder(of: lockTable.lock(for: resource)),
+                waiting: try lockLine.readWaiters(for: [resource.rawValue]))
         }
         return StatusOutput(
             resources: resources,
@@ -620,15 +624,17 @@ struct CancelOutput: Encodable {
 struct ResourceStatus: Encodable {
     let name: String
     let holder: LockHolder?
+    let waiting: [LockWaiter]
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(name, forKey: .name)
         try container.encode(holder, forKey: .holder)  // null when free, never omitted
+        try container.encode(waiting, forKey: .waiting)  // empty when nobody waits, never omitted
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, holder
+        case name, holder, waiting
     }
 }
 
