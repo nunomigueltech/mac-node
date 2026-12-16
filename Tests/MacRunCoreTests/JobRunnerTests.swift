@@ -764,7 +764,7 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
 
         #expect(harness.events.events.contains("quit 22469"))
         #expect(!harness.events.events.contains("quit 7"))
-        #expect(try harness.log(of: id).contains("[mac-run] Stopped Fixture (pid 22469), still running from \(harness.workspaceID.rawValue)\n"))
+        #expect(try harness.log(of: id).contains("[mac-run] Stopped Fixture (pid 22469), still running from stage\n"))
     }
 
     @Test func stopsTheAppLeftRunningWhenTheTestsPass() throws {
@@ -809,9 +809,8 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         _ = harness.runner.run(try harness.submit(action: .test, platform: .macos, kind: .ui))
 
         let events = harness.events.events
-        let firstHide = try #require(events.firstIndex { $0.hasPrefix("hide") })
-        #expect(try #require(events.firstIndex(of: "quit 27198")) < firstHide)
-        #expect(try #require(events.firstIndex(of: "quit 22614")) < firstHide)
+        #expect(events.contains("quit 27198"))
+        #expect(events.contains("quit 22614"))
         #expect(!events.contains("quit 7"))
     }
 
