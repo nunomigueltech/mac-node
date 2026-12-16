@@ -70,12 +70,23 @@ const cancelDeadlineMs = 30_000;
 const giveUpAfterUnreachableMs = 10 * 60_000;
 const maintenanceDeadlineMs = 120_000;
 const drainPollIntervalMs = 30_000;
+const waitFreePollIntervalMs = 15_000;
+const defaultWaitFreeTimeoutSeconds = 1200;
+const maxWaitFreeTimeoutSeconds = 7200;
 
 const platforms = ["macos", "ios-sim"] as const;
 const testKinds = ["package", "unit", "ui", "all"] as const;
+const sessionTargets = ["mac", "ios"] as const;
+type SessionTarget = (typeof sessionTargets)[number];
+/** The resources a UI session of each target takes: any one free one lets it start. */
+const sessionResourceNames: Record<SessionTarget, readonly string[]> = {
+  mac: ["mac-desktop"],
+  ios: ["sim-slot-1", "sim-slot-2"],
+};
 
 const usage = `Usage:
   mac-test status
+  mac-test wait-free mac|ios [--timeout SECONDS]
   mac-test build <path> --platform macos|ios-sim [--scheme S] [--device D]
   mac-test test <path> --kind package|unit|ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]... [--test-timeout SECONDS]
   mac-test gc [--dry-run] [--nightly | --weekly]
@@ -87,6 +98,8 @@ const usage = `Usage:
 --device (ios-sim): iphone (default), ipad, or a simulator model name such as "iPhone 16e"; each run uses its own copy, deleted afterwards.
 --test-timeout (ui and all): time limit of each UI test in seconds, 1 to 600, default 300; a test that runs longer fails by name.
 
+wait-free waits until a UI session could start: mac-desktop is free (mac) or a simulator slot is free (ios). It checks every 15 s and reserves nothing, so another job may take the resource first. --timeout: 1 to 7200 seconds, default 1200. It exits 0 when free, 3 when still busy at the timeout, 4 when the Mac was unreachable at the last check.
+
 gc deletes old workspaces, results and build folders on the Mac; --dry-run lists what it would do. drain stops new jobs and waits until the Mac can be updated or restarted; drain --resume accepts jobs again. reap ends sessions whose keeper died and removes stale simulator copies. doctor checks the VM and the Mac and prints a fix for each problem.
 
 Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait limit, 4 Mac unreachable,
@@ -97,6 +110,7 @@ class UsageError extends Error {}
 type Command =
   | { name: "help" }
   | { name: "status" }
+  | { name: "wait-free"; target: SessionTarget; timeoutSeconds: number }
   | { name: "gc"; request: CleanupRequest }
   | { name: "drain"; isResume: boolean }
   | { name: "reap" }
@@ -140,6 +154,25 @@ function parseTestTimeoutSeconds(text: string | undefined): number | undefined {
   return seconds;
 }
 
+function parseSessionTarget(text: string | undefined): SessionTarget {
+  const target = sessionTargets.find((candidate) => candidate === text);
+  if (target === undefined) {
+    throw new UsageError(`wait-free needs a target: ${sessionTargets.join(" or ")}`);
+  }
+  return target;
+}
+
+function parseWaitFreeTimeoutSeconds(text: string | undefined): number {
+  if (text === undefined) {
+    return defaultWaitFreeTimeoutSeconds;
+  }
+  const seconds = Number(text);
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > maxWaitFreeTimeoutSeconds) {
+    throw new UsageError(`--timeout must be a whole number of seconds from 1 to ${maxWaitFreeTimeoutSeconds}`);
+  }
+  return seconds;
+}
+
 function parseCommand(args: string[]): Command {
   const [commandName, ...rest] = args;
   switch (commandName) {
@@ -149,6 +182,14 @@ function parseCommand(args: string[]): Command {
     case "status":
       parseOptions(rest, {}, 0);
       return { name: "status" };
+    case "wait-free": {
+      const { values, positionals } = parseOptions(rest, { timeout: { type: "string" } }, 1, "target");
+      return {
+        name: "wait-free",
+        target: parseSessionTarget(positionals[0]),
+        timeoutSeconds: parseWaitFreeTimeoutSeconds(values.timeout),
+      };
+    }
     case "gc": {
       const { values } = parseOptions(rest, gcOptions, 0);
       if (values.nightly && values.weekly) {
@@ -196,6 +237,7 @@ function parseOptions<Options extends NonNullable<Parameters<typeof parseArgs>[0
   args: string[],
   options: Options,
   positionalCount: number,
+  positionalName = "path",
 ) {
   let parsed;
   try {
@@ -205,7 +247,7 @@ function parseOptions<Options extends NonNullable<Parameters<typeof parseArgs>[0
   }
   if (parsed.positionals.length !== positionalCount) {
     throw new UsageError(
-      positionalCount === 0 ? `unexpected argument '${parsed.positionals[0]}'` : "expected exactly one <path>",
+      positionalCount === 0 ? `unexpected argument '${parsed.positionals[0]}'` : `expected exactly one <${positionalName}>`,
     );
   }
   return parsed;
@@ -231,6 +273,8 @@ export async function runCli(args: string[], io: CliIo): Promise<number> {
         return 0;
       case "status":
         return await printStatus(io);
+      case "wait-free":
+        return await waitUntilSessionCouldStart(command.target, command.timeoutSeconds, io);
       case "job":
         return await runJob(command.request, io);
       case "gc":
@@ -289,10 +333,12 @@ function describeHolder(holder: NonNullable<ResourceStatus["holder"]>): string {
   return `${holder.client} ${owner} since ${formatLocalTime(Date.parse(holder.since), false)}`;
 }
 
+function describeResource({ name, holder }: ResourceStatus): string {
+  return holder === null ? `${name}: free` : `${name}: ${describeHolder(holder)}`;
+}
+
 function printStatusSummary(status: StatusResult, io: CliIo): void {
-  for (const { name, holder } of status.resources) {
-    io.out(holder === null ? `${name}: free` : `${name}: ${describeHolder(holder)}`);
-  }
+  status.resources.forEach((resource) => io.out(describeResource(resource)));
   io.out(`Queue: ${status.jobs.length} ${status.jobs.length === 1 ? "job" : "jobs"}`);
   for (const job of status.jobs) {
     io.out(`  ${job.job_id} ${job.state}: ${job.message}`);
@@ -326,6 +372,61 @@ function formatBytes(bytes: number): string {
     unitIndex++;
   }
   return unitIndex === 0 ? `${value} B` : `${value.toFixed(1)} ${byteUnits[unitIndex]}`;
+}
+
+/**
+ * Checks the Mac's status every 15 s until a resource the target's sessions take is free. An unreachable Mac
+ * counts as busy until the timeout; the exit code then says which of the two the last check saw.
+ */
+async function waitUntilSessionCouldStart(target: SessionTarget, timeoutSeconds: number, io: CliIo): Promise<number> {
+  const { node } = io;
+  const deadlineMs = node.now() + timeoutSeconds * 1000;
+  let lastHoldersLine = "";
+  let isMacUnreachable = false;
+
+  while (true) {
+    try {
+      const resources = findSessionResources(await readMacStatus(node), target);
+      isMacUnreachable = false;
+      const freeResource = resources.find((resource) => resource.holder === null);
+      if (freeResource !== undefined) {
+        io.out(`${freeResource.name} is free`);
+        return 0;
+      }
+      const holdersLine = resources.map(describeResource).join("; ");
+      if (holdersLine !== lastHoldersLine) {
+        lastHoldersLine = holdersLine;
+        io.out(`${formatLocalTime(node.now())} ${holdersLine}`);
+      }
+    } catch (error) {
+      if (!(error instanceof MacUnreachableError)) {
+        throw error;
+      }
+      if (!isMacUnreachable) {
+        io.err(`Mac unreachable (${error.reason}), retrying`);
+      }
+      isMacUnreachable = true;
+    }
+
+    const millisecondsLeft = deadlineMs - node.now();
+    if (millisecondsLeft <= 0) {
+      io.err(`Still ${isMacUnreachable ? "unreachable" : "busy"} after ${timeoutSeconds} s`);
+      return isMacUnreachable ? exitCodeUnreachable : exitCodeBusy;
+    }
+    const pause = node.sleep(Math.min(waitFreePollIntervalMs, millisecondsLeft));
+    if ((await raceInterrupt(pause, io.interrupted)) === interrupted) {
+      return exitCodeInterrupted;
+    }
+  }
+}
+
+function findSessionResources(status: StatusResult, target: SessionTarget): ResourceStatus[] {
+  const names = sessionResourceNames[target];
+  const resources = status.resources.filter((resource) => names.includes(resource.name));
+  if (resources.length === 0) {
+    throw new Error(`The Mac's status lists none of ${names.join(", ")}`);
+  }
+  return resources;
 }
 
 async function runGc(request: CleanupRequest, io: CliIo): Promise<number> {

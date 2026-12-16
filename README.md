@@ -171,6 +171,7 @@ Only paths under `~/.paseo/worktrees`, `~/dev` and `~/projects` are synced. The 
 
 ```
 mac-test status
+mac-test wait-free mac|ios [--timeout SECONDS]
 mac-test build <path> --platform macos|ios-sim [--scheme S] [--device D]
 mac-test test <path> --kind package|unit|ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]... [--test-timeout SECONDS]
 mac-test gc [--dry-run] [--nightly | --weekly]
@@ -180,6 +181,8 @@ mac-test doctor [--interactive]
 ```
 
 Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait limit (jobs wait up to 20 minutes for a lock), 4 Mac unreachable, 5 cancelled, 64 usage error, 65 invalid input, 70 error, 130 interrupted. For `doctor`: 0 when no check fails, 1 when one fails, 4 when the Mac is unreachable. Results are copied to `~/screenshots/mac-test/<workspace-id>/<job-id>/`.
+
+`wait-free` lets an agent wait for a UI session without polling from its conversation: run in the background, it checks `status` every 15 s and exits 0 as soon as `mac-desktop` (`mac`) or a simulator slot (`ios`) is free, 3 when still busy after `--timeout` (default 1200 s, at most 7200), and 4 when the Mac was unreachable at the last check. It reserves nothing: a job waiting for the same resource may take it first, so the agent then waits again.
 
 ### CI
 
