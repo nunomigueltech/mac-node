@@ -585,6 +585,35 @@ private func skippedPaths(_ report: GarbageCollectionReport) -> [String] {
     }
 }
 
+@Suite struct FreeDiskReadingTests {
+    @Test func usesTheImportantUsageReadingWhenItIsPositive() {
+        let freeBytes = GarbageCollector.chooseFreeDiskBytes(
+            importantUsageBytes: 990 * gigabyte, plainBytes: 101 * gigabyte)
+
+        #expect(freeBytes == 990 * gigabyte)
+    }
+
+    @Test func usesThePlainReadingWhenTheImportantUsageReadingIsZero() {
+        let freeBytes = GarbageCollector.chooseFreeDiskBytes(importantUsageBytes: 0, plainBytes: 101 * gigabyte)
+
+        #expect(freeBytes == 101 * gigabyte)
+    }
+
+    @Test func usesThePlainReadingWhenTheImportantUsageReadingIsMissing() {
+        let freeBytes = GarbageCollector.chooseFreeDiskBytes(importantUsageBytes: nil, plainBytes: 101 * gigabyte)
+
+        #expect(freeBytes == 101 * gigabyte)
+    }
+
+    @Test func reportsNothingWhenNeitherReadingIsAvailable() {
+        #expect(GarbageCollector.chooseFreeDiskBytes(importantUsageBytes: nil, plainBytes: nil) == nil)
+    }
+
+    @Test func keepsAGenuineZeroFromThePlainReading() {
+        #expect(GarbageCollector.chooseFreeDiskBytes(importantUsageBytes: 0, plainBytes: 0) == 0)
+    }
+}
+
 @Suite struct GarbageCollectorDryRunTests {
     /// Every path under `directory` with what it holds: file contents, a link's destination, or a marker for folders.
     private func describeTree(at directory: URL, excluding excludedPath: String) throws -> [String: String] {

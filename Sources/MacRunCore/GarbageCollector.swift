@@ -73,13 +73,26 @@ public struct GarbageCollector: Sendable {
     }
 
     /// The space the volume of `directory` can give to important work, as Finder shows it.
+    ///
+    /// macOS answers the important-usage key with 0, not an error, to a process without a GUI login
+    /// session, such as the admin user over SSH. Then the plain free space (what `df` shows) is used.
     public static func readFreeDiskBytes(of directory: URL) throws -> Int {
-        let key = URLResourceKey.volumeAvailableCapacityForImportantUsageKey
-        let capacity = try directory.resourceValues(forKeys: [key]).volumeAvailableCapacityForImportantUsage
-        guard let capacity else {
+        let values = try directory.resourceValues(forKeys: [
+            .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey,
+        ])
+        let importantUsageBytes = values.volumeAvailableCapacityForImportantUsage.map { Int($0) }
+        let freeBytes = Self.chooseFreeDiskBytes(
+            importantUsageBytes: importantUsageBytes, plainBytes: values.volumeAvailableCapacity)
+        guard let freeBytes else {
             throw CommandLineError.internalFailure("Cannot read the free disk space of \(directory.path)")
         }
-        return Int(capacity)
+        return freeBytes
+    }
+
+    /// The important-usage reading when it is positive, else the plain one; nil when neither can be read.
+    static func chooseFreeDiskBytes(importantUsageBytes: Int?, plainBytes: Int?) -> Int? {
+        if let importantUsageBytes, importantUsageBytes > 0 { return importantUsageBytes }
+        return plainBytes ?? importantUsageBytes
     }
 
     /// The part of a `gc.log` summary line that doctor looks for, for example `schedule=nightly dry_run=false`.
