@@ -113,6 +113,8 @@ export interface ResourceStatus {
   name: string;
   /** A job holder has job_id; a session holder has session_id. */
   holder: { job_id?: string; session_id?: string; client: ClientName; since: string } | null;
+  /** The jobs waiting for this resource, next first. Missing from a mac-run older than the lock line. */
+  waiting?: { job_id: string; client: ClientName; submitted_at: string }[];
 }
 
 export interface QueuedJob {

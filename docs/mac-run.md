@@ -207,10 +207,14 @@ Output:
 ```json
 {
   "resources": [
-    { "name": "build", "holder": { "job_id": "20260131-140309-a1b2c3", "client": "agent", "since": "2026-01-31T14:03:20Z" } },
-    { "name": "mac-desktop", "holder": null },
-    { "name": "sim-slot-1", "holder": null },
-    { "name": "sim-slot-2", "holder": null }
+    {
+      "name": "build",
+      "holder": { "job_id": "20260131-140309-a1b2c3", "client": "agent", "since": "2026-01-31T14:03:20Z" },
+      "waiting": [{ "job_id": "20260131-140512-d4e5f6", "client": "ci", "submitted_at": "2026-01-31T14:05:12Z" }]
+    },
+    { "name": "mac-desktop", "holder": null, "waiting": [] },
+    { "name": "sim-slot-1", "holder": null, "waiting": [] },
+    { "name": "sim-slot-2", "holder": null, "waiting": [] }
   ],
   "jobs": [
     {
@@ -236,7 +240,7 @@ Output:
 }
 ```
 
-- `resources`: always these four, in this order. `holder` is `null` when free, or when the holder file is unreadable. A holder is `{job_id, client, since}` for a job runner or `{session_id, client, since}` for a UI session keeper, never both ids.
+- `resources`: always these four, in this order. `holder` is `null` when free, or when the holder file is unreadable. A holder is `{job_id, client, since}` for a job runner or `{session_id, client, since}` for a UI session keeper, never both ids. `waiting` is always present: the jobs waiting for this resource, in line order (the first one may take it next; see Resources and locking), each `{job_id, client, submitted_at}`; empty when nobody waits. Both sim slots list the same line. A client that must also work with an older `mac-run` treats a missing `waiting` as empty.
 - `jobs`: non-terminal jobs, oldest first (the queue). `kind` only for test jobs.
 - `sessions`: sessions that are not `ended`, oldest first. A session whose keeper is gone is already reported as ended and is therefore not listed (see UI sessions). `resource` is present once the keeper holds its lock; `device` only when `--device` was given at start; `ends_at` only once the session is `active`. `last_activity_at` is `started_at` until the first activity.
 - `disk_free_bytes` (integer): space available on the volume of the root.
@@ -623,7 +627,7 @@ If the keeper dies without writing the end, every reader (`session`, `status`, `
 
 ### Locks
 
-A session holds one resource for its whole life: `mac-desktop` for `mac`, the first free of `sim-slot-1`, `sim-slot-2` for `ios`. The keeper never waits for it: if it is held, the session ends with `start_failed` and a message naming the holder, for example `mac-desktop is held by ci job 20260131-140309-a1b2c3 since 14:02` or `... by agent session 20260131-141000-d4e5f6 since 14:02`; for iOS the message has one such entry per slot, joined with `; `. Because `session-start` returns before this is known, a client learns it by polling `session`. A job that waits for `mac-desktop` while a session holds it sets its message to `Waiting for mac-desktop: agent session <id> since 14:02…` and, as for any holder, ends with `lock_timeout` after `lock_wait_seconds`.
+A session holds one resource for its whole life: `mac-desktop` for `mac`, the first free of `sim-slot-1`, `sim-slot-2` for `ios`. The keeper never waits for it: if it is held, the session ends with `start_failed` and a message naming the holder, for example `mac-desktop is held by ci job 20260131-140309-a1b2c3 since 14:02` or `... by agent session 20260131-141000-d4e5f6 since 14:02`; for iOS the message has one such entry per slot, joined with `; `. Because `session-start` returns before this is known, a client learns it by polling `session`. A session start does not take a place in the line: it tries the resource once, takes it when it is free (also when jobs are waiting for it) and otherwise fails at once, as above. A job that waits for `mac-desktop` while a session holds it sets its message to `Waiting for mac-desktop: 1st in line; held by agent session <id> since 14:02…` and, as for any holder, ends with `lock_timeout` after `lock_wait_seconds`.
 
 ### The app
 
@@ -720,7 +724,7 @@ All files are written atomically as JSON with sorted keys and ISO 8601 dates. Cl
 { "state": "finished", "message": "Tests failed", "updated_at": "2026-01-31T14:09:00Z", "outcome": "tests_failed", "exit_code": 1 }
 ```
 
-`outcome` and `exit_code` only when terminal.
+`outcome` and `exit_code` only when terminal. While the job waits for a lock the status also has `waiting_for`, the names of the locks it would take (`["sim-slot-1", "sim-slot-2"]`, `["build"]`, `["workspace 1a2b3c4d5e6f7a8b"]`); every other status omits it. It is how the waiting jobs know each other's place in line (see Resources and locking).
 
 ### result.json
 
@@ -774,7 +778,7 @@ Locks are flock files under `locks/` (the kernel drops them when a process dies)
 - For the test phase the job releases `build` and takes `mac-desktop` (every macOS `xcodebuild` test kind) or a free `sim-slot` (iOS simulator).
 - A job never holds two global resources at once. (`sims-setup` is the exception: it holds both sim slots.)
 - A UI session keeper holds one global resource for the whole session (`mac-desktop` or a `sim-slot`), without waiting for it (see UI sessions, Locks). A job and a session therefore exclude each other on `mac-desktop` and on a slot.
-- A job that cannot get a lock polls for it, setting its message to `Waiting for <lock>: <client> job <id> since HH:MM…` (naming the current holder). The wait is one budget: every lock the job takes (the workspace lock, `build`, then `mac-desktop` or a `sim-slot`) shares the deadline `submitted_at + lock_wait_seconds`, so time spent waiting for one lock, or queued before the runner started, is not available to the next. When the deadline has passed, the job ends with outcome `lock_timeout`.
+- A job that cannot get a lock polls for it, in a line. The jobs waiting for the same lock form the line, ordered CI jobs first, then by `submitted_at`, then by job id. A job is in the line while its status is `waiting_for_lock` with a `waiting_for` that shares a lock name with the one it waits for, and its runner is alive (it holds `runner.lock`): a runner that crashed, and a job that ended, timed out or was cancelled, leaves the line at once. A waiter tries the lock only when it is its turn: when no live waiter is ahead of it, or when fewer waiters are ahead than the job has free candidate locks (with the two sim slots the second in line also tries when both slots are free). Otherwise it leaves a free lock alone, so the order holds even though the waiters poll at different moments. A job that is not yet in the line and has nobody ahead tries at once. Its message names its place, for example `Waiting for mac-desktop: 2nd in line, behind ci job <id>; held by agent session <id> since HH:MM…` (the holder part is left out when the lock is free; for the sim slots the lock is `sim-slot-1 or sim-slot-2` and the holder is the first slot's). The wait is one budget: every lock the job takes (the workspace lock, `build`, then `mac-desktop` or a `sim-slot`) shares the deadline `submitted_at + lock_wait_seconds`, so time spent waiting for one lock, or queued before the runner started, is not available to the next. When the deadline has passed, the job ends with outcome `lock_timeout`.
 - Performance tests (test names containing `Performance`) are skipped unless `--include-performance` is given.
 - UI tests (`--kind ui` and the UI part of `all`, on both platforms) run with a per-test time limit: `-test-timeouts-enabled YES -default-test-execution-time-allowance <N> -maximum-test-execution-time-allowance 600`, where N is `--test-timeout` (default 300). A test that runs longer fails by name in the results summary, with xcresult's timeout message as the failure message. xcodebuild rounds the allowance up to whole minutes. `all` runs unit and UI tests in one xcodebuild invocation, so its limit covers the unit tests too. `unit` and `package` runs get no limit: a hanging unit test is rare, and a one-minute granularity suits UI tests.
 - macOS UI and `all` test kinds run serially (no parallel testing); macOS unit tests may run in parallel. iOS simulator tests always run serially (`-parallel-testing-enabled NO`): parallel testing would clone the destination into `~/Library/Developer/XCTestDevices`, outside the simulator pool.

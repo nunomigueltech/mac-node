@@ -333,8 +333,11 @@ function describeHolder(holder: NonNullable<ResourceStatus["holder"]>): string {
   return `${holder.client} ${owner} since ${formatLocalTime(Date.parse(holder.since), false)}`;
 }
 
-function describeResource({ name, holder }: ResourceStatus): string {
-  return holder === null ? `${name}: free` : `${name}: ${describeHolder(holder)}`;
+function describeResource({ name, holder, waiting = [] }: ResourceStatus): string {
+  const state = holder === null ? "free" : describeHolder(holder);
+  const [next] = waiting;
+  const waitingNote = next === undefined ? "" : `, ${waiting.length} waiting (next: ${next.client} job ${next.job_id})`;
+  return `${name}: ${state}${waitingNote}`;
 }
 
 function printStatusSummary(status: StatusResult, io: CliIo): void {

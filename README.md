@@ -72,7 +72,7 @@ Job runners and session keepers are started from the SSH session as their own se
 
 - The three resources are `mac-desktop` (1), `sim-slot` (2: `sim-slot-1` and `sim-slot-2`) and `build` (1). They are kernel `flock` locks, which the kernel drops when their holder dies, so a crash leaves nothing stale. A job also holds its workspace lock, so two jobs never run in one workspace.
 - A job never holds two of the three at once. A UI session holds `mac-desktop` or one `sim-slot` for its whole life, so a job and a session exclude each other.
-- A job that cannot get a lock stays in the state `waiting_for_lock`, with a message such as `Waiting for mac-desktop: ci job <id> since 14:02`, and polls for the lock.
+- A job that cannot get a lock stays in the state `waiting_for_lock`, with a message such as `Waiting for mac-desktop: 2nd in line, behind ci job <id>; held by agent job <id> since 14:02`, and polls for the lock. Waiting jobs take a lock in a fixed order: CI jobs first, then by submission time. A waiter whose turn has not come leaves a free lock alone, and a waiter that crashed, timed out or was cancelled leaves the line at once. A UI session start does not wait: it takes a free resource at once.
 - The wait limit is 20 minutes counted from submission (`--lock-wait-seconds`, default 1200). After that the job ends with outcome `lock_timeout`, and `mac-test` exits with 3. Retry later or do other work.
 - A session keeper never waits. If its resource is held, the session ends with `start_failed` and a message naming the holder.
 - While the Mac is draining (`mac-test drain`), `submit` and `session-start` exit 75. Jobs and sessions that already exist keep running.

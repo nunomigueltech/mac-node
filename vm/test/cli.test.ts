@@ -321,6 +321,23 @@ describe("status", () => {
     assert.ok(out.includes("Memory pressure: normal"));
   });
 
+  it("namesTheNextJobWaitingForAResource", async () => {
+    const waiting = [
+      { job_id: jobId, client: "ci" as const, submitted_at: "2026-01-01T14:03:00Z" },
+      { job_id: "20260101-000001-abcdef", client: "agent" as const, submitted_at: "2026-01-01T14:01:00Z" },
+    ];
+    const status: StatusResult = {
+      ...noStatusJobs,
+      resources: [
+        { name: "build", holder: null, waiting: [] },
+        { name: "mac-desktop", holder: { job_id: jobId, client: "agent", since: "2026-01-01T14:02:00Z" }, waiting },
+      ],
+    };
+    const { out } = await run(["status"], { status: () => status });
+    assert.equal(out[0], "build: free");
+    assert.match(out[1] ?? "", new RegExp(`^mac-desktop: agent job ${jobId} since \\d\\d:\\d\\d, 2 waiting \\(next: ci job ${jobId}\\)$`));
+  });
+
   it("rendersASessionHolderAndListsActiveSessions", async () => {
     const sessionId = "20260101-140200-abcdef";
     const status: StatusResult = {
