@@ -155,4 +155,16 @@ import UICore
         #expect(events.events.last == "force 22469")
         #expect(logged.count == 1)
     }
+
+    @Test func readsTheLaunchPathFromProcessArguments() {
+        let launchPath = "/stage/sessions/s1/app/MacNodeFixture.app/Contents/MacOS/MacNodeFixture"
+        let argumentCount: [UInt8] = [1, 0, 0, 0]
+        let arguments = argumentCount + Array(launchPath.utf8) + [0, 0] + Array("MacNodeFixture".utf8) + [0]
+
+        #expect(DesktopPreparation.launchPath(fromProcessArguments: arguments) == launchPath)
+    }
+
+    @Test func readsNoLaunchPathFromEmptyProcessArguments() {
+        #expect(DesktopPreparation.launchPath(fromProcessArguments: [1, 0, 0, 0, 0]) == nil)
+    }
 }

@@ -92,6 +92,12 @@ struct DesktopPreparation: Sendable {
         return processes.filter { $0.executablePath.hasPrefix(directoryPrefix) }
     }
 
+    /// The executable path in a `KERN_PROCARGS2` buffer: a 4-byte argument count, then the path, then a NUL.
+    static func launchPath(fromProcessArguments arguments: some Collection<UInt8>) -> String? {
+        let pathBytes = arguments.dropFirst(MemoryLayout<Int32>.size).prefix { $0 != 0 }
+        return pathBytes.isEmpty ? nil : String(decoding: pathBytes, as: UTF8.self)
+    }
+
     /// The regular apps that are not hidden yet, leaving out the app under test. Finder is one of them:
     /// hiding it only takes its windows off the screen.
     static func chooseAppsToHide(from apps: [DesktopApp], keeping bundleID: String?) -> [DesktopApp] {
@@ -141,11 +147,24 @@ extension DesktopPreparation {
         var pids = [Int32](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 64)
         let pidCount = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<Int32>.size)))
         return pids.prefix(max(pidCount, 0)).compactMap { pid in
-            var pathBuffer = [CChar](repeating: 0, count: 4096)
-            guard pid > 0, proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count)) > 0 else { return nil }
-            let executable = URL(fileURLWithPath: String(cString: pathBuffer)).resolvingSymlinksInPath()
+            guard pid > 0, let path = readExecutablePath(of: pid) else { return nil }
+            let executable = URL(fileURLWithPath: path).resolvingSymlinksInPath()
             return RunningProcess(name: executable.lastPathComponent, pid: pid, executablePath: executable.path(percentEncoded: false))
         }
+    }
+
+    /// `proc_pidpath` fails with ENOENT once the executable's folder has been moved (the confined delete moves a
+    /// session into the stage's `.trash` while its app still runs), so the path the process was started with,
+    /// which `ps` shows too, is the fallback.
+    private static func readExecutablePath(of pid: Int32) -> String? {
+        var pathBuffer = [CChar](repeating: 0, count: 4096)
+        if proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count)) > 0 { return String(cString: pathBuffer) }
+        var argumentsSize = 0
+        var mib = [CTL_KERN, KERN_PROCARGS2, pid]
+        guard sysctl(&mib, UInt32(mib.count), nil, &argumentsSize, nil, 0) == 0, argumentsSize > 0 else { return nil }
+        var arguments = [UInt8](repeating: 0, count: argumentsSize)
+        guard sysctl(&mib, UInt32(mib.count), &arguments, &argumentsSize, nil, 0) == 0 else { return nil }
+        return launchPath(fromProcessArguments: arguments.prefix(argumentsSize))
     }
 
     private static func readRunningApps() -> [DesktopApp] {
