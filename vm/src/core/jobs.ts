@@ -76,9 +76,11 @@ export interface FetchedResults {
   localResultsDirectory?: string;
   /** Absolute local paths of the failure screenshots. */
   failureScreenshots: string[];
+  /** Absolute local paths of the failure preview JPEGs. */
+  failurePreviews: string[];
 }
 
-function retryWhileMacUnreachable<Result>(
+export function retryWhileMacUnreachable<Result>(
   node: MacNode,
   options: CallOptions,
   operation: () => Promise<Result>,
@@ -164,7 +166,7 @@ export async function fetchResults(node: MacNode, jobId: string, options: CallOp
   requireJobId(jobId);
   const results = await retryWhileMacUnreachable(node, options, () => node.macRun.results(jobId));
   if (!isTerminalState(results.state) || results.results_directory === undefined) {
-    return { results, failureScreenshots: [] };
+    return { results, failureScreenshots: [], failurePreviews: [] };
   }
 
   const directory = localResultsDirectory(node.resultsRoot, results.workspace_id, jobId);
@@ -177,10 +179,16 @@ export async function fetchResults(node: MacNode, jobId: string, options: CallOp
   });
   await retryWhileMacUnreachable(node, options, () => runRsync(node, downloadArgv));
 
-  const failureScreenshots = (results.summary?.failure_screenshots ?? [])
-    .map((relativePath) => resolveInsideDirectory(directory, relativePath))
-    .filter((screenshot) => screenshot !== undefined);
-  return { results, localResultsDirectory: directory, failureScreenshots };
+  const resolveAll = (relativePaths: string[] = []) =>
+    relativePaths
+      .map((relativePath) => resolveInsideDirectory(directory, relativePath))
+      .filter((resolved) => resolved !== undefined);
+  return {
+    results,
+    localResultsDirectory: directory,
+    failureScreenshots: resolveAll(results.summary?.failure_screenshots),
+    failurePreviews: resolveAll(results.summary?.failure_previews),
+  };
 }
 
 export async function cancelJob(node: MacNode, jobId: string, options: CallOptions): Promise<CancelResult> {

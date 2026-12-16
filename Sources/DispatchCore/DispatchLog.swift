@@ -3,6 +3,9 @@ import Foundation
 public enum DispatchLog {
     public static let maximumCommandLength = 1024
     private static let truncationMarker = "…"
+    static let redactionMarker = "<redacted>"
+    /// Typed text and push payloads must never reach the log.
+    private static let secretOptions: Set<String> = ["--text", "--payload"]
 
     private struct Entry: Encodable {
         let time: String
@@ -31,7 +34,7 @@ public enum DispatchLog {
             time: time.formatted(.iso8601),
             verdict: verdict,
             reason: reason,
-            command: originalCommand.map(truncated)
+            command: originalCommand.map(redactingSecrets).map(truncated)
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -63,6 +66,15 @@ public enum DispatchLog {
         guard write(descriptor, bytes, bytes.count) == bytes.count else {
             throw WriteFailure(description: "cannot write \(logFile.path): \(String(cString: strerror(errno)))")
         }
+    }
+
+    /// Cuts the command right after its first secret option, because where the secret's value ends is unknown.
+    static func redactingSecrets(_ command: String) -> String {
+        let firstOptionRange = secretOptions
+            .compactMap { command.range(of: $0) }
+            .min { $0.lowerBound < $1.lowerBound }
+        guard let firstOptionRange else { return command }
+        return String(command[..<firstOptionRange.upperBound]) + " " + redactionMarker
     }
 
     private static func truncated(_ command: String) -> String {

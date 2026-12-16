@@ -256,7 +256,8 @@ private final class FakeGoldenSimctl: ToolRunning, @unchecked Sendable {
     private var createdCount = 0
 
     func run(
-        _ executablePath: String, _ arguments: [String], currentDirectory: URL?, timeoutSeconds: TimeInterval?
+        _ executablePath: String, _ arguments: [String], currentDirectory: URL?, timeoutSeconds: TimeInterval?,
+        additionalEnvironment: [String: String]
     ) throws -> ProcessOutput {
         ProcessOutput(exitStatus: 0, standardOutput: Data(answer(to: Array(arguments.dropFirst())).utf8), standardError: Data())
     }
@@ -313,6 +314,8 @@ private struct Fixture {
                 },
                 stop: stopJob
             ),
+            sessionLaunching: SessionLaunching(launch: { _ in }, stop: { _, _ in }),
+            executableDirectory: { URL(filePath: "/opt/test-bin") },
             readWifiStatus: { wifiStatus },
             readMemoryPressure: { memoryPressure },
             simulatorPoolConfiguration: SimulatorPoolConfiguration(

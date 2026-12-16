@@ -245,6 +245,18 @@ public struct LogChunk: Sendable, Equatable {
     }
 }
 
+enum LogFile {
+    static func appendLine(_ line: String, to logFile: URL) throws {
+        let descriptor = open(logFile.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
+        guard descriptor >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        try handle.write(contentsOf: Data((line + "\n").utf8))
+        try handle.close()
+    }
+}
+
 public struct JobFiles: Sendable {
     public let directory: URL
 
@@ -337,14 +349,7 @@ public struct JobStore: Sendable {
     }
 
     public func appendLog(_ line: String, to id: JobID) throws {
-        let logFile = files(for: id).log
-        let descriptor = open(logFile.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
-        guard descriptor >= 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        try handle.write(contentsOf: Data((line + "\n").utf8))
-        try handle.close()
+        try LogFile.appendLine(line, to: files(for: id).log)
     }
 
     /// Reads from `offset` to the end of the log. When more than `maxBytes` are available only the

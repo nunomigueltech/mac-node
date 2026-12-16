@@ -12,7 +12,7 @@ import type { JobOutcome, JobState, MacRunClient, ResultsResult, StatusResult } 
 
 const workspaceId = "0123456789abcdef";
 const jobId = "20260101-000000-abcdef";
-const noStatusJobs: StatusResult = { resources: [], jobs: [], disk_free_bytes: 0, xcode_version: null, wifi: null, memory_pressure: null };
+const noStatusJobs: StatusResult = { resources: [], jobs: [], sessions: [], disk_free_bytes: 0, xcode_version: null, wifi: null, memory_pressure: null };
 const progressLine = /^\d\d:\d\d:\d\d (\w+): (.*)$/;
 
 type MacRunMethod = keyof MacRunClient;
@@ -248,6 +248,7 @@ describe("status", () => {
         { name: "mac-desktop", holder: { job_id: jobId, client: "agent", since: "2026-01-01T14:02:00Z" } },
       ],
       jobs: [{ job_id: "20260101-000001-abcdef", state: "waiting_for_lock", message: "Waiting for mac-desktop" }] as StatusResult["jobs"],
+      sessions: [],
       disk_free_bytes: 123_400_000_000,
       xcode_version: "26.1",
       wifi: { rssi_dbm: -25, noise_dbm: -90, transmit_rate_mbps: 2401 },
@@ -263,6 +264,19 @@ describe("status", () => {
     assert.ok(out.includes("Xcode: 26.1"));
     assert.ok(out.includes("Wi-Fi: RSSI -25 dBm, 2401 Mbit/s"));
     assert.ok(out.includes("Memory pressure: normal"));
+  });
+
+  it("rendersASessionHolderAndListsActiveSessions", async () => {
+    const sessionId = "20260101-140200-abcdef";
+    const status: StatusResult = {
+      ...noStatusJobs,
+      resources: [{ name: "mac-desktop", holder: { session_id: sessionId, client: "agent", since: "2026-01-01T14:02:00Z" } }],
+      sessions: [{ session_id: sessionId, target: "mac", state: "active", message: "Running" }] as StatusResult["sessions"],
+    };
+    const { out } = await run(["status"], { status: () => status });
+    assert.match(out[0] ?? "", new RegExp(`^mac-desktop: agent session ${sessionId} since \\d\\d:\\d\\d$`));
+    assert.ok(out.includes("Sessions: 1"));
+    assert.ok(out.includes(`  ${sessionId} mac active: Running`));
   });
 
   it("reportsUnreadableMemoryPressureAsUnknown", async () => {

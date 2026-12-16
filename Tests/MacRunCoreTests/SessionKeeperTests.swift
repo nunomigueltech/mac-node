@@ -1,0 +1,482 @@
+import Foundation
+import Testing
+
+@testable import MacRunCore
+
+private let otherJob = "20261214-080000-deadbe"
+
+/// Counts the keeper's one-second ticks and runs scripted reactions on chosen ticks.
+private final class TickScript: @unchecked Sendable {
+    private let stateLock = NSLock()
+    private var tickCount = 0
+    private var reactions: [Int: () -> Void] = [:]
+
+    func on(tick: Int, _ reaction: @escaping () -> Void) {
+        stateLock.withLock { reactions[tick] = reaction }
+    }
+
+    func tick() {
+        let reaction = stateLock.withLock {
+            tickCount += 1
+            return reactions[tickCount]
+        }
+        reaction?()
+    }
+
+    var ticks: Int { stateLock.withLock { tickCount } }
+}
+
+struct SessionKeeperTests {
+    private func finalStatus(_ environment: SessionTestEnvironment, _ id: SessionID) throws -> SessionStatus {
+        try environment.store.readStoredStatus(id)
+    }
+
+    // MARK: macOS
+
+    @Test func endsAnIdleMacSessionAfterTwoMinutesAndStopsTheApp() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let script = TickScript()
+        let keeper = environment.makeKeeper(onSleep: script.tick)
+
+        #expect(keeper.run(id) == 0)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.state == .ended)
+        #expect(status.endReason == .idle)
+        #expect(status.resource == "mac-desktop")
+        #expect(status.app.pid == 4321)
+        #expect(status.homeGeneration == 1)
+        #expect(status.startedAt == sessionTestStart)
+        #expect(status.endsAt == sessionTestStart.addingTimeInterval(1200))
+        #expect(script.ticks == 120)
+    }
+
+    @Test func launchesAndTerminatesTheAppThroughMacUIWithTimeouts() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let files = environment.store.files(for: id)
+
+        _ = environment.makeKeeper().run(id)
+
+        let launches = environment.tools.calls(of: "macui launch")
+        #expect(launches.map(\.executable) == ["/opt/test-bin/macui"])
+        #expect(launches.map(\.arguments) == [[
+            "launch", "--app", sessionTestApp.path, "--home", files.homeDirectory(generation: 1).path,
+            "--output-log", files.appOutputLog.path,
+        ]])
+        #expect(launches.map(\.timeoutSeconds) == [30])
+        let terminations = environment.tools.calls(of: "macui terminate")
+        #expect(terminations.map(\.arguments) == [[
+            "terminate", "--pid", "4321", "--bundle-id", "dev.macnode.fixture", "--app-path", sessionTestApp.path,
+        ]])
+        #expect(terminations.map(\.timeoutSeconds) == [15])
+    }
+
+    @Test func holdsBothLocksWhileActiveAndReleasesThemAtTheEnd() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac, client: .ci)
+        let observations = ObservationBox()
+        let store = environment.store
+        let locks = environment.locks
+        let script = TickScript()
+        script.on(tick: 3) {
+            observations.record(
+                isKeeperAlive: store.isKeeperAlive(id),
+                resourceHolder: LockAcquisition.currentHolder(of: locks.lock(for: .macDesktop)),
+                sessionHolder: LockAcquisition.currentHolder(of: store.sessionLock(for: id)),
+                state: try? store.readStoredStatus(id))
+        }
+        let keeper = environment.makeKeeper(onSleep: script.tick)
+
+        _ = keeper.run(id)
+
+        let observed = try #require(observations.value)
+        #expect(observed.isKeeperAlive)
+        #expect(observed.resourceHolder?.owner == .session(id: id.rawValue))
+        #expect(observed.resourceHolder?.client == .ci)
+        #expect(observed.sessionHolder?.owner == .session(id: id.rawValue))
+        #expect(observed.state?.state == .active)
+        #expect(!store.isKeeperAlive(id))
+        #expect(!LockAcquisition.isHeld(locks.lock(for: .macDesktop)))
+    }
+
+    @Test func releasesTheResourceBeforeTheEndedStateCanBeSeen() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let store = environment.store
+        let locks = environment.locks
+        let lastObservationWhileEnding = ObservationBox()
+        let clock = environment.clock
+        // The keeper reads the clock right before it writes each state, so the last read made while the stored
+        // state is still `ending` happens just before `ended` is written.
+        let keeper = SessionKeeper(
+            paths: environment.paths,
+            now: {
+                if try! store.readStoredStatus(id).state == .ending {
+                    lastObservationWhileEnding.record(
+                        isKeeperAlive: store.isKeeperAlive(id),
+                        resourceHolder: LockAcquisition.currentHolder(of: locks.lock(for: .macDesktop)),
+                        sessionHolder: nil, state: nil)
+                }
+                return clock.now
+            },
+            sleep: { clock.advance(by: $0) }, isTerminationRequested: { true },
+            appControl: environment.appControl, simulatorPool: environment.pool, actionLockWaitSeconds: 0.2)
+
+        _ = keeper.run(id)
+
+        let observed = try #require(lastObservationWhileEnding.value)
+        #expect(observed.isKeeperAlive)  // session.lock is still held
+        #expect(observed.resourceHolder == nil)
+        #expect(try finalStatus(environment, id).state == .ended)
+    }
+
+    @Test func activityExtendsTheIdleDeadline() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let store = environment.store
+        let clock = environment.clock
+        let script = TickScript()
+        script.on(tick: 100) { try? store.touchActivity(id, now: clock.now) }
+
+        _ = environment.makeKeeper(onSleep: script.tick).run(id)
+
+        #expect(try finalStatus(environment, id).endReason == .idle)
+        #expect(script.ticks == 220)
+    }
+
+    @Test func endsAtTheTimeLimitEvenWithConstantActivity() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let store = environment.store
+        let clock = environment.clock
+        let keeper = environment.makeKeeper(onSleep: { try? store.touchActivity(id, now: clock.now) })
+
+        _ = keeper.run(id)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.endReason == .timeLimit)
+        #expect(clock.now == sessionTestStart.addingTimeInterval(1200))
+    }
+
+    @Test func endsWhenTheClientRequestsIt() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let store = environment.store
+        let script = TickScript()
+        script.on(tick: 5) { try? store.requestEnd(id) }
+
+        _ = environment.makeKeeper(onSleep: script.tick).run(id)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.endReason == .endedByClient)
+        #expect(status.message == "Ended by the client")
+        #expect(script.ticks == 5)
+    }
+
+    @Test func endsAsRequestedByTheClientOnSIGTERM() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let script = TickScript()
+        let keeper = environment.makeKeeper(isTerminationRequested: { script.ticks >= 7 }, onSleep: script.tick)
+
+        _ = keeper.run(id)
+
+        #expect(try finalStatus(environment, id).endReason == .endedByClient)
+        #expect(script.ticks == 7)
+    }
+
+    @Test func doesNotStartTheAppWhenEndWasRequestedBeforeTheKeeperRan() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        try environment.store.requestEnd(id)
+
+        #expect(environment.makeKeeper().run(id) == 0)
+
+        #expect(try finalStatus(environment, id).endReason == .endedByClient)
+        #expect(environment.tools.calls.isEmpty)
+        #expect(!LockAcquisition.isHeld(environment.locks.lock(for: .macDesktop)))
+    }
+
+    @Test func leavesASessionThatWasAlreadyEndedAlone() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        var status = try finalStatus(environment, id)
+        status.state = .ended
+        status.endReason = .keeperDied
+        try environment.store.writeStatus(status, for: id)
+
+        #expect(environment.makeKeeper().run(id) == 0)
+
+        #expect(try finalStatus(environment, id) == status)
+        #expect(environment.tools.calls.isEmpty)
+    }
+
+    @Test func failsToStartNamingTheJobThatHoldsMacDesktop() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let holder = LockHolder(jobID: otherJob, client: .ci, since: sessionTestStart)
+        let held = try environment.holdResource(.macDesktop, as: holder)
+        defer { held.release() }
+
+        #expect(environment.makeKeeper().run(id) == 0)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.state == .ended)
+        #expect(status.endReason == .startFailed)
+        #expect(status.message == "mac-desktop is held by \(holder.summary)")
+        #expect(status.message.contains("ci job \(otherJob) since "))
+        #expect(environment.tools.calls.isEmpty)
+        #expect(LockAcquisition.isHeld(environment.locks.lock(for: .macDesktop)))
+    }
+
+    @Test func failsToStartNamingTheSessionThatHoldsMacDesktop() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let holder = LockHolder(sessionID: "20261214-080000-aaaaaa", client: .agent, since: sessionTestStart)
+        let held = try environment.holdResource(.macDesktop, as: holder)
+        defer { held.release() }
+
+        _ = environment.makeKeeper().run(id)
+
+        #expect(try finalStatus(environment, id).message.contains("agent session 20261214-080000-aaaaaa since "))
+    }
+
+    @Test func endsAsStartFailedWhenMacUIRefusesToLaunch() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        environment.tools.fail("macui launch", exitStatus: 69, standardError: "Accessibility is not granted")
+
+        _ = environment.makeKeeper().run(id)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.endReason == .startFailed)
+        #expect(status.message.contains("macui lacks a permission"))
+        #expect(status.message.contains("Accessibility is not granted"))
+        #expect(environment.tools.calls(of: "macui terminate").isEmpty)
+        #expect(!LockAcquisition.isHeld(environment.locks.lock(for: .macDesktop)))
+        #expect(!environment.store.isKeeperAlive(id))
+    }
+
+    @Test func endsAsStartFailedWhenMacUILaunchTimesOut() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        environment.tools.timeOut("macui launch")
+
+        _ = environment.makeKeeper().run(id)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.endReason == .startFailed)
+        #expect(status.message.contains("did not finish within 30 s"))
+    }
+
+    @Test func endsAsStartFailedWhenMacUIReportsAnotherApp() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        environment.tools.setLaunchedApp(pid: 99, bundleID: "com.apple.finder")
+
+        _ = environment.makeKeeper().run(id)
+
+        #expect(try finalStatus(environment, id).endReason == .startFailed)
+    }
+
+    @Test func stillEndsWhenTheAppAlreadyQuitAndMacUIRefusesToTerminateIt() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        environment.tools.fail("macui terminate", exitStatus: 77, standardError: "Process 4321 is not running")
+        let store = environment.store
+        let script = TickScript()
+        script.on(tick: 2) { try? store.requestEnd(id) }
+
+        #expect(environment.makeKeeper(onSleep: script.tick).run(id) == 0)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.endReason == .endedByClient)
+        let log = try String(contentsOf: store.files(for: id).log, encoding: .utf8)
+        #expect(log.contains("Could not stop the app: Process 4321 is not running"))
+    }
+
+    @Test func proceedsWithTeardownWhenAnActionKeepsTheActionLock() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let store = environment.store
+        let actionHolder = LockHolder(sessionID: id.rawValue, client: .agent, since: sessionTestStart)
+        let actionLock = try #require(try LockAcquisition.tryAcquire(store.actionLock(for: id), holder: actionHolder))
+        defer { actionLock.release() }
+        let script = TickScript()
+        script.on(tick: 1) { try? store.requestEnd(id) }
+
+        #expect(environment.makeKeeper(onSleep: script.tick).run(id) == 0)
+
+        #expect(try finalStatus(environment, id).state == .ended)
+        #expect(environment.tools.calls(of: "macui terminate").count == 1)
+        let log = try String(contentsOf: store.files(for: id).log, encoding: .utf8)
+        #expect(log.contains("An action still runs"))
+    }
+
+    @Test func waitsForARunningActionBeforeStoppingTheApp() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let store = environment.store
+        let actionHolder = LockHolder(sessionID: id.rawValue, client: .agent, since: sessionTestStart)
+        let actionLock = try #require(try LockAcquisition.tryAcquire(store.actionLock(for: id), holder: actionHolder))
+        let script = TickScript()
+        script.on(tick: 1) { try? store.requestEnd(id) }
+        let keeper = environment.makeKeeper(actionLockWaitSeconds: 10, onSleep: script.tick)
+        let releaser = Thread {
+            Thread.sleep(forTimeInterval: 0.3)
+            actionLock.release()
+        }
+
+        releaser.start()
+        _ = keeper.run(id)
+
+        let log = try String(contentsOf: store.files(for: id).log, encoding: .utf8)
+        #expect(!log.contains("An action still runs"))
+        #expect(try finalStatus(environment, id).state == .ended)
+    }
+
+    // MARK: iOS
+
+    @Test func startsAnIOSSessionOnACopyAndChecksItInAtTheEnd() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .ios, device: "iphone")
+        let files = environment.store.files(for: id)
+        let store = environment.store
+        let script = TickScript()
+        script.on(tick: 2) { try? store.requestEnd(id) }
+        let copiesWhileRunning = ObservationBox()
+        let tools = environment.tools
+        script.on(tick: 1) { copiesWhileRunning.recordCopyNames(tools.copyNames) }
+
+        #expect(environment.makeKeeper(onSleep: script.tick).run(id) == 0)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.endReason == .endedByClient)
+        #expect(status.resource == "sim-slot-1")
+        #expect(status.simulator?.model == "iPhone 17")
+        #expect(status.simulator?.name == "mac-node copy sim-slot-1 session \(id)")
+        #expect(copiesWhileRunning.copyNames == ["mac-node copy sim-slot-1 session \(id)"])
+        #expect(environment.tools.copyNames.isEmpty)
+
+        let udid = try #require(status.simulator?.udid)
+        let subcommands = environment.tools.simctlCalls.map { $0[0] }
+        let bootIndex = try #require(subcommands.firstIndex(of: "bootstatus"))
+        let installIndex = try #require(subcommands.firstIndex(of: "install"))
+        let launchIndex = try #require(subcommands.firstIndex(of: "launch"))
+        #expect(bootIndex < installIndex && installIndex < launchIndex)
+        #expect(environment.tools.simctlCalls.contains(["install", udid, sessionTestApp.path]))
+        let launch = try #require(environment.tools.calls(of: "simctl launch").first)
+        #expect(launch.arguments == [
+            "simctl", "launch", "--terminate-running-process", "--stdout=\(files.appOutputLog.path)",
+            "--stderr=\(files.appOutputLog.path)", udid, "dev.macnode.fixture",
+        ])
+        #expect(launch.environment == ["SIMCTL_CHILD_OS_ACTIVITY_DT_MODE": "YES"])
+        #expect(environment.tools.simctlCalls.last == ["delete", udid])
+    }
+
+    @Test func checksTheAXeVersionBeforeTakingAnythingForAnIOSSession() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .ios)
+
+        _ = environment.makeKeeper().run(id)
+
+        let calls = environment.tools.calls
+        #expect(calls.first?.executable == "/opt/test-bin/AXe/axe")
+        #expect(calls.first?.arguments == ["--version"])
+        #expect(calls.first?.timeoutSeconds == 20)
+    }
+
+    @Test func refusesAnIOSSessionWhenAXeIsNotThePinnedVersion() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .ios)
+        environment.tools.setAXeVersionOutput("2.1.9")
+
+        _ = environment.makeKeeper().run(id)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.endReason == .startFailed)
+        #expect(status.message.contains("expected version \(AXePin.version)"))
+        #expect(environment.tools.simctlCalls.isEmpty)
+        #expect(!LockAcquisition.isHeld(environment.locks.lock(for: .simSlot1)))
+    }
+
+    @Test func usesTheSecondSlotWhenTheFirstIsBusy() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .ios)
+        let held = try environment.holdResource(
+            .simSlot1, as: LockHolder(jobID: otherJob, client: .ci, since: sessionTestStart))
+        defer { held.release() }
+        let store = environment.store
+        let script = TickScript()
+        script.on(tick: 1) { try? store.requestEnd(id) }
+
+        _ = environment.makeKeeper(onSleep: script.tick).run(id)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.resource == "sim-slot-2")
+        #expect(status.simulator?.name == "mac-node copy sim-slot-2 session \(id)")
+    }
+
+    @Test func namesBothHoldersWhenNoSimulatorSlotIsFree() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .ios)
+        let firstHolder = LockHolder(jobID: otherJob, client: .ci, since: sessionTestStart)
+        let secondHolder = LockHolder(sessionID: "20261214-080000-aaaaaa", client: .agent, since: sessionTestStart)
+        let first = try environment.holdResource(.simSlot1, as: firstHolder)
+        let second = try environment.holdResource(.simSlot2, as: secondHolder)
+        defer {
+            first.release()
+            second.release()
+        }
+
+        _ = environment.makeKeeper().run(id)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.endReason == .startFailed)
+        #expect(status.message == "sim-slot-1 is held by \(firstHolder.summary); sim-slot-2 is held by \(secondHolder.summary)")
+        #expect(environment.tools.copyNames.isEmpty)
+    }
+
+    @Test func checksTheCopyInEvenWhenInstallingTheAppFails() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .ios)
+        environment.tools.fail("simctl install", exitStatus: 1, standardError: "bundle is invalid")
+
+        _ = environment.makeKeeper().run(id)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.endReason == .startFailed)
+        #expect(status.message.contains("bundle is invalid"))
+        #expect(environment.tools.copyNames.isEmpty)
+        #expect(!LockAcquisition.isHeld(environment.locks.lock(for: .simSlot1)))
+    }
+}
+
+private final class ObservationBox: @unchecked Sendable {
+    struct Snapshot {
+        let isKeeperAlive: Bool
+        let resourceHolder: LockHolder?
+        let sessionHolder: LockHolder?
+        let state: SessionStatus?
+    }
+
+    private let stateLock = NSLock()
+    private var snapshot: Snapshot?
+    private var recordedCopyNames: [String]?
+
+    var value: Snapshot? { stateLock.withLock { snapshot } }
+    var copyNames: [String]? { stateLock.withLock { recordedCopyNames } }
+
+    func record(isKeeperAlive: Bool, resourceHolder: LockHolder?, sessionHolder: LockHolder?, state: SessionStatus?) {
+        stateLock.withLock {
+            snapshot = Snapshot(
+                isKeeperAlive: isKeeperAlive, resourceHolder: resourceHolder, sessionHolder: sessionHolder, state: state)
+        }
+    }
+
+    func recordCopyNames(_ names: [String]) {
+        stateLock.withLock { recordedCopyNames = names }
+    }
+}

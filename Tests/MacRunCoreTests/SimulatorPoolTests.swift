@@ -73,7 +73,8 @@ private final class FakeSimctl: ToolRunning, @unchecked Sendable {
     }
 
     func run(
-        _ executablePath: String, _ arguments: [String], currentDirectory: URL?, timeoutSeconds: TimeInterval?
+        _ executablePath: String, _ arguments: [String], currentDirectory: URL?, timeoutSeconds: TimeInterval?,
+        additionalEnvironment: [String: String]
     ) throws -> ProcessOutput {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -118,6 +119,7 @@ private final class FakeSimctl: ToolRunning, @unchecked Sendable {
         case "create": return success(insert(name: subcommand[1], runtime: subcommand[3]))
         case "bootstatus": return updateState(of: subcommand[1], to: "Booted")
         case "shutdown": return updateState(of: subcommand[1], to: "Shutdown")
+        case "erase": return updateState(of: subcommand[1], to: "Shutdown")
         case "delete":
             if undeletableUDIDs.contains(subcommand[1]) {
                 return ProcessOutput(exitStatus: 1, standardOutput: Data(), standardError: Data("in use".utf8))
@@ -228,12 +230,49 @@ private final class PoolHarness {
         "mac-node copy sim-slot-1 job 2026-093000-a1b2c3",
         "mac-node copy sim-slot-1 job 20261214-093000-A1B2C3",
         "mac-node copy sim-slot-1 job 20261214-093000-a1b2c3 extra",
-        "mac-node copy sim-slot-1 session 20261214-093000-a1b2c3",
+        "mac-node copy sim-slot-1 session 2026-093000-a1b2c3",
+        "mac-node copy sim-slot-1 session 20261214-093000-A1B2C3",
+        "mac-node copy sim-slot-1 session 20261214-093000-a1b2c3 extra",
+        "mac-node copy sim-slot-1 sessions 20261214-093000-a1b2c3",
+        "mac-node copy build session 20261214-093000-a1b2c3",
         "mac-node  copy sim-slot-1 job 20261214-093000-a1b2c3",
         "",
     ])
     func copyNameParserRejectsEverythingElse(name: String) {
         #expect(PoolCopyName.parse(name) == nil)
+    }
+
+    @Test func sessionCopyNameRoundTrips() throws {
+        let session = try #require(SessionID(validating: "20261214-093000-a1b2c3"))
+
+        let name = PoolCopyName.make(slot: .simSlot1, owner: .session(session))
+
+        #expect(name == "mac-node copy sim-slot-1 session 20261214-093000-a1b2c3")
+        let parsed = try #require(PoolCopyName.parse(name))
+        #expect(parsed.slot == .simSlot1)
+        #expect(parsed.owner == .session(session))
+    }
+
+    @Test func jobAndSessionCopyNamesWithTheSameIdAreDifferentOwners() throws {
+        let sessionCopy = try #require(PoolCopyName.parse("mac-node copy sim-slot-1 session 20261214-093000-a1b2c3"))
+        let jobCopy = try #require(PoolCopyName.parse("mac-node copy sim-slot-1 job 20261214-093000-a1b2c3"))
+
+        #expect(sessionCopy.owner != jobCopy.owner)
+    }
+
+    @Test func aSessionCopyIsAliveWhileItsKeeperHoldsTheSessionLock() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = MacTestPaths(root: root)
+        let session = try #require(SessionID(validating: "20261214-093000-a1b2c3"))
+        try FileManager.default.createDirectory(at: paths.sessionDirectory(id: session.rawValue), withIntermediateDirectories: true)
+        let store = SessionStore(paths: paths)
+        #expect(!PoolOwner.session(session).isAlive(in: paths))
+
+        let lock = try #require(try LockAcquisition.tryAcquire(store.sessionLock(for: session), holder: nil))
+        defer { lock.release() }
+
+        #expect(PoolOwner.session(session).isAlive(in: paths))
     }
 
     // MARK: Device resolution
@@ -454,6 +493,90 @@ private final class PoolHarness {
         } catch {
             #expect(describeForUser(error).contains("The simulator service is not responding"))
         }
+    }
+
+    // MARK: Erase
+
+    private let sessionCopyName = "mac-node copy sim-slot-1 session 20261214-093000-a1b2c3"
+
+    @Test func eraseShutsDownErasesAndBootsAgain() throws {
+        let harness = try PoolHarness()
+        let udid = harness.simctl.add(name: sessionCopyName, state: "Booted")
+
+        try harness.pool.erase(PooledSimulator(udid: udid, name: sessionCopyName, modelName: "iPhone 17"))
+
+        #expect(harness.simctl.subcommands.suffix(3) == [["shutdown", udid], ["erase", udid], ["bootstatus", udid, "-b"]])
+        #expect(harness.simctl.calls.last?.timeoutSeconds == 22)
+        #expect(harness.simctl.devices.first { $0.udid == udid }?.state == "Booted")
+    }
+
+    @Test func eraseContinuesWhenShutdownFailsBecauseTheDeviceIsShutDown() throws {
+        let harness = try PoolHarness()
+        let udid = harness.simctl.add(name: sessionCopyName)
+        harness.simctl.failingSubcommands = ["shutdown"]
+
+        try harness.pool.erase(PooledSimulator(udid: udid, name: sessionCopyName, modelName: "iPhone 17"))
+
+        #expect(harness.simctl.subcommands.map { $0[0] }.suffix(2) == ["erase", "bootstatus"])
+    }
+
+    @Test func eraseRefusesAGolden() throws {
+        let harness = try PoolHarness()
+        harness.addGoldens()
+        let golden = try #require(harness.simctl.devices.first)
+
+        #expect(throws: SimulatorPoolError.self) {
+            try harness.pool.erase(PooledSimulator(udid: golden.udid, name: golden.name, modelName: "iPhone 17"))
+        }
+
+        #expect(!harness.simctl.subcommands.contains { $0[0] == "erase" })
+    }
+
+    @Test func eraseRefusesACopyWhoseDataIsOutsideTheDeviceSet() throws {
+        let harness = try PoolHarness()
+        let udid = harness.simctl.add(name: sessionCopyName, dataPath: "/Users/builder/Library/Developer/CoreSimulator/Devices/X")
+
+        let error = #expect(throws: SimulatorPoolError.self) {
+            try harness.pool.erase(PooledSimulator(udid: udid, name: sessionCopyName, modelName: "iPhone 17"))
+        }
+
+        #expect(error?.description.contains("not inside the device set") == true)
+        #expect(!harness.simctl.subcommands.contains { $0[0] == "erase" })
+    }
+
+    @Test func eraseRefusesADeviceThatIsNotInTheDeviceSet() throws {
+        let harness = try PoolHarness()
+
+        #expect(throws: SimulatorPoolError.self) {
+            try harness.pool.erase(PooledSimulator(udid: "UDID-404", name: sessionCopyName, modelName: "iPhone 17"))
+        }
+
+        #expect(!harness.simctl.subcommands.contains { $0[0] == "erase" })
+    }
+
+    @Test func eraseRefusesADeviceSetOutsideTheAllowedRoot() throws {
+        let harness = try PoolHarness(makeSetDirectory: { _ in
+            FileManager.default.temporaryDirectory.appending(path: "elsewhere-\(UUID().uuidString)", directoryHint: .isDirectory)
+        })
+        defer { try? FileManager.default.removeItem(at: harness.setDirectory) }
+
+        #expect(throws: SimulatorPoolError.self) {
+            try harness.pool.erase(PooledSimulator(udid: "UDID-1", name: sessionCopyName, modelName: "iPhone 17"))
+        }
+
+        #expect(harness.simctl.calls.isEmpty)
+    }
+
+    @Test func eraseReportsAFailedErase() throws {
+        let harness = try PoolHarness()
+        let udid = harness.simctl.add(name: sessionCopyName)
+        harness.simctl.failingSubcommands = ["erase"]
+
+        let error = #expect(throws: SimulatorPoolError.self) {
+            try harness.pool.erase(PooledSimulator(udid: udid, name: sessionCopyName, modelName: "iPhone 17"))
+        }
+
+        #expect(error?.description.contains("simctl erase failed") == true)
     }
 
     // MARK: Check in

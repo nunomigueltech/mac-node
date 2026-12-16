@@ -1,23 +1,46 @@
 import Foundation
+import UICore
 
 /// Process exit codes of `mac-run` itself. `--follow` instead exits with the job's own exit code.
 public enum CommandLineError: Error, Equatable, CustomStringConvertible {
     case usage(String)
     case invalidInput(String)
     case internalFailure(String)
+    /// A resource, a starting session or another action is in the way; trying again later may work.
+    case busy(String)
+    /// macui's target guard refused to act outside the app under test.
+    case refused(String)
+
+    init(_ error: OptionError) {
+        switch error {
+        case .usage(let message): self = .usage(message)
+        case .invalidInput(let message): self = .invalidInput(message)
+        }
+    }
 
     public var exitCode: Int32 {
         switch self {
         case .usage: 64
         case .invalidInput: 65
         case .internalFailure: 70
+        case .busy: 75
+        case .refused: 77
         }
     }
 
     public var description: String {
         switch self {
-        case .usage(let message), .invalidInput(let message), .internalFailure(let message): message
+        case .usage(let message), .invalidInput(let message), .internalFailure(let message), .busy(let message),
+            .refused(let message):
+            message
         }
+    }
+}
+
+extension ParsedOptions {
+    init(_ tokens: ArraySlice<String>, spec: OptionSpec, subcommand: String, positionalCount: Int) throws {
+        try self.init(
+            tokens, spec: spec, command: subcommand, invocation: "mac-run \(subcommand)", positionalCount: positionalCount)
     }
 }
 
@@ -39,6 +62,11 @@ enum Command: Equatable {
     case status
     case simsSetup
     case runJob(JobID)
+    case sessionStart(SessionStartRequest)
+    case session(SessionQuery)
+    case sessionEnd(SessionID)
+    case runSession(SessionID)
+    case ui(UIRequest)
 }
 
 /// Pure translation of argv into a validated `Command`. Nothing here touches the disk.
@@ -50,6 +78,14 @@ enum CommandParser {
     static let maxLogBytesRange = 1...1_048_576
 
     static func parse(_ arguments: [String], now: Date) throws -> Command {
+        do {
+            return try parseValidated(arguments, now: now)
+        } catch let error as OptionError {
+            throw CommandLineError(error)
+        }
+    }
+
+    private static func parseValidated(_ arguments: [String], now: Date) throws -> Command {
         guard let subcommand = arguments.first else {
             throw CommandLineError.usage("No subcommand given. Run 'mac-run --help' for the list.")
         }
@@ -72,6 +108,11 @@ enum CommandParser {
         case "cancel": return .cancel(try parseJobID(options, subcommand: subcommand))
         case "run-job": return .runJob(try parseJobID(options, subcommand: subcommand))
         case "sims-setup": return try parseWithoutArguments(options, subcommand: subcommand, command: .simsSetup)
+        case "session-start": return try parseSessionStart(options)
+        case "session": return try parseSession(options)
+        case "session-end": return .sessionEnd(try parseSessionID(options, subcommand: subcommand))
+        case "run-session": return .runSession(try parseSessionID(options, subcommand: subcommand))
+        case "ui": return try parseUI(options)
         default: return try parseWithoutArguments(options, subcommand: subcommand, command: .status)
         }
     }
@@ -79,13 +120,13 @@ enum CommandParser {
     private static func parseWithoutArguments(
         _ tokens: ArraySlice<String>, subcommand: String, command: Command
     ) throws -> Command {
-        _ = try ParsedArguments(tokens, spec: OptionSpec(), subcommand: subcommand, positionalCount: 0)
+        _ = try ParsedOptions(tokens, spec: OptionSpec(), subcommand: subcommand, positionalCount: 0)
         return command
     }
 
     private static func parseWorkspaceInit(_ tokens: ArraySlice<String>) throws -> Command {
         let spec = OptionSpec(valued: ["--source-path", "--branch"])
-        let arguments = try ParsedArguments(tokens, spec: spec, subcommand: "workspace-init", positionalCount: 0)
+        let arguments = try ParsedOptions(tokens, spec: spec, subcommand: "workspace-init", positionalCount: 0)
         return .workspaceInit(
             sourcePath: try arguments.requiredAbsolutePath("--source-path"),
             branch: try arguments.freeFormValue("--branch")
@@ -101,7 +142,7 @@ enum CommandParser {
             repeatable: ["--only"],
             flags: ["--include-performance"]
         )
-        let arguments = try ParsedArguments(tokens, spec: spec, subcommand: "submit", positionalCount: 0)
+        let arguments = try ParsedOptions(tokens, spec: spec, subcommand: "submit", positionalCount: 0)
 
         let workspaceText = try arguments.requiredValue("--workspace")
         guard let workspace = WorkspaceID(validating: workspaceText) else {
@@ -168,7 +209,7 @@ enum CommandParser {
 
     private static func parseJob(_ tokens: ArraySlice<String>) throws -> Command {
         let spec = OptionSpec(valued: ["--wait-seconds", "--log-offset", "--max-log-bytes"], flags: ["--follow"])
-        let arguments = try ParsedArguments(tokens, spec: spec, subcommand: "job", positionalCount: 1)
+        let arguments = try ParsedOptions(tokens, spec: spec, subcommand: "job", positionalCount: 1)
         let id = try parseJobID(arguments.positional[0])
         let logOffset = try arguments.integer("--log-offset", in: 0...Int.max).map { UInt64($0) } ?? 0
 
@@ -189,7 +230,7 @@ enum CommandParser {
     }
 
     private static func parseJobID(_ tokens: ArraySlice<String>, subcommand: String) throws -> JobID {
-        let arguments = try ParsedArguments(tokens, spec: OptionSpec(), subcommand: subcommand, positionalCount: 1)
+        let arguments = try ParsedOptions(tokens, spec: OptionSpec(), subcommand: subcommand, positionalCount: 1)
         return try parseJobID(arguments.positional[0])
     }
 
@@ -203,152 +244,12 @@ enum CommandParser {
     }
 }
 
-struct OptionSpec {
-    var valued: Set<String> = []
-    var repeatable: Set<String> = []
-    var flags: Set<String> = []
-}
-
-/// Options are `--name value` (the value is always the next token, even when it starts with `-`,
-/// so that value validation can name it) or valueless flags.
-struct ParsedArguments {
-    private(set) var positional: [String] = []
-    private var valuesByOption: [String: [String]] = [:]
-    private var presentFlags: Set<String> = []
-
-    init(_ tokens: ArraySlice<String>, spec: OptionSpec, subcommand: String, positionalCount: Int) throws {
-        var remainingTokens = tokens[...]
-        while let token = remainingTokens.popFirst() {
-            guard token.hasPrefix("-") else {
-                positional.append(token)
-                continue
-            }
-            if spec.flags.contains(token) {
-                guard presentFlags.insert(token).inserted else { throw Self.duplicate(token) }
-            } else if spec.valued.contains(token) {
-                guard let value = remainingTokens.popFirst() else {
-                    throw CommandLineError.usage("Missing value for \(token); run 'mac-run \(subcommand) --help'")
-                }
-                let isRepeated = valuesByOption[token] != nil
-                if isRepeated && !spec.repeatable.contains(token) { throw Self.duplicate(token) }
-                valuesByOption[token, default: []].append(value)
-            } else {
-                throw CommandLineError.usage("Unknown option '\(token)' for \(subcommand); run 'mac-run \(subcommand) --help'")
-            }
-        }
-        guard positional.count == positionalCount else {
-            throw CommandLineError.usage(
-                "mac-run \(subcommand) takes \(positionalCount) positional argument(s) but got \(positional.count); run 'mac-run \(subcommand) --help'"
-            )
-        }
-    }
-
-    func hasFlag(_ flag: String) -> Bool { presentFlags.contains(flag) }
-
-    func value(_ option: String) -> String? { valuesByOption[option]?.first }
-
-    func requiredValue(_ option: String) throws -> String {
-        guard let value = value(option) else {
-            throw CommandLineError.usage("Missing required option \(option)")
-        }
-        return value
-    }
-
-    func freeFormValue(_ option: String) throws -> String? {
-        try value(option).map { try OptionValue.freeForm($0, option: option) }
-    }
-
-    func freeFormValues(_ option: String) throws -> [String] {
-        try (valuesByOption[option] ?? []).map { try OptionValue.freeForm($0, option: option) }
-    }
-
-    func requiredAbsolutePath(_ option: String) throws -> String {
-        try OptionValue.absolutePath(requiredValue(option), option: option)
-    }
-
-    func relativePath(_ option: String) throws -> String? {
-        try value(option).map { try OptionValue.relativePath($0, option: option) }
-    }
-
-    func integer(_ option: String, in range: ClosedRange<Int>) throws -> Int? {
-        try value(option).map { try OptionValue.integer($0, option: option, in: range) }
-    }
-
-    func enumCase<Case: RawRepresentable & CaseIterable>(_ type: Case.Type, _ option: String) throws -> Case?
-    where Case.RawValue == String {
-        try value(option).map { try OptionValue.enumCase(type, $0, option: option) }
-    }
-
-    func requiredEnumCase<Case: RawRepresentable & CaseIterable>(_ type: Case.Type, _ option: String) throws -> Case
-    where Case.RawValue == String {
-        try OptionValue.enumCase(type, requiredValue(option), option: option)
-    }
-
-    private static func duplicate(_ option: String) -> CommandLineError {
-        .usage("Option \(option) was given more than once; pass it a single time")
-    }
-}
-
-/// Validation of option values. Free-form values reach xcodebuild, swift, simctl or the disk, so each
-/// must be unable to turn into an option or to smuggle in a second line.
-enum OptionValue {
-    static func freeForm(_ value: String, option: String) throws -> String {
-        if value.isEmpty { throw invalid(value, option, "must not be empty") }
-        if value.hasPrefix("-") { throw invalid(value, option, "must not start with \"-\"") }
-        let controlScalars: Set<Unicode.Scalar> = ["\0", "\n", "\r"]
-        if value.unicodeScalars.contains(where: controlScalars.contains) {
-            throw invalid(value, option, "must not contain NUL or line break characters")
-        }
-        return value
-    }
-
-    static func absolutePath(_ value: String, option: String) throws -> String {
-        let path = try freeForm(value, option: option)
-        guard path.hasPrefix("/") else {
-            throw invalid(value, option, "must be an absolute path starting with \"/\"")
-        }
-        return path
-    }
-
-    /// Syntax only; `SourcePathResolution.resolve` checks the path against the synced tree later.
-    static func relativePath(_ value: String, option: String) throws -> String {
-        let path = try freeForm(value, option: option)
-        if path.hasPrefix("/") {
-            throw invalid(value, option, "must be relative to the source directory, not absolute")
-        }
-        if path.split(separator: "/", omittingEmptySubsequences: false).contains("..") {
-            throw invalid(value, option, "must not contain \"..\" components")
-        }
-        return path
-    }
-
-    static func integer(_ value: String, option: String, in range: ClosedRange<Int>) throws -> Int {
-        guard let number = Int(value), range.contains(number) else {
-            let upperBound = range.upperBound == Int.max ? "" : " to \(range.upperBound)"
-            throw invalid(value, option, "must be a whole number from \(range.lowerBound)\(upperBound)")
-        }
-        return number
-    }
-
-    static func enumCase<Case: RawRepresentable & CaseIterable>(
-        _ type: Case.Type, _ value: String, option: String
-    ) throws -> Case where Case.RawValue == String {
-        guard let enumCase = Case(rawValue: value) else {
-            let allowedValues = Case.allCases.map(\.rawValue).joined(separator: ", ")
-            throw invalid(value, option, "must be one of: \(allowedValues)")
-        }
-        return enumCase
-    }
-
-    private static func invalid(_ value: String, _ option: String, _ problem: String) -> CommandLineError {
-        .invalidInput("Invalid value \(value.debugDescription) for \(option): \(problem)")
-    }
-}
-
 enum Usage {
     static let bySubcommand: [String: String] = [
         "workspace-init": workspaceInit, "submit": submit, "job": job, "results": results,
         "cancel": cancel, "status": status, "sims-setup": simsSetup, "run-job": runJob,
+        "session-start": sessionStart, "session": session, "session-end": sessionEnd, "run-session": runSession,
+        "ui": ui,
     ]
 
     static let general = """
@@ -362,6 +263,10 @@ enum Usage {
           cancel          cancel a job
           status          show locks, queued jobs, disk space, the Xcode version and memory pressure
           sims-setup      create or update the golden simulators (local only; refused over SSH)
+          session-start   start an interactive UI session with the app of a finished job
+          session         show a UI session's state, or wait for it to change
+          session-end     end a UI session
+          ui              act on the app of a UI session and return a screenshot
 
         Each subcommand prints one JSON object on stdout. 'mac-run <subcommand> --help' shows its options.
         """

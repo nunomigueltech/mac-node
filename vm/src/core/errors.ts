@@ -51,6 +51,13 @@ export class RefusedError extends MacNodeError {
   }
 }
 
+/** mac-run exit 75: the desktop or simulator slots are held by someone else, the session is still starting, or another action is running. */
+export class MacBusyError extends MacNodeError {
+  constructor(message: string) {
+    super("mac_busy", message);
+  }
+}
+
 /** Anything else: mac-run usage errors (a client bug), mac-run internal failures, unexpected output. */
 export class InternalError extends MacNodeError {
   constructor(message: string) {

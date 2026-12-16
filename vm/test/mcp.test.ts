@@ -16,36 +16,51 @@ const jobJson = JSON.stringify({
   log_offset: 4,
   log_truncated: false,
 });
+const jpegBase64 = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64");
+const sessionId = "20260101-000000-abcdef";
+const screenshotJson = JSON.stringify({
+  session_id: sessionId,
+  action: "screenshot",
+  screenshot: { mime_type: "image/jpeg", data: jpegBase64, width: 402, height: 874, scale: 1 },
+});
 const unreachableMessage = "ssh: connect to host 192.168.1.210 port 22: Network is unreachable";
 
 let tempDir: string;
 let modeFile: string;
+let sshCallsFile: string;
 let client: Client;
 
 /** The fake ssh behaves as the Mac according to the first word in the mode file. */
-const fakeSsh = (modePath: string) => `#!/bin/sh
+const fakeSsh = (modePath: string, callsPath: string) => `#!/bin/sh
+echo call >> '${callsPath}'
 case "$(cat '${modePath}')" in
   unreachable) echo '${unreachableMessage}' >&2; exit 255 ;;
   job) printf '%s\n' '${jobJson}' ;;
+  screenshot) printf '%s\n' '${screenshotJson}' ;;
 esac
 `;
 
-async function setMacMode(mode: "unreachable" | "job"): Promise<void> {
+async function setMacMode(mode: "unreachable" | "job" | "screenshot"): Promise<void> {
   await fs.writeFile(modeFile, mode);
 }
 
 async function callTool(name: string, args: Record<string, unknown>) {
   const response = await client.callTool({ name, arguments: args });
-  return { isError: response.isError === true, output: response.structuredContent as Record<string, unknown> };
+  return {
+    isError: response.isError === true,
+    output: response.structuredContent as Record<string, unknown>,
+    content: response.content as { type: string; data?: string; mimeType?: string; text?: string }[],
+  };
 }
 
 before(async () => {
   tempDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "mcp-test-")));
   const binDir = path.join(tempDir, "bin");
   modeFile = path.join(tempDir, "mode");
+  sshCallsFile = path.join(tempDir, "ssh-calls");
   await fs.mkdir(binDir);
   await fs.mkdir(path.join(tempDir, "home", "dev"), { recursive: true });
-  await fs.writeFile(path.join(binDir, "ssh"), fakeSsh(modeFile), { mode: 0o755 });
+  await fs.writeFile(path.join(binDir, "ssh"), fakeSsh(modeFile, sshCallsFile), { mode: 0o755 });
   await setMacMode("unreachable");
 
   const env = {
@@ -62,17 +77,51 @@ after(async () => {
 });
 
 describe("mac-node-mcp server", () => {
-  it("lists exactly the six tools", async () => {
+  it("lists the six job tools and the twenty-three UI tools", async () => {
     const { tools } = await client.listTools();
 
     assert.deepEqual(tools.map((tool) => tool.name).sort(), [
-      "mac_build",
-      "mac_cancel",
-      "mac_job",
-      "mac_results",
-      "mac_status",
-      "mac_test",
+      "app_launch", "app_reset", "app_terminate", "click", "device", "grant_permission", "logs",
+      "mac_build", "mac_cancel", "mac_job", "mac_results", "mac_status", "mac_test",
+      "menu_select", "open_url", "press_key", "push_notification", "screenshot", "scroll", "set_appearance",
+      "set_location", "swipe", "tap", "type_text", "ui_session_end", "ui_session_start", "ui_tree",
+      "wait_for", "window_resize",
     ]);
+  });
+
+  it("returnsAScreenshotAsImageContentWithoutBase64InTheText", async () => {
+    await setMacMode("screenshot");
+
+    const { isError, output, content } = await callTool("screenshot", { session_id: sessionId });
+
+    assert.equal(isError, false);
+    assert.equal(content[0]?.type, "text");
+    assert.equal(content[0]?.text?.includes(jpegBase64), false);
+    assert.deepEqual(content[1], { type: "image", data: jpegBase64, mimeType: "image/jpeg" });
+    assert.deepEqual(output.screenshot, { mime_type: "image/jpeg", width: 402, height: 874, scale: 1 });
+    assert.equal(output.session_id, sessionId);
+  });
+
+  it("rejectsTwoTargetsAsInvalidInputWithoutCallingTheMac", async () => {
+    await fs.writeFile(sshCallsFile, "");
+
+    const { isError, output } = await callTool("tap", { session_id: sessionId, id: "ok", label: "OK" });
+
+    assert.equal(isError, true);
+    assert.equal(output.error, "invalid_input");
+    assert.equal(await fs.readFile(sshCallsFile, "utf8"), "");
+  });
+
+  it("doesNotRetryUiSessionStartWhenTheMacIsUnreachable", async () => {
+    await setMacMode("unreachable");
+    await fs.writeFile(sshCallsFile, "");
+
+    const { isError, output } = await callTool("ui_session_start", { target: "mac", app_job_id: "20260101-000000-123456" });
+
+    assert.equal(isError, true);
+    assert.equal(output.error, "mac_unreachable");
+    assert.match(String(output.message), /a session may have started/);
+    assert.equal((await fs.readFile(sshCallsFile, "utf8")).split("\n").filter(Boolean).length, 1);
   });
 
   it("rejects a build outside the allowed folders", async () => {

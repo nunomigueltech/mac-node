@@ -1,0 +1,239 @@
+import Foundation
+
+/// The long-lived process behind one UI session (`mac-run run-session <id>`). It holds the session lock,
+/// which is the session's liveness, and a resource lock (`mac-desktop` or a simulator slot), starts the
+/// app, enforces the idle and time limits and tears everything down. Nothing depends on an SSH connection.
+struct SessionKeeper {
+    static let loopIntervalSeconds: TimeInterval = 1
+    private static let sessionLockWaitSeconds: TimeInterval = 5
+    private static let failureExitCode = JobOutcome.error.exitCode
+
+    let paths: MacTestPaths
+    let now: @Sendable () -> Date
+    let sleep: @Sendable (TimeInterval) -> Void
+    let isTerminationRequested: @Sendable () -> Bool
+    let appControl: AppControl
+    let simulatorPool: SimulatorPool
+    /// How long teardown waits for a running action before it proceeds anyway.
+    var actionLockWaitSeconds: TimeInterval = 60
+
+    private var store: SessionStore { SessionStore(paths: paths) }
+    private var locks: LockTable { LockTable(paths: paths) }
+
+    /// Never throws. Returns 0 when the session ended and was recorded, 70 otherwise.
+    func run(_ id: SessionID) -> Int32 {
+        guard store.exists(id) else {
+            reportOnStandardError("Session \(id) does not exist")
+            return Self.failureExitCode
+        }
+        let client = (try? store.readRequest(id))?.client ?? .agent
+        guard let sessionLock = acquireSessionLock(of: id, client: client) else {
+            reportOnStandardError("Session \(id) is already owned by another keeper")
+            return Self.failureExitCode
+        }
+        defer { sessionLock.release() }
+
+        do {
+            let stored = try store.readStoredStatus(id)
+            if stored.state == .ended { return 0 }  // session-end gave up on a keeper that was slow to start
+            let session = RunningSession(id: id, request: try store.readRequest(id), status: stored)
+            let isRecorded = finish(session)
+            return isRecorded ? 0 : Self.failureExitCode
+        } catch {
+            reportOnStandardError("Cannot read session \(id): \(describeForUser(error))")
+            return Self.failureExitCode
+        }
+    }
+
+    private func acquireSessionLock(of id: SessionID, client: ClientKind) -> HeldLock? {
+        let holder = LockHolder(sessionID: id.rawValue, client: client, since: now())
+        // A status reader may probe the lock for a moment, so a short wait is not a sign of another keeper.
+        return try? LockAcquisition.acquire(
+            store.sessionLock(for: id), holder: holder, waitSeconds: Self.sessionLockWaitSeconds, pollInterval: 1)
+    }
+
+    /// Runs the session to its end and records it. Returns whether the final state was written.
+    private func finish(_ session: RunningSession) -> Bool {
+        let reason: SessionEndReason
+        do {
+            if store.isEndRequested(session.id) || isTerminationRequested() {
+                reason = .endedByClient
+            } else {
+                try start(session)
+                reason = superviseUntilEnd(of: session)
+            }
+        } catch {
+            return tearDown(session, reason: .startFailed, message: describeForUser(error))
+        }
+        return tearDown(session, reason: reason, message: reason.message)
+    }
+
+    // MARK: Starting
+
+    private func start(_ session: RunningSession) throws {
+        log("Starting \(session.request.target.rawValue) session for \(session.status.app.bundleID)", session)
+        if session.request.target == .ios { try appControl.requireInstalledAXe() }
+        let resource = try takeResource(for: session)
+        try record(session, state: .starting, message: "Launching \(session.status.app.bundleID)")
+
+        switch session.request.target {
+        case .mac: try launchMacApp(of: session)
+        case .ios: try launchIOSApp(of: session, in: resource)
+        }
+
+        let startedAt = now()
+        session.status.startedAt = startedAt
+        session.status.endsAt = startedAt.addingTimeInterval(SessionLimits.durationSeconds)
+        try store.touchActivity(session.id, now: startedAt)
+        try record(session, state: .active, message: "Active")
+        log("Session is active", session)
+    }
+
+    /// Takes the first free resource without waiting: a session that cannot start at once says who is in the way.
+    private func takeResource(for session: RunningSession) throws -> Resource {
+        let candidates: [Resource] =
+            switch session.request.target {
+            case .mac: [.macDesktop]
+            case .ios: Resource.simSlots
+            }
+        let holder = LockHolder(sessionID: session.id.rawValue, client: session.request.client, since: now())
+        for resource in candidates {
+            if let heldLock = try LockAcquisition.tryAcquire(locks.lock(for: resource), holder: holder) {
+                session.resourceLock = heldLock
+                session.status.resource = resource.rawValue
+                return resource
+            }
+        }
+        let holders = candidates.map { resource in
+            let lock = locks.lock(for: resource)
+            let holderText = LockAcquisition.currentHolder(of: lock)?.summary ?? "another process"
+            return "\(lock.name) is held by \(holderText)"
+        }
+        throw SessionKeeperError.resourceBusy(holders.joined(separator: "; "))
+    }
+
+    private func launchMacApp(of session: RunningSession) throws {
+        let files = store.files(for: session.id)
+        let generation = 1
+        session.status.app.pid = try appControl.launchMacApp(
+            session.status.app, homeDirectory: files.homeDirectory(generation: generation),
+            outputLog: files.appOutputLog, arguments: [])
+        session.status.homeGeneration = generation
+    }
+
+    private func launchIOSApp(of session: RunningSession, in slot: Resource) throws {
+        let copy = try simulatorPool.checkOut(device: session.request.device, slot: slot, owner: .session(session.id))
+        session.simulator = copy
+        session.status.simulator = SessionSimulator(udid: copy.udid, name: copy.name, model: copy.modelName)
+        log("Using simulator \(copy.name) (\(copy.udid)), a copy of \(copy.modelName)", session)
+
+        try appControl.installIOSApp(session.status.app, on: copy)
+        try appControl.launchIOSApp(
+            session.status.app, on: copy, outputLog: store.files(for: session.id).appOutputLog, arguments: [])
+    }
+
+    // MARK: Running
+
+    private func superviseUntilEnd(of session: RunningSession) -> SessionEndReason {
+        while true {
+            let decision = SessionLimits.decide(
+                now: now(),
+                startedAt: session.status.startedAt,
+                lastActivityAt: store.readLastActivity(of: session.id) ?? session.status.startedAt,
+                isEndRequested: store.isEndRequested(session.id),
+                isTerminationRequested: isTerminationRequested()
+            )
+            if case .end(let reason) = decision { return reason }
+            sleep(Self.loopIntervalSeconds)
+        }
+    }
+
+    // MARK: Ending
+
+    /// Takes the action lock so no action runs while the app goes away, and always checks the simulator copy
+    /// in. Failures are logged: whatever is left over is for the next dead-session sweep. Returns whether the
+    /// final state was written.
+    private func tearDown(_ session: RunningSession, reason: SessionEndReason, message: String) -> Bool {
+        log("Ending the session: \(reason.rawValue): \(message)", session)
+        let actionLock = acquireActionLockForTeardown(of: session)
+        defer { actionLock?.release() }
+
+        attempt("write the ending state", session) { try record(session, state: .ending, message: "Ending") }
+        if session.request.target == .mac {
+            attempt("stop the app", session) { try appControl.terminateMacApp(session.status.app) }
+        }
+        if let copy = session.simulator { simulatorPool.checkIn(copy) }
+
+        // The resource goes first: a client that sees `ended` may start a session at once.
+        session.resourceLock?.release()
+        session.status.endReason = reason
+        return attempt("write the final state", session) {
+            try record(session, state: .ended, message: message)
+            return true
+        } ?? false
+    }
+
+    private func acquireActionLockForTeardown(of session: RunningSession) -> HeldLock? {
+        let holder = LockHolder(sessionID: session.id.rawValue, client: session.request.client, since: now())
+        do {
+            return try LockAcquisition.acquire(
+                store.actionLock(for: session.id), holder: holder, waitSeconds: actionLockWaitSeconds,
+                pollInterval: 0.5)
+        } catch {
+            log("An action still runs after \(Int(actionLockWaitSeconds)) s; ending the session anyway", session)
+            return nil
+        }
+    }
+
+    // MARK: Recording
+
+    private func record(_ session: RunningSession, state: SessionState, message: String) throws {
+        session.status.state = state
+        session.status.message = message
+        session.status.updatedAt = now()
+        try store.writeStatus(session.status, for: session.id)
+    }
+
+    private func log(_ text: String, _ session: RunningSession) {
+        do {
+            try store.appendLog("[mac-run] \(text)", to: session.id)
+        } catch {
+            reportOnStandardError("Cannot write to log of session \(session.id): \(describeForUser(error)): \(text)")
+        }
+    }
+
+    @discardableResult
+    private func attempt<Value>(_ activity: String, _ session: RunningSession, _ body: () throws -> Value) -> Value? {
+        do {
+            return try body()
+        } catch {
+            log("Could not \(activity): \(describeForUser(error))", session)
+            return nil
+        }
+    }
+}
+
+/// What one run of the keeper has taken and learned so far.
+private final class RunningSession {
+    let id: SessionID
+    let request: SessionRequest
+    var status: SessionStatus
+    var resourceLock: HeldLock?
+    var simulator: PooledSimulator?
+
+    init(id: SessionID, request: SessionRequest, status: SessionStatus) {
+        self.id = id
+        self.request = request
+        self.status = status
+    }
+}
+
+enum SessionKeeperError: Error, CustomStringConvertible {
+    case resourceBusy(String)
+
+    var description: String {
+        switch self {
+        case .resourceBusy(let holders): holders
+        }
+    }
+}

@@ -27,15 +27,19 @@ public enum ProcessRunnerError: Error, LocalizedError {
 public enum ProcessRunner {
     private static let signalExitStatusOffset: Int32 = 128
 
-    /// Runs to completion, capturing stdout and stderr.
+    /// Runs to completion, capturing stdout and stderr. `additionalEnvironment` is added to this process's own.
     /// A child still running after `timeoutSeconds` is killed with SIGKILL and `timedOut` is thrown.
     public static func run(
         _ executablePath: String,
         _ arguments: [String],
         currentDirectory: URL? = nil,
-        timeoutSeconds: TimeInterval? = nil
+        timeoutSeconds: TimeInterval? = nil,
+        additionalEnvironment: [String: String] = [:]
     ) throws -> ProcessOutput {
         let process = try makeProcess(executablePath, arguments, currentDirectory: currentDirectory)
+        if !additionalEnvironment.isEmpty {
+            process.environment = ProcessInfo.processInfo.environment.merging(additionalEnvironment) { _, added in added }
+        }
         let outputPipe = Pipe()
         let errorPipe = Pipe()
         process.standardOutput = outputPipe

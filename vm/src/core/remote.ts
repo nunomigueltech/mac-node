@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { InternalError, InvalidInputError, MacUnreachableError, RefusedError } from "./errors.ts";
+import { InternalError, InvalidInputError, MacBusyError, MacUnreachableError, RefusedError } from "./errors.ts";
 
 export const macHost = "mac-builder";
 
@@ -10,6 +10,8 @@ const sshShell = ["ssh", "-T", "-o", "BatchMode=yes"];
 const sshConnectionFailedExitCode = 255;
 const dispatchRefusedExitCode = 126;
 const macRunInvalidInputExitCode = 65;
+const macRunBusyExitCode = 75;
+const macRunRefusedExitCode = 77;
 const macRunErrorPrefix = "mac-run: ";
 
 /** How long stderr may keep arriving after the child exited and closed stdout. */
@@ -202,7 +204,10 @@ function toMacRunError(result: ProcessResult): Error {
   if (result.exitCode === macRunInvalidInputExitCode) {
     return new InvalidInputError(message);
   }
-  if (result.exitCode === dispatchRefusedExitCode) {
+  if (result.exitCode === macRunBusyExitCode) {
+    return new MacBusyError(message);
+  }
+  if (result.exitCode === dispatchRefusedExitCode || result.exitCode === macRunRefusedExitCode) {
     return new RefusedError(message);
   }
   return new InternalError(`mac-run failed with exit code ${result.exitCode}: ${message}`);

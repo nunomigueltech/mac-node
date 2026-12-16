@@ -8,7 +8,11 @@ public enum DispatchDecision: Equatable {
 }
 
 public struct DispatchPolicy {
-    public static let allowedMacRunSubcommands = ["workspace-init", "submit", "job", "results", "cancel", "status"]
+    /// `run-session` (like `run-job`) is internal: only `session-start` may start a keeper.
+    public static let allowedMacRunSubcommands = [
+        "workspace-init", "submit", "job", "results", "cancel", "status",
+        "session-start", "session", "session-end", "ui",
+    ]
 
     public let executableDirectory: URL
     public let workspacesRoot: String

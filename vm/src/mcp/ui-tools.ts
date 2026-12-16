@@ -1,0 +1,208 @@
+import type { McpServer } from "@modelcontextprotocol/server";
+import * as z from "zod";
+import type { MacNode } from "../core/jobs.ts";
+import type { UiAction, UiOptions, UiResult } from "../core/mac-run.ts";
+import {
+  callUi,
+  endSession,
+  requireSwipeOptions,
+  requireTarget,
+  startSession,
+  type TargetInput,
+} from "../core/sessions.ts";
+import { respondTo, toolSuccess } from "./results.ts";
+
+const sessionRules =
+  "The session ends after 2 minutes without a call and always after 20 minutes, so always call ui_session_end when you are done. Interactive sessions never count as passing tests: use mac_test for that.";
+const screenshotNote = "Returns a fresh screenshot of the app.";
+const coordinateNote = "x and y are pixels of the latest screenshot.";
+const iosOnly = "iOS simulator sessions only.";
+const macOnly = "macOS sessions only.";
+
+const keyNames = [
+  "return", "escape", "tab", "space", "delete", "forward-delete", "up", "down", "left", "right", "home", "end",
+  "page-up", "page-down",
+  ..."abcdefghijklmnopqrstuvwxyz0123456789",
+] as const;
+
+const permissionServices = [
+  "all", "calendar", "contacts-limited", "contacts", "location", "location-always", "photos-add", "photos",
+  "media-library", "microphone", "motion", "reminders", "siri",
+] as const;
+
+const directionSchema = z.enum(["up", "down", "left", "right"]);
+const pixel = () => z.number().int().min(0).max(10000);
+
+const sessionShape = {
+  session_id: z.string().describe("The session_id returned by ui_session_start."),
+};
+
+const targetShape = {
+  id: z.string().optional().describe("Accessibility identifier of the element."),
+  label: z.string().optional().describe("Exact accessibility label of the element."),
+  x: pixel().optional().describe(`With y: a point. ${coordinateNote}`),
+  y: pixel().optional().describe(`With x: a point. ${coordinateNote}`),
+};
+const targetNote = `Target: exactly one of id, label, or x and y together. ${coordinateNote}`;
+
+/** What one tool call asks of `mac-run ui`. */
+interface UiCall {
+  action: UiAction;
+  options: UiOptions;
+}
+
+/** Interaction results carry the screenshot as MCP image content; the JSON text and structuredContent omit the base64. */
+function presentUiResult(output: { screenshot?: UiResult["screenshot"] }) {
+  const { screenshot, ...rest } = output;
+  if (screenshot === undefined) {
+    return toolSuccess(output);
+  }
+  const { data, ...imageDetails } = screenshot;
+  return toolSuccess({ ...rest, screenshot: imageDetails }, [{ type: "image", data, mimeType: "image/jpeg" }]);
+}
+
+export function registerUiTools(server: McpServer, node: MacNode): void {
+  function addTool<Shape extends z.ZodRawShape>(
+    name: string,
+    description: string,
+    shape: Shape,
+    toCall: (input: z.infer<z.ZodObject<Shape>>) => UiCall,
+  ): void {
+    server.registerTool(
+      name,
+      { description, inputSchema: z.object({ ...sessionShape, ...shape }) as z.ZodObject },
+      // The generic schema cannot be inferred through the spread, so the validated input is asserted here.
+      respondTo(async (input: Record<string, unknown>) => {
+        const { action, options } = toCall(input as z.infer<z.ZodObject<Shape>>);
+        return callUi(node, input.session_id as string, action, options);
+      }, presentUiResult),
+    );
+  }
+
+  server.registerTool(
+    "ui_session_start",
+    {
+      description: `Starts an interactive UI session: launches the app built by an earlier passing mac_build or mac_test job (app_job_id) on the Mac desktop (target mac) or on its own iOS simulator copy (target ios), and returns session_id with a first screenshot. If it fails with mac_busy, another job or session holds the Mac's desktop or simulator slots: retry later. If the state is still starting, call screenshot shortly. ${sessionRules}`,
+      inputSchema: z.object({
+        target: z.enum(["mac", "ios"]).describe("mac: the app runs on the Mac desktop. ios: it runs in an iOS simulator."),
+        app_job_id: z.string().describe("The job_id of a finished mac_build or mac_test job for the same platform (macos for mac, ios-sim for ios)."),
+        device: z.string().optional().describe(`${iosOnly} Simulator model, e.g. "iPhone 17"; omit for the default.`),
+      }),
+    },
+    respondTo(
+      ({ target, app_job_id: appJobId, device }) => startSession(node, { target, appJobId, device }),
+      presentUiResult,
+    ),
+  );
+
+  server.registerTool(
+    "ui_session_end",
+    {
+      description: "Ends an interactive UI session, closes the app and frees the Mac desktop or simulator. Call it as soon as you are done; ending an already ended session is fine.",
+      inputSchema: z.object(sessionShape),
+    },
+    respondTo(({ session_id: sessionId }) => endSession(node, sessionId)),
+  );
+
+  addTool("app_launch", `Launches the app in the session (restarting it if it is running), keeping its data. ${screenshotNote} ${sessionRules}`,
+    { arguments: z.array(z.string()).optional().describe("Launch arguments passed to the app.") },
+    ({ arguments: args }) => ({ action: "launch", options: { args } }));
+
+  addTool("app_terminate", `Quits the app in the session. ${screenshotNote} ${sessionRules}`,
+    {}, () => ({ action: "terminate", options: {} }));
+
+  addTool("app_reset", `Quits the app, erases its data and launches it again from a clean state. ${screenshotNote} ${sessionRules}`,
+    {}, () => ({ action: "reset", options: {} }));
+
+  addTool("screenshot", `Takes a screenshot of the app. Works on macOS and iOS sessions. ${sessionRules}`,
+    {}, () => ({ action: "screenshot", options: {} }));
+
+  addTool("ui_tree", `Returns the app's accessibility tree (role, identifier, label, value, frame) as JSON, without a screenshot. Use identifiers and labels from it as targets. Works on macOS and iOS sessions. ${sessionRules}`,
+    { max_depth: z.number().int().min(1).max(50).optional().describe("Limit the tree depth.") },
+    ({ max_depth: maxDepth }) => ({ action: "tree", options: { maxDepth } }));
+
+  addTool("logs", `Returns the app's own stdout/stderr and its os_log/Logger messages since your previous logs call; not system logs or crash reports. Works on macOS and iOS sessions, without a screenshot. ${sessionRules}`,
+    { max_bytes: z.number().int().min(1).max(262144).optional().describe("At most this many bytes; default 65536.") },
+    ({ max_bytes: maxBytes }) => ({ action: "logs", options: { maxBytes } }));
+
+  const tapDescription = `Taps or clicks an element or point in the app. ${targetNote} ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`;
+  const toTap = (input: TargetInput): UiCall => ({ action: "tap", options: requireTarget(input, { isRequired: true }) });
+  addTool("tap", tapDescription, targetShape, toTap);
+  addTool("click", `Alias of tap. ${tapDescription}`, targetShape, toTap);
+
+  addTool("type_text", `Types text into the focused field. One line only: use press_key with return for a new line. ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
+    { text: z.string().min(1).describe("The text to type.") },
+    ({ text }) => ({ action: "type", options: { text } }));
+
+  addTool("press_key", `Presses a key, optionally with modifiers. ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
+    {
+      key: z.enum(keyNames),
+      modifiers: z.array(z.enum(["cmd", "shift", "option", "control"])).optional(),
+    },
+    ({ key, modifiers }) => ({ action: "key", options: { key, modifiers } }));
+
+  addTool("scroll", `Scrolls the app's content. On macOS it scrolls over the point x, y (${coordinateNote}), or the middle of the window when you omit them; on iOS it scrolls the whole screen and takes no point. ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
+    {
+      direction: directionSchema,
+      amount: z.number().int().min(1).max(20).optional().describe("Default 3."),
+      x: targetShape.x,
+      y: targetShape.y,
+    },
+    ({ direction, amount, x, y }) => ({
+      action: "scroll",
+      options: { direction, amount, ...requireTarget({ x, y }, { isRequired: false }) },
+    }));
+
+  addTool("swipe", `Swipes. Give a direction (an edge swipe), or from_x, from_y, to_x and to_y (${coordinateNote}). ${iosOnly} ${screenshotNote} ${sessionRules}`,
+    {
+      direction: directionSchema.optional(),
+      from_x: pixel().optional(),
+      from_y: pixel().optional(),
+      to_x: pixel().optional(),
+      to_y: pixel().optional(),
+    },
+    (input) => ({ action: "swipe", options: requireSwipeOptions(input) }));
+
+  addTool("wait_for", `Waits until an element appears, or with gone until it disappears. ${targetNote} ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
+    {
+      ...targetShape,
+      timeout_seconds: z.number().int().min(1).max(30).optional().describe("Default 10."),
+      gone: z.boolean().optional().describe("Wait for the element to disappear instead."),
+    },
+    ({ timeout_seconds: timeoutSeconds, gone, ...target }) => ({
+      action: "wait-for",
+      options: { timeoutSeconds, gone, ...requireTarget(target, { isRequired: true }) },
+    }));
+
+  addTool("menu_select", `Chooses a menu bar item, e.g. ["File", "Open Recent", "Clear Menu"]. ${macOnly} ${screenshotNote} ${sessionRules}`,
+    { items: z.array(z.string().min(1)).min(1).max(6).describe("Menu path, outermost first.") },
+    ({ items }) => ({ action: "menu-select", options: { items } }));
+
+  addTool("window_resize", `Resizes the app's window, in points. ${macOnly} ${screenshotNote} ${sessionRules}`,
+    { width: z.number().int().min(200).max(4000), height: z.number().int().min(200).max(4000) },
+    ({ width, height }) => ({ action: "window-resize", options: { width, height } }));
+
+  addTool("open_url", `Opens a URL (a deep link or universal link) on the simulator. ${iosOnly} ${screenshotNote} ${sessionRules}`,
+    { url: z.string().min(1).max(2048) },
+    ({ url }) => ({ action: "open-url", options: { url } }));
+
+  addTool("set_location", `Sets the simulator's GPS location. ${iosOnly} ${screenshotNote} ${sessionRules}`,
+    { latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) },
+    ({ latitude, longitude }) => ({ action: "set-location", options: { latitude, longitude } }));
+
+  addTool("push_notification", `Delivers a push notification payload (an APNs JSON object, at most 4096 bytes) to the app. ${iosOnly} ${screenshotNote} ${sessionRules}`,
+    { payload: z.record(z.string(), z.unknown()).describe('e.g. {"aps": {"alert": "Hello"}}') },
+    ({ payload }) => ({ action: "push", options: { payload: JSON.stringify(payload) } }));
+
+  addTool("grant_permission", `Grants the app a privacy permission without a prompt. ${iosOnly} ${screenshotNote} ${sessionRules}`,
+    { service: z.enum(permissionServices) },
+    ({ service }) => ({ action: "grant", options: { service } }));
+
+  addTool("device", `Presses a hardware button: home, lock or siri. ${iosOnly} ${screenshotNote} ${sessionRules}`,
+    { action: z.enum(["home", "lock", "siri"]) },
+    ({ action }) => ({ action: "device", options: { action } }));
+
+  addTool("set_appearance", `Switches between light and dark appearance. macOS sessions relaunch the app. ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
+    { mode: z.enum(["light", "dark"]) },
+    ({ mode }) => ({ action: "appearance", options: { mode } }));
+}

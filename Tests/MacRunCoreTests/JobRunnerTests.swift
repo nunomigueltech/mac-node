@@ -58,7 +58,8 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
         _ executablePath: String,
         _ arguments: [String],
         currentDirectory: URL?,
-        timeoutSeconds: TimeInterval?
+        timeoutSeconds: TimeInterval?,
+        additionalEnvironment: [String: String]
     ) throws -> ProcessOutput {
         record(executablePath, arguments)
         if arguments.first == "simctl" {

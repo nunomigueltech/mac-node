@@ -1,0 +1,272 @@
+import Foundation
+import Testing
+
+@testable import MacRunCore
+
+struct AppControlTests {
+    private let app = SessionApp(path: sessionTestApp.path, bundleID: sessionTestApp.bundleID, executableName: "Fixture", pid: 4321)
+
+    @Test func launchesWithHomeOutputLogAndOneArgOptionPerArgument() throws {
+        let environment = try SessionTestEnvironment()
+        let home = environment.root.appending(path: "home-2", directoryHint: .isDirectory)
+        let log = environment.root.appending(path: "app-output.log")
+
+        let pid = try environment.appControl.launchMacApp(
+            app, homeDirectory: home, outputLog: log, arguments: ["-AppleInterfaceStyle", "Dark"])
+
+        #expect(pid == 4321)
+        #expect(environment.tools.calls.map(\.arguments) == [[
+            "launch", "--app", app.path, "--home", home.path, "--output-log", log.path,
+            "--arg", "-AppleInterfaceStyle", "--arg", "Dark",
+        ]])
+        #expect(FileManager.default.fileExists(atPath: home.path))
+    }
+
+    @Test func terminatesWithTheRecordedIdentityAndDoesNothingWithoutAPid() throws {
+        let environment = try SessionTestEnvironment()
+
+        try environment.appControl.terminateMacApp(app)
+        try environment.appControl.terminateMacApp(SessionApp(path: app.path, bundleID: app.bundleID, executableName: "Fixture"))
+
+        #expect(environment.tools.calls.map(\.arguments) == [[
+            "terminate", "--pid", "4321", "--bundle-id", "dev.macnode.fixture", "--app-path", app.path,
+        ]])
+    }
+
+    @Test func targetArgumentsNeedARunningApp() throws {
+        let environment = try SessionTestEnvironment()
+        let notRunning = SessionApp(path: app.path, bundleID: app.bundleID, executableName: "Fixture")
+
+        #expect(try environment.appControl.macUITargetArguments(for: app)
+            == ["--pid", "4321", "--bundle-id", "dev.macnode.fixture", "--app-path", app.path])
+        #expect(throws: CommandLineError.self) { try environment.appControl.macUITargetArguments(for: notRunning) }
+    }
+
+    @Test(arguments: [
+        (Int32(65), "invalidInput", Int32(65)), (Int32(77), "refused", Int32(77)), (Int32(69), "permission", Int32(70)),
+        (Int32(70), "internal", Int32(70)), (Int32(64), "internal", Int32(70)),
+    ])
+    func mapsMacUIExitCodes(exitStatus: Int32, kind: String, mappedExitCode: Int32) throws {
+        let environment = try SessionTestEnvironment()
+        environment.tools.fail("macui terminate", exitStatus: exitStatus, standardError: "the reason\n")
+
+        let error = #expect(throws: CommandLineError.self) { try environment.appControl.terminateMacApp(app) }
+
+        #expect(error?.exitCode == mappedExitCode)
+        #expect(error?.description.contains("the reason") == true)
+        if kind == "permission" { #expect(error?.description.contains("lacks a permission") == true) }
+    }
+
+    @Test func aTimedOutMacUICallPropagatesTheTimeout() throws {
+        let environment = try SessionTestEnvironment()
+        environment.tools.timeOut("macui terminate")
+
+        #expect(throws: ProcessRunnerError.self) { try environment.appControl.terminateMacApp(app) }
+    }
+
+    @Test func rejectsALaunchThatReportsADifferentBundleIdentifier() throws {
+        let environment = try SessionTestEnvironment()
+        environment.tools.setLaunchedApp(pid: 5, bundleID: "other.app")
+
+        #expect(throws: CommandLineError.self) {
+            try environment.appControl.launchMacApp(
+                app, homeDirectory: environment.root.appending(path: "h"), outputLog: environment.root.appending(path: "l"),
+                arguments: [])
+        }
+    }
+
+    @Test func acceptsTheVersionAmongOtherWords() throws {
+        let environment = try SessionTestEnvironment()
+        environment.tools.setAXeVersionOutput("AXe \(AXePin.version)")
+
+        try environment.appControl.requireInstalledAXe()
+
+        #expect(environment.tools.calls.map(\.executable) == ["/opt/test-bin/AXe/axe"])
+    }
+
+    @Test(arguments: ["", "2.1.9", "12.2.0", "garbage"])
+    func rejectsAnyOtherAXeVersion(printed: String) throws {
+        let environment = try SessionTestEnvironment()
+        environment.tools.setAXeVersionOutput(printed)
+
+        #expect(throws: CommandLineError.self) { try environment.appControl.requireInstalledAXe() }
+    }
+
+    @Test func rejectsAnAXeThatCannotRun() throws {
+        let environment = try SessionTestEnvironment()
+        environment.tools.timeOut("axe")
+
+        let error = #expect(throws: CommandLineError.self) { try environment.appControl.requireInstalledAXe() }
+
+        #expect(error?.description.contains("Cannot run AXe at /opt/test-bin/AXe/axe") == true)
+    }
+
+    @Test func installsAndLaunchesOnTheSimulatorWithTheLogEnvironment() throws {
+        let environment = try SessionTestEnvironment()
+        let simulator = PooledSimulator(udid: "UDID-7", name: "mac-node copy sim-slot-1 session 20261214-093000-a1b2c3", modelName: "iPhone 17")
+        let log = environment.root.appending(path: "app-output.log")
+
+        try environment.appControl.installIOSApp(app, on: simulator)
+        try environment.appControl.launchIOSApp(app, on: simulator, outputLog: log, arguments: ["--flag", "x"])
+
+        let calls = environment.tools.calls
+        #expect(calls[0].arguments == ["simctl", "install", "UDID-7", app.path])
+        #expect(calls[0].environment.isEmpty)
+        #expect(calls[1].arguments == [
+            "simctl", "launch", "--terminate-running-process", "--stdout=\(log.path)", "--stderr=\(log.path)",
+            "UDID-7", "dev.macnode.fixture", "--flag", "x",
+        ])
+        #expect(calls[1].environment == ["SIMCTL_CHILD_OS_ACTIVITY_DT_MODE": "YES"])
+    }
+}
+
+struct ActiveSessionResolverTests {
+    private func makeResolver(_ environment: SessionTestEnvironment) -> ActiveSessionResolver {
+        let clock = environment.clock
+        return ActiveSessionResolver(
+            store: environment.store, clock: { clock.now }, startWaitSeconds: 0.3, actionLockWaitSeconds: 0.3,
+            pollSeconds: 0.05)
+    }
+
+    private func setState(
+        _ state: SessionState, of id: SessionID, in environment: SessionTestEnvironment, reason: SessionEndReason? = nil
+    ) throws {
+        var status = try environment.store.readStoredStatus(id)
+        status.state = state
+        status.endReason = reason
+        try environment.store.writeStatus(status, for: id)
+    }
+
+    /// A stand-in for the keeper, so the session counts as alive.
+    private func holdSessionLock(_ id: SessionID, in environment: SessionTestEnvironment) throws -> HeldLock {
+        try #require(try LockAcquisition.tryAcquire(environment.store.sessionLock(for: id), holder: nil))
+    }
+
+    @Test func returnsAnActiveSessionHoldingItsActionLockAndCountsAsActivity() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        try setState(.active, of: id, in: environment)
+        let keeperLock = try holdSessionLock(id, in: environment)
+        defer { keeperLock.release() }
+        environment.clock.advance(by: 50)
+
+        let session = try makeResolver(environment).resolve(id)
+
+        #expect(session.id == id)
+        #expect(session.status.state == .active)
+        #expect(session.request.target == .mac)
+        #expect(LockAcquisition.isHeld(environment.store.actionLock(for: id)))
+        #expect(environment.store.readLastActivity(of: id) == environment.clock.now)
+        session.release()
+        #expect(!LockAcquisition.isHeld(environment.store.actionLock(for: id)))
+    }
+
+    @Test func failsWithBusyWhenAnotherActionHoldsTheLock() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        try setState(.active, of: id, in: environment)
+        let keeperLock = try holdSessionLock(id, in: environment)
+        defer { keeperLock.release() }
+        let firstAction = try makeResolver(environment).resolve(id)
+        defer { firstAction.release() }
+
+        let error = #expect(throws: CommandLineError.self) { try makeResolver(environment).resolve(id) }
+
+        #expect(error == .busy("Another action is running in session \(id)"))
+        #expect(error?.exitCode == 75)
+    }
+
+    @Test func failsWithBusyWhileTheSessionIsStillStarting() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+
+        let error = #expect(throws: CommandLineError.self) { try makeResolver(environment).resolve(id) }
+
+        #expect(error == .busy("Session \(id) is still starting"))
+        #expect(!LockAcquisition.isHeld(environment.store.actionLock(for: id)))
+    }
+
+    @Test func waitsForAStartingSessionToBecomeActive() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let keeperLock = try holdSessionLock(id, in: environment)
+        defer { keeperLock.release() }
+        let store = environment.store
+        var activeStatus = try store.readStoredStatus(id)
+        activeStatus.state = .active
+        let active = activeStatus
+        let resolver = ActiveSessionResolver(
+            store: store, clock: { environment.clock.now }, startWaitSeconds: 5, actionLockWaitSeconds: 1, pollSeconds: 0.05)
+        let activator = Thread {
+            Thread.sleep(forTimeInterval: 0.2)
+            try? store.writeStatus(active, for: id)
+        }
+
+        activator.start()
+        let session = try resolver.resolve(id)
+        session.release()
+
+        #expect(session.status.state == .active)
+    }
+
+    @Test func failsWithInvalidInputForAnEndedSessionNamingTheReason() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        try setState(.ended, of: id, in: environment, reason: .idle)
+
+        let error = #expect(throws: CommandLineError.self) { try makeResolver(environment).resolve(id) }
+
+        #expect(error == .invalidInput("Session \(id) ended: idle"))
+        #expect(error?.exitCode == 65)
+    }
+
+    @Test func treatsASessionWhoseKeeperDiedAsEnded() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        try setState(.active, of: id, in: environment)
+
+        let error = #expect(throws: CommandLineError.self) { try makeResolver(environment).resolve(id) }
+
+        #expect(error == .invalidInput("Session \(id) ended: keeper_died"))
+    }
+
+    @Test func refusesASessionThatIsEnding() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        try setState(.ending, of: id, in: environment)
+        let keeperLock = try holdSessionLock(id, in: environment)
+        defer { keeperLock.release() }
+
+        let error = #expect(throws: CommandLineError.self) { try makeResolver(environment).resolve(id) }
+
+        #expect(error == .invalidInput("Session \(id) is ending"))
+    }
+
+    @Test func refusesASessionThatEndedWhileTheActionWaitedForTheLock() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        try setState(.active, of: id, in: environment)
+        let keeperLock = try holdSessionLock(id, in: environment)
+        let teardownHolder = LockHolder(sessionID: id.rawValue, client: .agent, since: sessionTestStart)
+        let teardownLock = try #require(try LockAcquisition.tryAcquire(environment.store.actionLock(for: id), holder: teardownHolder))
+        let store = environment.store
+        var endedStatus = try store.readStoredStatus(id)
+        endedStatus.state = .ended
+        endedStatus.endReason = .idle
+        let ended = endedStatus
+        let resolver = ActiveSessionResolver(
+            store: store, clock: { environment.clock.now }, startWaitSeconds: 1, actionLockWaitSeconds: 5, pollSeconds: 0.05)
+        let teardown = Thread {
+            Thread.sleep(forTimeInterval: 0.2)
+            try? store.writeStatus(ended, for: id)
+            keeperLock.release()
+            teardownLock.release()
+        }
+
+        teardown.start()
+        let error = #expect(throws: CommandLineError.self) { try resolver.resolve(id) }
+
+        #expect(error == .invalidInput("Session \(id) ended: idle"))
+        #expect(!LockAcquisition.isHeld(store.actionLock(for: id)))
+    }
+}

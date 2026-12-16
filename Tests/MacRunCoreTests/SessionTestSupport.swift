@@ -1,0 +1,258 @@
+import Foundation
+import Testing
+
+@testable import MacRunCore
+
+let sessionTestStart = Date(timeIntervalSince1970: 1_700_000_000)
+let sessionTestRuntime = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+let sessionTestApp = SessionApp(path: "/Volumes/Build/mac-test/Fixture.app", bundleID: "dev.macnode.fixture", executableName: "Fixture")
+
+/// A clock that moves only when a test or a fake sleep moves it.
+final class FakeClock: @unchecked Sendable {
+    private let stateLock = NSLock()
+    private var current: Date
+
+    init(_ start: Date = sessionTestStart) {
+        current = start
+    }
+
+    var now: Date { stateLock.withLock { current } }
+
+    func advance(by seconds: TimeInterval) {
+        stateLock.withLock { current = current.addingTimeInterval(seconds) }
+    }
+}
+
+struct RecordedToolCall: Equatable {
+    let executable: String
+    let arguments: [String]
+    let timeoutSeconds: TimeInterval?
+    let environment: [String: String]
+}
+
+private struct FakeSimulatorCopy {
+    let udid: String
+    let name: String
+    var state: String
+    let dataPath: String
+}
+
+/// Answers `macui`, `axe` and `xcrun simctl` the way a healthy Mac would, unless a test scripts a failure.
+/// Every call is recorded.
+final class FakeSessionTools: ToolRunning, @unchecked Sendable {
+    private let stateLock = NSLock()
+    private var recordedCalls: [RecordedToolCall] = []
+    private var copies: [FakeSimulatorCopy] = []
+    private var nextUDIDNumber = 1
+    private let dataDirectory: URL
+    private var scriptedFailures: [String: ProcessOutput] = [:]
+    private var scriptedTimeouts: Set<String> = []
+    private var launchedPID: Int32 = 4321
+    private var launchedBundleID: String?
+    private var axeVersionOutput = AXePin.version
+
+    init(dataDirectory: URL) {
+        self.dataDirectory = dataDirectory
+        _ = addGolden()
+    }
+
+    var calls: [RecordedToolCall] { stateLock.withLock { recordedCalls } }
+    var copyNames: [String] { stateLock.withLock { copies.map(\.name).filter { $0.hasPrefix("mac-node copy") } } }
+
+    /// Calls whose first argument is `name`, for `macui`; the simctl subcommand for `xcrun simctl`.
+    func calls(of name: String) -> [RecordedToolCall] {
+        calls.filter { Self.key(of: $0.executable, $0.arguments) == name }
+    }
+
+    /// The arguments after `simctl` of every simctl call.
+    var simctlCalls: [[String]] {
+        calls.filter { $0.arguments.first == "simctl" }.map { Array($0.arguments.dropFirst()) }
+    }
+
+    func fail(_ key: String, exitStatus: Int32, standardError: String) {
+        stateLock.withLock {
+            scriptedFailures[key] = ProcessOutput(
+                exitStatus: exitStatus, standardOutput: Data(), standardError: Data(standardError.utf8))
+        }
+    }
+
+    func timeOut(_ key: String) {
+        _ = stateLock.withLock { scriptedTimeouts.insert(key) }
+    }
+
+    func setAXeVersionOutput(_ output: String) {
+        stateLock.withLock { axeVersionOutput = output }
+    }
+
+    func setLaunchedApp(pid: Int32, bundleID: String) {
+        stateLock.withLock {
+            launchedPID = pid
+            launchedBundleID = bundleID
+        }
+    }
+
+    func run(
+        _ executablePath: String, _ arguments: [String], currentDirectory: URL?, timeoutSeconds: TimeInterval?,
+        additionalEnvironment: [String: String]
+    ) throws -> ProcessOutput {
+        let key = Self.key(of: executablePath, arguments)
+        let isTimedOut = stateLock.withLock {
+            recordedCalls.append(
+                RecordedToolCall(
+                    executable: executablePath, arguments: arguments, timeoutSeconds: timeoutSeconds,
+                    environment: additionalEnvironment))
+            return scriptedTimeouts.contains(key)
+        }
+        if isTimedOut {
+            throw ProcessRunnerError.timedOut(
+                executablePath: executablePath, arguments: arguments, seconds: timeoutSeconds ?? 0)
+        }
+        if let failure = stateLock.withLock({ scriptedFailures[key] }) { return failure }
+        return stateLock.withLock { answer(executablePath, arguments) }
+    }
+
+    func runAppendingOutput(
+        _ executablePath: String, _ arguments: [String], currentDirectory: URL?, logFile: URL,
+        onLaunch: (@Sendable (Int32) -> Void)?
+    ) throws -> Int32 {
+        Issue.record("A session must not append tool output to a log")
+        return 0
+    }
+
+    /// `macui <command>` is keyed by its command, `axe` by "axe", `xcrun simctl <command>` by "simctl <command>".
+    private static func key(of executablePath: String, _ arguments: [String]) -> String {
+        switch URL(filePath: executablePath).lastPathComponent {
+        case "macui": return arguments.first.map { "macui \($0)" } ?? "macui"
+        case "axe": return "axe"
+        default: return arguments.first == "simctl" ? "simctl \(arguments.dropFirst().first ?? "")" : executablePath
+        }
+    }
+
+    private func answer(_ executablePath: String, _ arguments: [String]) -> ProcessOutput {
+        switch URL(filePath: executablePath).lastPathComponent {
+        case "macui": return answerMacUI(arguments)
+        case "axe": return success(axeVersionOutput + "\n")
+        default: return answerSimctl(Array(arguments.dropFirst()))
+        }
+    }
+
+    private func answerMacUI(_ arguments: [String]) -> ProcessOutput {
+        guard arguments.first == "launch" else { return success("{}") }
+        let bundleID = launchedBundleID ?? sessionTestApp.bundleID
+        return success("{\"pid\":\(launchedPID),\"bundle_id\":\"\(bundleID)\"}")
+    }
+
+    private func answerSimctl(_ subcommand: [String]) -> ProcessOutput {
+        switch subcommand[0] {
+        case "list" where subcommand[1] == "devices": return success(devicesJSON())
+        case "list": return success(runtimesJSON)
+        case "clone":
+            let udid = makeCopy(named: subcommand[2])
+            return success(udid)
+        case "bootstatus": setState("Booted", of: subcommand[1])
+        case "shutdown": setState("Shutdown", of: subcommand[1])
+        case "delete": copies.removeAll { $0.udid == subcommand[1] }
+        default: break  // install, launch, erase and the like succeed without output
+        }
+        return success("")
+    }
+
+    private func addGolden() -> String {
+        stateLock.withLock { makeCopy(named: "mac-node golden iPhone 17") }
+    }
+
+    private func makeCopy(named name: String) -> String {
+        let udid = "UDID-\(nextUDIDNumber)"
+        nextUDIDNumber += 1
+        copies.append(
+            FakeSimulatorCopy(udid: udid, name: name, state: "Shutdown", dataPath: dataDirectory.appending(path: udid).path))
+        return udid
+    }
+
+    private func setState(_ state: String, of udid: String) {
+        if let index = copies.firstIndex(where: { $0.udid == udid }) { copies[index].state = state }
+    }
+
+    private func devicesJSON() -> String {
+        let entries = copies.map {
+            "{\"udid\":\"\($0.udid)\",\"name\":\"\($0.name)\",\"state\":\"\($0.state)\",\"isAvailable\":true,\"dataPath\":\"\($0.dataPath)\"}"
+        }
+        return "{\"devices\":{\"\(sessionTestRuntime)\":[\(entries.joined(separator: ","))]}}"
+    }
+
+    private var runtimesJSON: String {
+        """
+        {"runtimes":[{"identifier":"\(sessionTestRuntime)","isAvailable":true,"supportedDeviceTypes":[
+        {"name":"iPhone 17","identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17"}]}]}
+        """
+    }
+
+    private func success(_ output: String) -> ProcessOutput {
+        ProcessOutput(exitStatus: 0, standardOutput: Data(output.utf8), standardError: Data())
+    }
+}
+
+/// A temporary mac-test root with fake tools and a fake clock, and everything a keeper test needs.
+final class SessionTestEnvironment: @unchecked Sendable {
+    let root: URL
+    let paths: MacTestPaths
+    let executableDirectory = URL(filePath: "/opt/test-bin", directoryHint: .isDirectory)
+    let tools: FakeSessionTools
+    let clock = FakeClock()
+    let poolConfiguration: SimulatorPoolConfiguration
+
+    var store: SessionStore { SessionStore(paths: paths) }
+    var locks: LockTable { LockTable(paths: paths) }
+
+    init() throws {
+        root = try makeTemporaryDirectory().resolvingSymlinksInPath()
+        paths = MacTestPaths(root: root)
+        let allowedRoot = root.appending(path: "sims", directoryHint: .isDirectory)
+        let deviceSet = allowedRoot.appending(path: "Devices", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: deviceSet, withIntermediateDirectories: true)
+        tools = FakeSessionTools(dataDirectory: deviceSet)
+        poolConfiguration = SimulatorPoolConfiguration(
+            allowedRoot: allowedRoot, deviceSetDirectory: deviceSet, passesSetArgument: false,
+            goldens: SimulatorPoolConfiguration.production.goldens, commandTimeoutSeconds: 11, bootTimeoutSeconds: 22)
+    }
+
+    deinit { try? FileManager.default.removeItem(at: root) }
+
+    var pool: SimulatorPool {
+        SimulatorPool(
+            configuration: poolConfiguration, tools: tools, log: { _ in }, isOwnerAlive: { [paths] in $0.isAlive(in: paths) })
+    }
+
+    var appControl: AppControl {
+        AppControl(tools: tools, executableDirectory: executableDirectory, simulatorPool: pool)
+    }
+
+    /// `onSleep` runs after the fake clock moved on, once per second of the keeper's loop.
+    func makeKeeper(
+        isTerminationRequested: @escaping @Sendable () -> Bool = { false },
+        actionLockWaitSeconds: TimeInterval = 0.2,
+        onSleep: @escaping @Sendable () -> Void = {}
+    ) -> SessionKeeper {
+        let clock = clock
+        return SessionKeeper(
+            paths: paths, now: { clock.now },
+            sleep: { seconds in
+                clock.advance(by: seconds)
+                onSleep()
+            },
+            isTerminationRequested: isTerminationRequested, appControl: appControl, simulatorPool: pool,
+            actionLockWaitSeconds: actionLockWaitSeconds)
+    }
+
+    func createSession(
+        target: SessionTarget, device: String? = nil, client: ClientKind = .agent, app: SessionApp = sessionTestApp
+    ) throws -> SessionID {
+        let request = SessionRequest(
+            target: target, appJobID: "20261214-093000-a1b2c3", device: device, client: client, submittedAt: clock.now)
+        return try store.create(request, app: app, now: clock.now)
+    }
+
+    func holdResource(_ resource: Resource, as holder: LockHolder) throws -> HeldLock {
+        try #require(try LockAcquisition.tryAcquire(locks.lock(for: resource), holder: holder))
+    }
+}

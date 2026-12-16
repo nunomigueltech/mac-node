@@ -9,19 +9,74 @@ public enum Resource: String, Sendable, CaseIterable {
     public static let simSlots: [Resource] = [.simSlot1, .simSlot2]
 }
 
+/// Who holds a lock: a job runner or a UI session keeper. The JSON carries `job_id` or `session_id`, never both.
 public struct LockHolder: Codable, Sendable, Equatable {
-    public let jobID: String
+    public enum Owner: Sendable, Equatable {
+        case job(id: String)
+        case session(id: String)
+    }
+
+    public let owner: Owner
     public let client: ClientKind
     public let since: Date
 
-    public init(jobID: String, client: ClientKind, since: Date) {
-        self.jobID = jobID
+    public init(owner: Owner, client: ClientKind, since: Date) {
+        self.owner = owner
         self.client = client
         self.since = since
     }
 
+    public init(jobID: String, client: ClientKind, since: Date) {
+        self.init(owner: .job(id: jobID), client: client, since: since)
+    }
+
+    public init(sessionID: String, client: ClientKind, since: Date) {
+        self.init(owner: .session(id: sessionID), client: client, since: since)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let jobID = try container.decodeIfPresent(String.self, forKey: .jobID) {
+            owner = .job(id: jobID)
+        } else if let sessionID = try container.decodeIfPresent(String.self, forKey: .sessionID) {
+            owner = .session(id: sessionID)
+        } else {
+            throw DecodingError.keyNotFound(
+                CodingKeys.jobID,
+                .init(codingPath: decoder.codingPath, debugDescription: "A lock holder needs job_id or session_id"))
+        }
+        client = try container.decode(ClientKind.self, forKey: .client)
+        since = try container.decode(Date.self, forKey: .since)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch owner {
+        case .job(let id): try container.encode(id, forKey: .jobID)
+        case .session(let id): try container.encode(id, forKey: .sessionID)
+        }
+        try container.encode(client, forKey: .client)
+        try container.encode(since, forKey: .since)
+    }
+
+    /// For messages, e.g. "ci job 20261214-093000-a1b2c3 since 14:02" or "agent session ... since 14:02".
+    public var summary: String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "HH:mm"
+        let ownerKind: String
+        let ownerID: String
+        switch owner {
+        case .job(let id): (ownerKind, ownerID) = ("job", id)
+        case .session(let id): (ownerKind, ownerID) = ("session", id)
+        }
+        return "\(client.rawValue) \(ownerKind) \(ownerID) since \(formatter.string(from: since))"
+    }
+
     private enum CodingKeys: String, CodingKey {
         case jobID = "job_id"
+        case sessionID = "session_id"
         case client
         case since
     }
@@ -140,6 +195,15 @@ public enum LockAcquisition {
             try onWaiting(firstCandidate, firstCandidateHolder)
             Thread.sleep(forTimeInterval: pollInterval)
         }
+    }
+
+    /// Polls until `lock` is acquired; throws `LockError.timedOut` after `waitSeconds`.
+    static func acquire(
+        _ lock: NamedLock, holder: LockHolder, waitSeconds: TimeInterval, pollInterval: TimeInterval
+    ) throws -> HeldLock {
+        try acquireFirst(
+            of: [lock], holder: holder, deadline: Date().addingTimeInterval(waitSeconds),
+            pollInterval: pollInterval, onWaiting: { _, _ in })
     }
 
     /// Nil if nobody holds the lock, or if the holder JSON is unreadable.

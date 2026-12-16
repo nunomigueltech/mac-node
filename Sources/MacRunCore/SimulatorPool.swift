@@ -45,11 +45,14 @@ struct SimulatorPoolConfiguration: Sendable {
 
 enum PoolOwner: Equatable {
     case job(JobID)
+    case session(SessionID)
 
-    /// A copy whose owner is not alive is stale.
-    func isAlive(in store: JobStore) -> Bool {
+    /// A copy whose owner is not alive is stale. A job lives while its runner lock is held, a session
+    /// while its keeper holds `session.lock`.
+    func isAlive(in paths: MacTestPaths) -> Bool {
         switch self {
-        case .job(let id): store.isRunnerAlive(id)
+        case .job(let id): JobStore(paths: paths).isRunnerAlive(id)
+        case .session(let id): SessionStore(paths: paths).isKeeperAlive(id)
         }
     }
 }
@@ -58,23 +61,30 @@ enum PoolOwner: Equatable {
 enum PoolCopyName {
     private static let prefixTokens = ["mac-node", "copy"]
     private static let jobToken = "job"
+    private static let sessionToken = "session"
 
     static func make(slot: Resource, owner: PoolOwner) -> String {
+        let ownerTokens: [String]
         switch owner {
-        case .job(let id): (prefixTokens + [slot.rawValue, jobToken, id.rawValue]).joined(separator: " ")
+        case .job(let id): ownerTokens = [jobToken, id.rawValue]
+        case .session(let id): ownerTokens = [sessionToken, id.rawValue]
         }
+        return (prefixTokens + [slot.rawValue] + ownerTokens).joined(separator: " ")
     }
 
-    /// Only names of exactly the form `mac-node copy <slot> job <job id>` parse.
+    /// Only names of exactly the form `mac-node copy <slot> job <job id>` or
+    /// `mac-node copy <slot> session <session id>` parse.
     static func parse(_ name: String) -> (slot: Resource, owner: PoolOwner)? {
         let tokens = name.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
         guard tokens.count == prefixTokens.count + 3,
             Array(tokens.prefix(prefixTokens.count)) == prefixTokens,
-            let slot = Resource(rawValue: tokens[2]), Resource.simSlots.contains(slot),
-            tokens[3] == jobToken,
-            let id = JobID(validating: tokens[4])
+            let slot = Resource(rawValue: tokens[2]), Resource.simSlots.contains(slot)
         else { return nil }
-        return (slot, .job(id))
+        switch tokens[3] {
+        case jobToken: return JobID(validating: tokens[4]).map { (slot, .job($0)) }
+        case sessionToken: return SessionID(validating: tokens[4]).map { (slot, .session($0)) }
+        default: return nil
+        }
     }
 }
 
@@ -109,6 +119,7 @@ enum SimulatorPoolError: Error, CustomStringConvertible {
     case noGenericRuntime
     case unknownDevice(requested: String, goldens: [GoldenDevice], runtimeIdentifier: String)
     case goldenMissing(deviceName: String, runtimeIdentifier: String)
+    case refusedToErase(deviceName: String, udid: String, problem: String)
 
     var description: String {
         switch self {
@@ -137,6 +148,8 @@ enum SimulatorPoolError: Error, CustomStringConvertible {
                 + "; any model name supported by \(runtimeIdentifier) is also accepted. UDIDs are not accepted."
         case .goldenMissing(let deviceName, let runtimeIdentifier):
             "The golden simulator \"\(deviceName)\" does not exist on \(runtimeIdentifier); run 'mac-run sims-setup'"
+        case .refusedToErase(let deviceName, let udid, let problem):
+            "Refusing to erase \"\(deviceName)\" (\(udid)): \(problem)"
         }
     }
 
@@ -220,6 +233,33 @@ struct SimulatorPool {
                 "Could not remove \(copy.name) (\(copy.udid)): \(describeForUser(error)). "
                     + "The copy is left for the next sweep.")
         }
+    }
+
+    /// Wipes a copy's data and boots it again, for an iOS app reset. Refuses a device that is not named like a
+    /// pool copy or whose data is not inside the device set, the same guards as deleting.
+    func erase(_ copy: PooledSimulator) throws {
+        let realSetPath = try requireDeviceSetInsideAllowedRoot()
+        guard PoolCopyName.parse(copy.name) != nil else {
+            throw SimulatorPoolError.refusedToErase(
+                deviceName: copy.name, udid: copy.udid, problem: "it is not a pool copy")
+        }
+        guard let listed = try listDevices().first(where: { $0.udid == copy.udid }) else {
+            throw SimulatorPoolError.refusedToErase(
+                deviceName: copy.name, udid: copy.udid, problem: "it is not in the device set")
+        }
+        guard Self.isDataInside(realSetPath: realSetPath, dataPath: listed.dataPath) else {
+            throw SimulatorPoolError.refusedToErase(
+                deviceName: copy.name, udid: copy.udid,
+                problem: "its data is not inside the device set \(realSetPath)")
+        }
+        do {
+            try simctl(["shutdown", copy.udid])
+        } catch SimulatorPoolError.simctlFailed {
+            log("Shutting down \(copy.name) failed; it may already be shut down")
+        }
+        try simctl(["erase", copy.udid])
+        try simctl(["bootstatus", copy.udid, "-b"], timeoutSeconds: configuration.bootTimeoutSeconds)
+        log("Erased \(copy.name) (\(copy.udid))")
     }
 
     /// Returns the names of the copies removed.
@@ -345,15 +385,20 @@ struct SimulatorPool {
 
     // MARK: simctl
 
+    /// Runs `xcrun simctl` on the pool's device set and returns its trimmed standard output.
+    /// `environment` is added to the child's (for example `SIMCTL_CHILD_` variables for `simctl launch`).
     @discardableResult
-    private func simctl(_ subcommand: [String], timeoutSeconds: TimeInterval? = nil) throws -> String {
+    func simctl(
+        _ subcommand: [String], timeoutSeconds: TimeInterval? = nil, environment: [String: String] = [:]
+    ) throws -> String {
         let setArguments = configuration.passesSetArgument ? ["--set", configuration.deviceSetDirectory.path] : []
         let subcommandName = subcommand[0]
         let output: ProcessOutput
         do {
             output = try tools.run(
                 XcodebuildInvocation.xcrunPath, ["simctl"] + setArguments + subcommand,
-                currentDirectory: nil, timeoutSeconds: timeoutSeconds ?? configuration.commandTimeoutSeconds)
+                currentDirectory: nil, timeoutSeconds: timeoutSeconds ?? configuration.commandTimeoutSeconds,
+                additionalEnvironment: environment)
         } catch ProcessRunnerError.timedOut(_, _, let seconds) {
             throw SimulatorPoolError.simulatorServiceNotResponding(
                 subcommand: subcommandName, seconds: Int(seconds.rounded(.up)))

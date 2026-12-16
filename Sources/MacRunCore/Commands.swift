@@ -17,6 +17,23 @@ struct JobLaunching: Sendable {
     }
 }
 
+/// How the subcommands start and signal a session's keeper process. Tests replace it so no process is spawned.
+struct SessionLaunching: Sendable {
+    var launch: @Sendable (SessionID) throws -> Void
+    var stop: @Sendable (SessionID, Int32) throws -> Void
+
+    static func detachedProcess(paths: MacTestPaths) -> SessionLaunching {
+        let launcher = SessionLauncher(store: SessionStore(paths: paths))
+        return SessionLaunching(
+            launch: { id in
+                let executableDirectory = try ExecutableLocation.currentExecutableDirectory()
+                try launcher.launch(id, executablePath: executableDirectory.appending(path: "mac-run").path)
+            },
+            stop: { id, signal in try launcher.stop(id, signal: signal) }
+        )
+    }
+}
+
 enum CommandResult: Equatable {
     /// Printed to stdout followed by a newline.
     case output(String)
@@ -33,13 +50,26 @@ struct MacRun {
     let paths: MacTestPaths
     let clock: @Sendable () -> Date
     let jobLaunching: JobLaunching
+    let sessionLaunching: SessionLaunching
+    /// Where `macui` and `AXe/` are found. Resolved when needed.
+    let executableDirectory: @Sendable () throws -> URL
     let readWifiStatus: @Sendable () -> WifiStatus?
     let readMemoryPressure: @Sendable () -> MemoryPressure?
     let simulatorPoolConfiguration: SimulatorPoolConfiguration
     let tools: any ToolRunning
 
-    private var jobStore: JobStore { JobStore(paths: paths) }
-    private var workspaceStore: WorkspaceStore { WorkspaceStore(paths: paths) }
+    var jobStore: JobStore { JobStore(paths: paths) }
+    var sessionStore: SessionStore { SessionStore(paths: paths) }
+    var workspaceStore: WorkspaceStore { WorkspaceStore(paths: paths) }
+
+    var simulatorPool: SimulatorPool {
+        SimulatorPool(
+            configuration: simulatorPoolConfiguration,
+            tools: tools,
+            log: { reportOnStandardError("mac-run: \($0)") },
+            isOwnerAlive: { [paths] in $0.isAlive(in: paths) }
+        )
+    }
 
     func run(arguments: [String]) throws(CommandLineError) -> CommandResult {
         do {
@@ -51,6 +81,10 @@ struct MacRun {
         } catch let error as WorkspaceError {
             throw CommandLineError.invalidInput(error.description)
         } catch let error as SourcePathError {
+            throw CommandLineError.invalidInput(error.description)
+        } catch let error as SessionStoreError {
+            throw CommandLineError.invalidInput(error.description)
+        } catch let error as BuiltAppError {
             throw CommandLineError.invalidInput(error.description)
         } catch {
             throw CommandLineError.internalFailure(describeForUser(error))
@@ -69,6 +103,11 @@ struct MacRun {
         case .status: return try encode(showStatus())
         case .simsSetup: return try encode(setUpSimulators())
         case .runJob(let id): return .exitCode(JobRunner(paths: paths).run(id))
+        case .sessionStart(let request): return try encode(startSession(request))
+        case .session(let query): return try encode(showSession(query))
+        case .sessionEnd(let id): return try encode(endSession(id))
+        case .runSession(let id): return .exitCode(try runSessionKeeper(id))
+        case .ui(let request): return try encode(performUI(request))
         }
     }
 
@@ -243,6 +282,7 @@ struct MacRun {
         return StatusOutput(
             resources: resources,
             jobs: try listQueuedJobs(),
+            sessions: try listActiveSessions(),
             diskFreeBytes: try readFreeDiskBytes(),
             xcodeVersion: readXcodeVersion(),
             wifi: readWifiStatus(),
@@ -296,22 +336,16 @@ struct MacRun {
             heldSlots.append(heldSlot)
         }
 
-        let pool = SimulatorPool(
-            configuration: simulatorPoolConfiguration,
-            tools: tools,
-            log: { reportOnStandardError("mac-run: \($0)") },
-            isOwnerAlive: { [jobStore] in $0.isAlive(in: jobStore) }
-        )
         return SimsSetupOutput(
             deviceSet: simulatorPoolConfiguration.deviceSetDirectory.path,
-            goldens: try pool.ensureGoldens().map(SimsSetupOutput.Golden.init)
+            goldens: try simulatorPool.ensureGoldens().map(SimsSetupOutput.Golden.init)
         )
     }
 
     // MARK: helpers
 
     /// Returns whether `isDone` became true before `timeoutSeconds` passed. Always checks once.
-    private func poll(for timeoutSeconds: TimeInterval, every intervalSeconds: TimeInterval, _ isDone: () throws -> Bool)
+    func poll(for timeoutSeconds: TimeInterval, every intervalSeconds: TimeInterval, _ isDone: () throws -> Bool)
         rethrows -> Bool
     {
         let deadline = Date().addingTimeInterval(timeoutSeconds)
@@ -323,7 +357,7 @@ struct MacRun {
         }
     }
 
-    private func encode<Output: Encodable>(_ output: Output) throws -> CommandResult {
+    func encode<Output: Encodable>(_ output: Output) throws -> CommandResult {
         return .output(String(decoding: try ContractJSON.makeEncoder().encode(output), as: UTF8.self))
     }
 }
@@ -333,6 +367,8 @@ public enum MacRunMain {
     public static func run(arguments: [String]) -> Int32 {
         let paths = MacTestPaths.production
         let macRun = MacRun(paths: paths, clock: { Date() }, jobLaunching: .detachedProcess(paths: paths),
+            sessionLaunching: .detachedProcess(paths: paths),
+            executableDirectory: ExecutableLocation.currentExecutableDirectory,
             readWifiStatus: WifiStatus.readFromCoreWLAN, readMemoryPressure: MemoryPressure.readFromKernel,
             simulatorPoolConfiguration: .production, tools: SystemTools()
         )
@@ -509,6 +545,7 @@ struct QueuedJob: Encodable {
 struct StatusOutput: Encodable {
     let resources: [ResourceStatus]
     let jobs: [QueuedJob]
+    let sessions: [SessionSummary]
     let diskFreeBytes: Int
     let xcodeVersion: String?
     let wifi: WifiStatus?
@@ -518,6 +555,7 @@ struct StatusOutput: Encodable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(resources, forKey: .resources)
         try container.encode(jobs, forKey: .jobs)
+        try container.encode(sessions, forKey: .sessions)
         try container.encode(diskFreeBytes, forKey: .diskFreeBytes)
         try container.encode(xcodeVersion, forKey: .xcodeVersion)  // null when xcodebuild fails, never omitted
         try container.encode(wifi, forKey: .wifi)  // null without an associated Wi-Fi interface, never omitted
@@ -525,7 +563,7 @@ struct StatusOutput: Encodable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case resources, jobs, wifi
+        case resources, jobs, sessions, wifi
         case diskFreeBytes = "disk_free_bytes"
         case xcodeVersion = "xcode_version"
         case memoryPressure = "memory_pressure"

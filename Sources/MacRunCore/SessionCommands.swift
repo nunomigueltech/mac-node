@@ -1,0 +1,240 @@
+import Foundation
+
+extension MacRun {
+    static let sessionPollSeconds: TimeInterval = 0.5
+    static let sessionEndWaitSeconds: TimeInterval = 25
+
+    // MARK: session-start
+
+    func startSession(_ start: SessionStartRequest) throws -> SessionStartOutput {
+        let app = try locateApp(of: start)
+        try makeDeadSessionSweeper().sweepAll()
+
+        let request = SessionRequest(
+            target: start.target, appJobID: start.appJob.rawValue, device: start.device, client: start.client,
+            submittedAt: clock())
+        let sessionApp = SessionApp(path: app.path, bundleID: app.bundleID, executableName: app.executableName)
+        let id = try sessionStore.create(request, app: sessionApp, now: clock())
+        do {
+            try sessionLaunching.launch(id)
+        } catch {
+            let failure = "Could not start the session keeper: \(describeForUser(error))"
+            try endWithoutKeeper(id, reason: .startFailed, message: failure)
+            throw CommandLineError.internalFailure("Could not start session \(id): \(describeForUser(error))")
+        }
+        return SessionStartOutput(sessionID: id.rawValue, state: .starting, target: start.target)
+    }
+
+    /// Checks that the job can provide an app for the target, then finds the app it built.
+    private func locateApp(of start: SessionStartRequest) throws -> BuiltApp {
+        let status = try jobStore.readStatus(start.appJob, now: clock())
+        let jobRequest = try jobStore.readRequest(start.appJob)
+        if let problem = Self.appJobProblem(start.appJob, status: status, request: jobRequest, target: start.target) {
+            throw CommandLineError.invalidInput(problem)
+        }
+        guard let workspace = WorkspaceID(validating: jobRequest.workspaceID) else {
+            throw CommandLineError.invalidInput(
+                "Job \(start.appJob) names workspace \"\(jobRequest.workspaceID)\", which is not a valid workspace id")
+        }
+        return try BuiltAppLocation.locate(
+            derivedData: workspaceStore.layout(for: workspace).derivedDataDirectory,
+            platform: start.target.platform, scheme: jobRequest.scheme)
+    }
+
+    /// Why the job cannot provide the app of a session for `target`, or nil when it can.
+    static func appJobProblem(
+        _ id: JobID, status: JobStatus, request: JobRequest, target: SessionTarget
+    ) -> String? {
+        guard status.state.isTerminal else {
+            return "App job \(id) has not finished (\(status.state.rawValue)); wait for it to pass"
+        }
+        if request.action == .test && request.kind == .package {
+            return "App job \(id) is a package test job, which builds no app; use a build job or a unit, ui or all test job"
+        }
+        let areTestsAllowedToFail = request.action == .test
+        switch status.outcome {
+        case .passed?: break
+        case .testsFailed? where areTestsAllowedToFail: break
+        default:
+            let outcome = status.outcome?.rawValue ?? "none"
+            return "App job \(id) ended with outcome \(outcome); a session needs a job that passed, "
+                + "or a unit, ui or all test job whose tests failed"
+        }
+        guard request.platform == target.platform else {
+            return "App job \(id) ran on \(request.platform.rawValue), but --target \(target.rawValue) "
+                + "needs \(target.platform.rawValue)"
+        }
+        return nil
+    }
+
+    // MARK: Dead sessions
+
+    private func makeDeadSessionSweeper() throws -> DeadSessionSweeper {
+        DeadSessionSweeper(
+            store: sessionStore, appControl: try makeAppControl(), now: clock,
+            observeProcess: ProcessObserver.observe, report: { reportOnStandardError("mac-run: \($0)") })
+    }
+
+    /// Used when no keeper will ever write the end of the session.
+    private func endWithoutKeeper(_ id: SessionID, reason: SessionEndReason, message: String) throws {
+        var status = try sessionStore.readStoredStatus(id)
+        status.state = .ended
+        status.endReason = reason
+        status.message = message
+        status.updatedAt = clock()
+        try sessionStore.writeStatus(status, for: id)
+    }
+
+    // MARK: session
+
+    func showSession(_ query: SessionQuery) throws -> SessionOutput {
+        var status = try sessionStore.readStatus(query.id, now: clock())
+        let initialState = status.state
+        _ = try poll(for: TimeInterval(query.waitSeconds), every: Self.sessionPollSeconds) {
+            status = try sessionStore.readStatus(query.id, now: clock())
+            return status.state != initialState || status.state == .ended
+        }
+        return makeSessionOutput(query.id, status)
+    }
+
+    private func makeSessionOutput(_ id: SessionID, _ status: SessionStatus) -> SessionOutput {
+        SessionOutput(id: id, status: status, lastActivityAt: sessionStore.readLastActivity(of: id))
+    }
+
+    // MARK: session-end
+
+    func endSession(_ id: SessionID) throws -> SessionOutput {
+        let sweeper = try makeDeadSessionSweeper()
+        var status = try sessionStore.readStatus(id, now: clock())
+        if status.state == .ended {
+            try sweeper.sweep(id)  // A keeper that died leaves its app and its state to be cleaned up.
+            return makeSessionOutput(id, status)
+        }
+
+        try sessionStore.requestEnd(id)
+        try sessionLaunching.stop(id, SIGTERM)
+        _ = try poll(for: Self.sessionEndWaitSeconds, every: Self.sessionPollSeconds) {
+            try sweeper.sweep(id)  // Records keeper_died when the keeper is gone and never wrote the end.
+            status = try sessionStore.readStatus(id, now: clock())
+            return status.state == .ended
+        }
+        return makeSessionOutput(id, status)
+    }
+
+    // MARK: run-session
+
+    /// The keeper process. Ignores SIGHUP and SIGPIPE and treats SIGTERM as a request to end the session.
+    func runSessionKeeper(_ id: SessionID) throws -> Int32 {
+        let termination = TerminationSignal()
+        termination.startListening()
+        defer { termination.stopListening() }
+        let keeper = SessionKeeper(
+            paths: paths, now: clock, sleep: { Thread.sleep(forTimeInterval: $0) },
+            isTerminationRequested: { termination.wasRequested }, appControl: try makeAppControl(),
+            simulatorPool: simulatorPool)
+        return keeper.run(id)
+    }
+
+    // MARK: status and `ui` support
+
+    func listActiveSessions() throws -> [SessionSummary] {
+        var summaries: [SessionSummary] = []
+        for id in try sessionStore.listSessionIDs() {
+            do {
+                let status = try sessionStore.readStatus(id, now: clock())
+                if status.state == .ended { continue }
+                summaries.append(
+                    SessionSummary(
+                        id: id, status: status, request: try sessionStore.readRequest(id),
+                        lastActivityAt: sessionStore.readLastActivity(of: id)))
+            } catch SessionStoreError.notFound {
+                continue  // A session being created has its directory before its files.
+            }
+        }
+        return summaries
+    }
+
+    func makeAppControl() throws -> AppControl {
+        AppControl(tools: tools, executableDirectory: try executableDirectory(), simulatorPool: simulatorPool)
+    }
+
+    /// For a `ui` action: waits for a starting session, refuses an ended one, takes the session's
+    /// `action.lock` and counts the call as activity. The caller releases the returned value.
+    func resolveActiveSession(_ id: SessionID) throws -> ActiveSession {
+        try ActiveSessionResolver(store: sessionStore, clock: clock).resolve(id)
+    }
+}
+
+// MARK: output shapes (the JSON contract documented in docs/mac-run.md)
+
+struct SessionStartOutput: Encodable {
+    let sessionID: String
+    let state: SessionState
+    let target: SessionTarget
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id"
+        case state, target
+    }
+}
+
+/// `state.json` plus the session's id and the time of its last activity.
+struct SessionOutput: Encodable {
+    let id: SessionID
+    let status: SessionStatus
+    let lastActivityAt: Date
+
+    init(id: SessionID, status: SessionStatus, lastActivityAt: Date?) {
+        self.id = id
+        self.status = status
+        self.lastActivityAt = lastActivityAt ?? status.startedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id"
+        case lastActivityAt = "last_activity_at"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try status.encode(to: encoder)
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .sessionID)
+        try container.encode(lastActivityAt, forKey: .lastActivityAt)
+    }
+}
+
+struct SessionSummary: Encodable {
+    let sessionID: String
+    let target: SessionTarget
+    let state: SessionState
+    let message: String
+    let appBundleID: String
+    let resource: String?
+    let device: String?
+    let startedAt: Date
+    let lastActivityAt: Date
+    let endsAt: Date?
+
+    init(id: SessionID, status: SessionStatus, request: SessionRequest, lastActivityAt: Date?) {
+        sessionID = id.rawValue
+        target = status.target
+        state = status.state
+        message = status.message
+        appBundleID = status.app.bundleID
+        resource = status.resource
+        device = request.device
+        startedAt = status.startedAt
+        self.lastActivityAt = lastActivityAt ?? status.startedAt
+        endsAt = status.endsAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id"
+        case target, state, message
+        case appBundleID = "app_bundle_id"
+        case resource, device
+        case startedAt = "started_at"
+        case lastActivityAt = "last_activity_at"
+        case endsAt = "ends_at"
+    }
+}

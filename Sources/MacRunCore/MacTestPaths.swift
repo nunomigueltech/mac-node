@@ -10,6 +10,7 @@ public struct MacTestPaths: Sendable {
     }
 
     public var jobsDirectory: URL { root.appending(path: "jobs", directoryHint: .isDirectory) }
+    public var sessionsDirectory: URL { root.appending(path: "sessions", directoryHint: .isDirectory) }
     public var workspacesDirectory: URL { root.appending(path: "workspaces", directoryHint: .isDirectory) }
     public var locksDirectory: URL { root.appending(path: "locks", directoryHint: .isDirectory) }
     public var xcodePackagesDirectory: URL { root.appending(path: "packages/xcode", directoryHint: .isDirectory) }
@@ -19,13 +20,17 @@ public struct MacTestPaths: Sendable {
         jobsDirectory.appending(path: id, directoryHint: .isDirectory)
     }
 
+    public func sessionDirectory(id: String) -> URL {
+        sessionsDirectory.appending(path: id, directoryHint: .isDirectory)
+    }
+
     public func workspaceDirectory(id: String) -> URL {
         workspacesDirectory.appending(path: id, directoryHint: .isDirectory)
     }
 
     public func createDirectories() throws {
         let directories = [
-            jobsDirectory, workspacesDirectory, locksDirectory,
+            jobsDirectory, sessionsDirectory, workspacesDirectory, locksDirectory,
             xcodePackagesDirectory, swiftPMCacheDirectory,
         ]
         for directory in directories {

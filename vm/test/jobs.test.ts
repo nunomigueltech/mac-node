@@ -13,7 +13,7 @@ const workspaceId = "0123456789abcdef";
 const jobId = "20260101-000000-abcdef";
 const remoteShell = ["ssh", "-T"];
 const startTime = 1_000_000;
-const noStatusJobs: StatusResult = { resources: [], jobs: [], disk_free_bytes: 0, xcode_version: null, wifi: null, memory_pressure: null };
+const noStatusJobs: StatusResult = { resources: [], jobs: [], sessions: [], disk_free_bytes: 0, xcode_version: null, wifi: null, memory_pressure: null };
 const workspaceInitResult = { workspace_id: workspaceId, src_path: `${workspaceId}/src/`, meta: {} };
 
 type MacRunMethod = keyof MacRunClient;
@@ -54,6 +54,7 @@ function createFakeNode(handlers: Handlers = {}, rsyncExits: number[] = []): Fak
   const calls: string[] = [];
   const macRunArgs: Record<MacRunMethod, unknown[][]> = {
     workspaceInit: [], submit: [], job: [], results: [], cancel: [], status: [],
+    sessionStart: [], session: [], sessionEnd: [], ui: [],
   };
   const rsyncArgvs: string[][] = [];
   const sleeps: number[] = [];
@@ -64,7 +65,7 @@ function createFakeNode(handlers: Handlers = {}, rsyncExits: number[] = []): Fak
     submit: () => ({ job_id: jobId, workspace_id: workspaceId, state: "queued" }),
   };
   const macRun = {} as Record<string, unknown>;
-  for (const name of ["workspaceInit", "submit", "job", "results", "cancel", "status"] as const) {
+  for (const name of ["workspaceInit", "submit", "job", "results", "cancel", "status", "sessionStart", "session", "sessionEnd", "ui"] as const) {
     macRun[name] = async (...args: unknown[]) => {
       calls.push(name);
       macRunArgs[name].push(args);
@@ -261,6 +262,17 @@ describe("fetchResults", () => {
     assert.equal((await fs.stat(directory)).isDirectory(), true);
     assert.equal(fake.rsyncArgvs.length, 1);
     assert.equal(fake.rsyncArgvs[0]?.at(-1), `${directory}/`);
+  });
+
+  it("mapsFailurePreviewsInsideTheDirectory", async () => {
+    const previews = ["1.jpg", "2.jpg"].map((name) => `attachments/previews/${name}`);
+    const summary = { ...terminalResults.summary, failure_previews: ["../../etc/passwd", ...previews] };
+    const fake = createFakeNode({ results: () => ({ ...terminalResults, summary }) });
+
+    const fetched = await fetchResults(fake.node, jobId, deadlineIn(60));
+
+    const directory = path.join(home, "results", workspaceId, jobId);
+    assert.deepEqual(fetched.failurePreviews, previews.map((preview) => path.join(directory, preview)));
   });
 
   it("doesNotDownloadAJobThatIsStillRunning", async () => {

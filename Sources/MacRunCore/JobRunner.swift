@@ -6,7 +6,8 @@ protocol ToolRunning: Sendable {
         _ executablePath: String,
         _ arguments: [String],
         currentDirectory: URL?,
-        timeoutSeconds: TimeInterval?
+        timeoutSeconds: TimeInterval?,
+        additionalEnvironment: [String: String]
     ) throws -> ProcessOutput
 
     func runAppendingOutput(
@@ -22,6 +23,17 @@ extension ToolRunning {
     func run(_ executablePath: String, _ arguments: [String], currentDirectory: URL?) throws -> ProcessOutput {
         try run(executablePath, arguments, currentDirectory: currentDirectory, timeoutSeconds: nil)
     }
+
+    func run(
+        _ executablePath: String,
+        _ arguments: [String],
+        currentDirectory: URL?,
+        timeoutSeconds: TimeInterval?
+    ) throws -> ProcessOutput {
+        try run(
+            executablePath, arguments, currentDirectory: currentDirectory, timeoutSeconds: timeoutSeconds,
+            additionalEnvironment: [:])
+    }
 }
 
 struct SystemTools: ToolRunning {
@@ -29,10 +41,12 @@ struct SystemTools: ToolRunning {
         _ executablePath: String,
         _ arguments: [String],
         currentDirectory: URL?,
-        timeoutSeconds: TimeInterval?
+        timeoutSeconds: TimeInterval?,
+        additionalEnvironment: [String: String]
     ) throws -> ProcessOutput {
         try ProcessRunner.run(
-            executablePath, arguments, currentDirectory: currentDirectory, timeoutSeconds: timeoutSeconds)
+            executablePath, arguments, currentDirectory: currentDirectory, timeoutSeconds: timeoutSeconds,
+            additionalEnvironment: additionalEnvironment)
     }
 
     func runAppendingOutput(
@@ -282,7 +296,7 @@ final class JobExecution {
             configuration: simulatorPoolConfiguration,
             tools: tools,
             log: log,
-            isOwnerAlive: { [store] in $0.isAlive(in: store) }
+            isOwnerAlive: { [paths] in $0.isAlive(in: paths) }
         )
     }
 
@@ -327,7 +341,7 @@ final class JobExecution {
         case let verdict as JobVerdict:
             return verdict
         case let LockError.timedOut(lockName, holder):
-            let holderDetails = holder.map { ": held by \(Self.describe($0))" } ?? ""
+            let holderDetails = holder.map { ": held by \($0.summary)" } ?? ""
             let message = "Gave up after \(request.lockWaitSeconds) s waiting for \(lockName)\(holderDetails)"
             return JobVerdict(outcome: .lockTimeout, message: message)
         case JobInterruption.cancelled:
@@ -498,14 +512,6 @@ final class JobExecution {
 
     static func waitingMessage(lockName: String, holder: LockHolder?) -> String {
         guard let holder else { return "Waiting for \(lockName)…" }
-        return "Waiting for \(lockName): \(describe(holder))…"
-    }
-
-    private static func describe(_ holder: LockHolder) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = .current
-        formatter.dateFormat = "HH:mm"
-        return "\(holder.client.rawValue) job \(holder.jobID) since \(formatter.string(from: holder.since))"
+        return "Waiting for \(lockName): \(holder.summary)…"
     }
 }

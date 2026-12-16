@@ -15,16 +15,27 @@ The root is `/Volumes/Build/mac-test`. Every path below is relative to it unless
 
 Jobs run detached from SSH: submit spawns `mac-run run-job <id>` as a new session leader with its output appended to the job's `log.txt`, so dropping the SSH connection never affects a job. The runner's pid is stored in `runner.pid` in the job directory. launchd is not used because jobs started in its GUI domain cannot access the external build volume (macOS privacy protection), while processes started from an SSH session can.
 
+A client can also drive the app a job built, in an interactive UI session:
+
+1. Builds the app with a `build` or `test` job (see above).
+2. Calls `mac-run session-start --target mac|ios --app-job <job id>`, which returns a session id immediately, and polls `mac-run session` until the state is `active`.
+3. Calls `mac-run ui <action> --session <id>` for each step; most actions return a screenshot.
+4. Calls `mac-run session-end`, or lets the session end by itself after 2 minutes without activity or after 20 minutes in total.
+
+A session is run by a detached keeper process (`mac-run run-session <id>`), started the same way as a job runner, so dropping the SSH connection never affects it. See UI sessions.
+
 ### How clients reach it
 
 Clients use SSH with a forced command, `mac-node-dispatch`. It allows exactly these commands:
 
-- `mac-run <subcommand>` with subcommand one of `workspace-init`, `submit`, `job`, `results`, `cancel`, `status`. `run-job` (internal) and `sims-setup` (local only) are refused.
+- `mac-run <subcommand>` with subcommand one of `workspace-init`, `submit`, `job`, `results`, `cancel`, `status`, `session-start`, `session`, `session-end`, `ui`. `run-job` and `run-session` (internal) and `sims-setup` (local only) are refused.
 - `rsync --server ...`, executed through `rrsync` restricted to `<root>/workspaces/`. The rrsync is a copy configured to run Homebrew's rsync 3.5.2 (see `scripts/configure-rrsync.sh`; stock rrsync runs Apple's openrsync, which rejects options Homebrew clients send).
 
 `mac-run` is always the executable beside `mac-node-dispatch`; its path is never taken from argv or PATH.
 
-Tools on the Mac: Xcode 27.2, Homebrew rsync 3.5.2.
+Every command is appended to the dispatch log, `~/Library/Logs/mac-node/dispatch.log` of the dispatching user, as one JSON line with the verdict. A command containing `--text` (typed text) or `--payload` (a push payload) is cut right after the first of them and `<redacted>` is appended, so the secret and every option after it stay out of the log; the command is then shortened to 1024 characters.
+
+Tools on the Mac: Xcode 27.2, Homebrew rsync 3.5.2, and for UI sessions `macui` and AXe (see Tools beside mac-run).
 
 ### Output and errors
 
@@ -38,6 +49,8 @@ Tools on the Mac: Xcode 27.2, Homebrew rsync 3.5.2.
 | 64 | Usage error: unknown subcommand or option, missing option or value, option given twice (unless repeatable), wrong number of positional arguments, missing `--kind` for a test |
 | 65 | Invalid or unknown input: a bad value (unsafe characters, wrong enum, number out of range), an inconsistent option combination, an unknown job or workspace |
 | 70 | Internal failure (disk errors, the runner could not be started, ...) |
+| 75 | Busy: trying again later may work. `ui` while the session is still starting (after waiting 20 s) or while another action runs in the session (after waiting 10 s); an AXe call that reports `busy` |
+| 77 | Refused: `macui` refused to act because the target was not the app under test (wrong process, a point on another app's window, an element of another process) |
 
 `job --follow` is the exception: it exits with the job's exit code (see Outcomes). Exit code 4 is reserved for the client's own "Mac unreachable"; `mac-run` never uses it. The `ssh` client itself exits 255 when the connection fails.
 
@@ -48,6 +61,7 @@ Free-form values are `--scheme`, `--device`, each `--only`, `--workspace-file`, 
 - `--source-path` must be absolute (start with `/`).
 - `--subdir`, `--workspace-file`, `--project` must be relative (no leading `/`) and have no `..` component. If the path already exists in the workspace's `src/`, submit also resolves it (following symlinks) and rejects it if it leaves `src/`. Paths that do not exist yet are only checked syntactically; the runner checks again when it runs.
 - Option values are always the next argument, even if it starts with `-`; that is how `--scheme -evil` is reported as a bad value rather than a missing one.
+- The same rule applies to the free-form values of the session commands: `--app-job`, `--device`, and for `ui` each `--id`, `--label`, `--url`, `--item`, `--arg`. `--text` (the one value that may start with `-`) must not be empty or contain NUL, `\n` or `\r`; `--payload` is described under `ui`. Session ids and job ids must have the id syntax (65 otherwise).
 
 ## Subcommands
 
@@ -200,6 +214,14 @@ Output:
       "client": "agent", "submitted_at": "2026-01-31T14:03:09Z"
     }
   ],
+  "sessions": [
+    {
+      "session_id": "20260131-141000-d4e5f6", "target": "ios", "state": "active", "message": "Active",
+      "app_bundle_id": "dev.example.app", "resource": "sim-slot-1", "device": "iphone",
+      "started_at": "2026-01-31T14:10:12Z", "last_activity_at": "2026-01-31T14:11:40Z",
+      "ends_at": "2026-01-31T14:30:12Z"
+    }
+  ],
   "disk_free_bytes": 999787929600,
   "xcode_version": "Xcode 27.2",
   "wifi": { "rssi_dbm": -25, "noise_dbm": -95, "transmit_rate_mbps": 2401.0 },
@@ -207,8 +229,9 @@ Output:
 }
 ```
 
-- `resources`: always these four, in this order. `holder` is `null` when free, or when the holder file is unreadable.
+- `resources`: always these four, in this order. `holder` is `null` when free, or when the holder file is unreadable. A holder is `{job_id, client, since}` for a job runner or `{session_id, client, since}` for a UI session keeper, never both ids.
 - `jobs`: non-terminal jobs, oldest first (the queue). `kind` only for test jobs.
+- `sessions`: sessions that are not `ended`, oldest first. A session whose keeper is gone is already reported as ended and is therefore not listed (see UI sessions). `resource` is present once the keeper holds its lock; `device` only when `--device` was given at start; `ends_at` only once the session is `active`. `last_activity_at` is `started_at` until the first activity.
 - `disk_free_bytes` (integer): space available on the volume of the root.
 - `xcode_version` (string or `null`): first line of `/usr/bin/xcodebuild -version`; `null` if it fails.
 - `wifi` (object or `null`): signal of the Mac's Wi-Fi interface from CoreWLAN, in dBm and Mbit/s; `null` when there is no Wi-Fi interface or it is not associated.
@@ -235,9 +258,117 @@ Output:
 - `device_set` (string): the device set directory the pool uses.
 - `goldens`: one entry per golden, iPhone first. `change` is `created` (it did not exist), `unchanged` (it already exists on the newest runtime) or `replaced` (it was on an older runtime and was deleted and created again).
 
+### `session-start --target mac|ios --app-job <job id> [--device D] [--client agent|ci]`
+
+| Option | Required | Default | Constraint |
+| --- | --- | --- | --- |
+| `--target` | yes | | `mac` or `ios` |
+| `--app-job` | yes | | id of a job that built the app (below) |
+| `--device` | no | `iphone` | only with `--target ios` (65 otherwise); same values as `submit --device` |
+| `--client` | no | `agent` | `agent` or `ci` |
+
+The app job must be terminal with outcome `passed`, or `tests_failed` for a test job of kind `unit`, `ui` or `all` (a failed test run still builds the app). A `package` test job builds no app and is refused. Its platform must match the target: `macos` for `mac`, `ios-sim` for `ios`. Anything else is 65 with a message saying what is wrong. The app is the one the job's workspace last built (see UI sessions, The app); no app there is 65 `No app in <dir>; build it with mac_build first`.
+
+Session-start then sweeps dead sessions (see UI sessions), creates the session as `starting`, starts the keeper and returns at once. It does not wait for the keeper: whether the resource could be taken and the app launched is learned by polling `session`. If the keeper cannot be started the session is set to `ended` / `start_failed` and session-start exits 70.
+
+Output:
+
+```json
+{ "session_id": "20260131-141000-d4e5f6", "state": "starting", "target": "ios" }
+```
+
+### `session <id> [--wait-seconds N]`
+
+`--wait-seconds` is 0 to 60 (default 0). It returns as soon as the state differs from the state at call time or is `ended`, or when the wait elapses, polling every 0.5 s. An unknown id is 65.
+
+Output:
+
+```json
+{
+  "session_id": "20260131-141000-d4e5f6",
+  "state": "active",
+  "message": "Active",
+  "updated_at": "2026-01-31T14:10:12Z",
+  "started_at": "2026-01-31T14:10:12Z",
+  "ends_at": "2026-01-31T14:30:12Z",
+  "target": "ios",
+  "resource": "sim-slot-1",
+  "app": { "path": "/Volumes/Build/mac-test/workspaces/1a2b3c4d5e6f7a8b/DerivedData/Build/Products/Debug-iphonesimulator/App.app", "bundle_id": "dev.example.app", "executable_name": "App" },
+  "simulator": { "udid": "6F1B0C2E-0000-0000-0000-000000000001", "name": "mac-node copy sim-slot-1 session 20260131-141000-d4e5f6", "model": "iPhone 17" },
+  "last_activity_at": "2026-01-31T14:11:40Z"
+}
+```
+
+- `state`: `starting`, `active`, `ending` or `ended`. `message`: human-readable progress; for an ended session it says why.
+- `end_reason`: only when `ended`: `ended_by_client`, `idle`, `time_limit`, `start_failed` or `keeper_died`.
+- `started_at`: the time the session was created while `starting`, then the time it became `active`. `ends_at`: `started_at` plus 20 minutes, only once active.
+- `resource`: `mac-desktop` or `sim-slot-<n>`, once taken. `app.pid`: macOS only, while the app runs. `app.path` is a real path (symlinks resolved).
+- `simulator`: iOS only, once the copy exists. `home_generation`: macOS only, the `n` of the app data directory `home-<n>` in use. `appearance`: `light` or `dark`, macOS only, once a `ui appearance` action chose it.
+- `last_activity_at`: the time of the last activity; `started_at` when there was none yet.
+
+### `session-end <id>`
+
+An ended session is returned unchanged (if it only looks ended because its keeper died, the stored state is corrected first, and the app is stopped when it is certainly the session's: see UI sessions, Dead sessions). Otherwise: create `end-requested`, send SIGTERM to the keeper's process group (only while `session.lock` is held), then wait up to 25 s (polling 0.5 s) for `ended`, recording `keeper_died` meanwhile if the keeper is gone without having written the end. The keeper then tears the session down and records `ended_by_client`. Output is the `session` output as it is when the command returns, which may still be `ending` after 25 s.
+
+### `ui <action> --session <id> [options]`
+
+Acts on the app of an active session. Every call, in this order:
+
+1. The session must exist (else 65). `starting`: waits up to 20 s for `active`, then exits 75 `Session <id> is still starting`. `ending`: 65 `Session <id> is ending`. `ended`: 65 `Session <id> ended: <end_reason>`.
+2. Takes the session's `action.lock`, waiting up to 10 s: only one action runs at a time. Otherwise exit 75 `Another action is running in session <id>`.
+3. Counts as activity (so does the end of the call).
+4. Runs the action; then, for every action marked below, takes a screenshot.
+5. Prints one JSON object.
+
+Option values are validated before anything runs (the rules in Value rules). Pid, bundle id, app path, executable and simulator udid are never taken from options; they come from the session's state. A target is exactly one of `--id <identifier>`, `--label <text>` (both match the accessibility identifier or label exactly; no match or several matches is 65) or `--x N --y N` (screenshot pixels, 0 to 10000; see Screenshots).
+
+| Action | Options | macOS | iOS | Screenshot |
+| --- | --- | --- | --- | --- |
+| `launch` | `[--arg A]...` | Terminates the app if it runs, starts it again with these arguments, in the same data home | `simctl launch --terminate-running-process` with the arguments | yes |
+| `terminate` | | Terminates the app | `simctl terminate` | yes (macOS: none, there is no window) |
+| `reset` | | Terminates the app, switches to a new, empty data home, launches | Erases the whole simulator copy (all its apps and settings), installs the app again, launches | yes |
+| `screenshot` | | Screenshot only | Screenshot only | yes |
+| `tree` | `[--max-depth 1..50]` | The app's accessibility tree, frames in screenshot pixels | The simulator's accessibility tree, cut at the depth | no |
+| `logs` | `[--max-bytes 1..262144]` | See UI sessions, Logs | same | no |
+| `tap` | target | `--id`/`--label`: presses the element (`AXPress`; an element without a press action is clicked at its centre). `--x/--y`: clicks there | `--id`/`--label`/pixel: a tap | yes |
+| `type` | `--text T` | Types into the app | Types into the focused field | yes |
+| `key` | `--key K [--modifier M]...` | Presses the key (with modifiers) in the app | Presses the key; with modifiers a key combination | yes |
+| `scroll` | `--direction up\|down\|left\|right [--amount 1..20] [--x N --y N]` | Scrolls with the mouse wheel (5 lines per amount) at the point, default the middle of the window | Scrolls the whole screen by 0.05 of its size per amount (at most 0.95); `--x`/`--y` is 65 | yes |
+| `swipe` | `--direction D` or `--from-x --from-y --to-x --to-y` | iOS only: 65 `swipe is iOS only; use scroll` | A direction swipes from the opposite screen edge (up starts at the bottom edge); or from point to point | yes |
+| `wait-for` | `--id I` or `--label L`, `[--timeout-seconds 1..30]` (10), `[--gone]` | Reads the tree every 0.5 s until exactly one element matches (with `--gone`: none matches); 65 on timeout | same | yes |
+| `menu-select` | `--item A [--item B]...` (1 to 6) | Presses the item reached through the app's menu bar by these titles | 65 `menu-select is macOS only` | yes |
+| `window-resize` | `--width N --height N` (200 to 4000) | Sets the size of the focused (else main) window in points | 65 macOS only | yes |
+| `open-url` | `--url U` (at most 2048 characters, with a scheme) | 65 iOS only | `simctl openurl` | yes |
+| `set-location` | `--latitude -90..90 --longitude -180..180` | 65 iOS only | `simctl location set` | yes |
+| `push` | `--payload <JSON object>` (at most 4096 bytes) | 65 iOS only | Writes the payload to `push.json`, sends it to the app with `simctl push` and removes the file again, also when the push fails | yes |
+| `grant` | `--service S` | 65 iOS only | `simctl privacy grant` for the app | yes |
+| `device` | `--action home\|lock\|siri` | 65 iOS only | Presses that hardware button | yes |
+| `appearance` | `--mode light\|dark` | Remembers the mode and restarts the app with `-AppleInterfaceStyle Dark` (light: no argument); later launches and resets keep it | `simctl ui appearance` | yes |
+
+- `--service` is one of `all`, `calendar`, `contacts-limited`, `contacts`, `location`, `location-always`, `photos-add`, `photos`, `media-library`, `microphone`, `motion`, `reminders`, `siri`.
+- `--key` is one of `return`, `escape`, `tab`, `space`, `delete`, `forward-delete`, `up`, `down`, `left`, `right`, `home`, `end`, `page-up`, `page-down`, `a` to `z`, `0` to `9`; `--modifier` (repeatable) is `cmd`, `shift`, `option` or `control`.
+- `--text` must not be empty and must not contain NUL or line breaks; press `return` with `key` instead. It may start with `-`. Typed text never travels as an argument: it is written to `type.txt` in the session directory (readable by the owner only) for the length of the call and removed on every path.
+- `launch --arg` values are passed to the app and may start with `-`; they may not be empty or contain NUL or line breaks.
+- On macOS an action that needs the app to run (every target-bound one) fails with 65 `The app of this session is not running; launch it first` after `terminate`. `launch`, `terminate`, `reset`, `appearance`, `screenshot` and `logs` still work (a screenshot is then omitted).
+- Exit codes of the tools become mac-run's: `macui` 65 and 77 stay 65 and 77; a missing permission (macui 69) and every other failure is 70 with macui's message; AXe `elementNotFound` and `ambiguousElement` are 65, `busy` is 75, everything else is 70.
+
+Output: one object with `session_id`, `action` and the action's result. Interaction actions and `screenshot` add `screenshot`; `tree` adds `tree` (nodes `{role, subrole?, identifier?, label?, value?, frame: {x, y, width, height}, enabled, children}`), `coordinate_space` (`screenshot_pixels`) and `scale` (as in `screenshot`): every frame is in the pixels of the latest screenshot, the space `tap`, `scroll` and `swipe` take, so the centre of a frame can be tapped as it is (macOS: relative to the window, times `scale`; iOS: screen points times `scale`); macOS `tree` is refused (77) when the app has no window on screen; `logs` adds `logs` (string) and `truncated` (bool: more output is waiting).
+
+```json
+{
+  "session_id": "20260131-141000-d4e5f6",
+  "action": "tap",
+  "screenshot": { "mime_type": "image/jpeg", "data": "<base64>", "width": 402, "height": 874, "scale": 1.0 }
+}
+```
+
 ### `run-job <id>` (internal)
 
 Started by submit only; refused by dispatch. Runs the job and exits with its exit code.
+
+### `run-session <id>` (internal)
+
+Started by `session-start` only; refused by dispatch. It is the session keeper (see UI sessions). Exits 0 when the session ended and the end was recorded, 70 otherwise.
 
 ## Job states and outcomes
 
@@ -262,6 +393,81 @@ Started by submit only; refused by dispatch. Runs the job and exits with its exi
 
 `exit_code` in JSON is the number in this table. `--follow` exits with it too.
 
+## UI sessions
+
+A UI session lets a client drive the app that a job built: the app runs on the Mac's desktop (`--target mac`) or on a private simulator copy (`--target ios`), and each `mac-run ui` call acts on it and returns a screenshot.
+
+### Lifecycle
+
+| State | When |
+| --- | --- |
+| `starting` | Created by `session-start`; the keeper is taking its resource and launching the app |
+| `active` | The app runs; `ui` actions are accepted |
+| `ending` | The keeper is tearing the session down (stopping the app, giving back the simulator copy) |
+| `ended` | Terminal. `end_reason` says why |
+
+| End reason | When |
+| --- | --- |
+| `ended_by_client` | `session-end` was called, or the keeper received SIGTERM |
+| `idle` | No activity for 120 s |
+| `time_limit` | 20 minutes since the session became `active` |
+| `start_failed` | The session could not start: the resource is held by someone else, `macui` or the pinned AXe is missing or wrong, the simulator or the app failed to launch. `message` has the reason |
+| `keeper_died` | The keeper exited without recording the end (a crash, SIGKILL, a reboot) |
+
+A session that ended is never reused; start a new one.
+
+### Limits
+
+- Idle limit: 120 s. The last activity is the modification time of the session's `activity` file. A `ui` call counts as activity when it has taken the action lock and again when it has finished; waiting for a starting session or for the action lock does not count, and neither do `session`, `session-end` and `status`. The keeper touches it when the session becomes active.
+- Absolute limit: 20 minutes from the moment the session became `active`; `ends_at` shows it.
+- The keeper checks every second. When several apply, a request to end wins over `time_limit`, which wins over `idle`.
+
+### The keeper
+
+`mac-run run-session <id>` is started by `session-start` as its own session leader with output appended to the session's `log.txt`, like a job runner, so it runs whether or not a client is connected. It ignores SIGHUP and SIGPIPE and treats SIGTERM as a request to end. Its liveness is the flock on `session.lock` (the kernel drops it when the process dies), and it holds the resource lock beside it.
+
+1. Takes `session.lock`.
+2. iOS: checks the pinned AXe (see Tools beside mac-run).
+3. Takes the resource (see Locks).
+4. macOS: launches the app with `macui launch`. iOS: checks a simulator copy out of the pool, installs the app and launches it.
+5. Becomes `active`, and every second checks the limits.
+6. Teardown: takes the session's `action.lock` so no action is running (waits at most 60 s, then goes on anyway), state `ending`, stops the app (macOS: `macui terminate`; iOS: the simulator copy is checked in to the pool, which removes it and never fails the session), releases the resource, writes `ended`, then releases `session.lock`. A client that sees `ended` can therefore start a new session at once.
+
+Any failure while starting goes through the same teardown with `start_failed`.
+
+If the keeper dies without writing the end, every reader (`session`, `status`, `ui`, the pool) reports the session as `ended` with `end_reason` `keeper_died` and message `Session keeper exited without finishing`, derived from `session.lock` not being held. Reading never writes that state; the dead-session sweep does (below). A freshly created `starting` session is given 30 s to get its keeper running before that applies.
+
+### Dead sessions
+
+`session-start` (for every session) and `session-end` (for the session it ends) sweep dead sessions: sessions not recorded as `ended` whose keeper is gone. The sweep writes `ended` / `keeper_died` and, for a macOS session whose state has an app pid, terminates that process only when all three hold: the pid is running, its enclosing app's bundle identifier equals the recorded one, and its executable is inside the recorded app path. Any mismatch leaves the process alone (the pid may have been reused) and is reported on stderr. iOS copies are not touched by the sweep: the copy's name carries the session id and the pool's stale sweep removes it at the next iOS checkout, because its session lock is not held. The flock on the resource is dropped by the kernel with the keeper, so the resource is free at once.
+
+### Locks
+
+A session holds one resource for its whole life: `mac-desktop` for `mac`, the first free of `sim-slot-1`, `sim-slot-2` for `ios`. The keeper never waits for it: if it is held, the session ends with `start_failed` and a message naming the holder, for example `mac-desktop is held by ci job 20260131-140309-a1b2c3 since 14:02` or `... by agent session 20260131-141000-d4e5f6 since 14:02`; for iOS the message has one such entry per slot, joined with `; `. Because `session-start` returns before this is known, a client learns it by polling `session`. A job that waits for `mac-desktop` while a session holds it sets its message to `Waiting for mac-desktop: agent session <id> since 14:02…` and, as for any holder, ends with `lock_timeout` after `lock_wait_seconds`.
+
+### The app
+
+`session-start` finds the app in the job's workspace, in `<workspace>/DerivedData/Build/Products/Debug` (macOS) or `.../Debug-iphonesimulator` (iOS): the `*.app` directories there, ignoring names ending in `-Runner.app` (UI test runners). One candidate is used. Several: the one named `<scheme>.app` when the job's request has a scheme, otherwise 65 listing the candidates. Its bundle identifier and executable name are read from `Contents/Info.plist` (macOS) or `Info.plist` (iOS). The session drives the workspace's current product, not a copy: a later build in the same workspace replaces it, so build again and start a new session after changing the code. A session does not take the workspace lock, so a build that runs in the workspace meanwhile can replace the app under it.
+
+### The macOS data home
+
+The app starts with its home directory redirected to `<session>/home-<n>/` (`CFFIXED_USER_HOME`), so its data is kept apart from builder's. `n` is 1 at start and is shown as `home_generation`. `launch` and `appearance` keep the same home; `reset` terminates the app, switches to `home-<n+1>` (new and empty) and launches. Old homes are left on disk. Which files an app keeps there depends on how it finds its data directory.
+
+### Screenshots
+
+A screenshot is a JPEG (quality 0.7), base64 in `screenshot.data`, with `mime_type` `image/jpeg`, `width`, `height` and `scale`. There is one image pixel per point, and the long edge is capped at 1280 pixels; `scale` is image pixels per point (1.0 unless capped). macOS: the app's frontmost normal on-screen window (that window only, without the cursor), in window points. iOS: the simulator screen in screen points (for example 402x874). Coordinates for `tap`, `scroll` and `swipe` are pixels of the screenshot, converted to points with the scale; a pixel outside the image is 65. The geometry is read at the time of the call, so after a resize read a new screenshot first.
+
+### Logs
+
+`logs` returns what the app itself wrote to standard output and standard error since the last `logs` call, plus its `os_log`/`Logger` messages, which are mirrored to standard error (`OS_ACTIVITY_DT_MODE=YES`; iOS: `SIMCTL_CHILD_OS_ACTIVITY_DT_MODE`), all while launched by the session (also after a `launch`, `reset` or `appearance`). Not included: system logs, crash reports, anything another process wrote. The system log is not used because `log show` is denied for the builder user. The text is in `<session>/app-output.log`; `logs-cursor` holds the byte offset already returned. `--max-bytes` (default 65536) limits one call to that many bytes, cut at a character boundary; `truncated` is true when more is waiting. If the log is shorter than the cursor (it was emptied), reading starts again at 0.
+
+### Target enforcement
+
+The session's state records the app's path, bundle identifier, executable and, once launched, the pid (macOS) or the simulator's udid (iOS). `ui` options can never name them.
+
+- macOS: every call to `macui` carries the pid, bundle identifier and app path, and `macui` refuses (exit 77) anything that is not that app: see macui.md. A process that exited and whose pid was reused by another program is refused, so it is never typed into or terminated.
+- iOS: all AXe and `simctl` calls name the udid of the session's own simulator copy, a private device that the pool created for this session and that no other session or job uses. `reset` (erase) refuses a device that is not named like a pool copy or is outside the device set. There is no equivalent of macui's process guard; the isolation is the private device.
+
 ## On-disk layout
 
 ```
@@ -269,6 +475,10 @@ Started by submit only; refused by dispatch. Runs the job and exits with its exi
   jobs/<job-id>/
     request.json  status.json  log.txt  result.json
     runner.pid  runner.lock  cancel-requested
+  sessions/<session-id>/
+    request.json  state.json  log.txt  session.lock  action.lock
+    keeper.pid  activity  end-requested  logs-cursor  app-output.log
+    screen.png  push.json  type.txt  home-<n>/
   workspaces/<workspace-id>/
     src/  DerivedData/  results/<job-id>/  meta.json  .job.lock
   locks/
@@ -283,6 +493,13 @@ Started by submit only; refused by dispatch. Runs the job and exits with its exi
 All files are written atomically as JSON with sorted keys and ISO 8601 dates. Clients should read through `mac-run`, not these files.
 
 - `request.json`, `status.json`, `log.txt` are created by submit; `result.json` when the job ends (by the runner, or by `cancel` when no runner is left); `runner.pid` (the runner's process id) by submit; `runner.lock` is held (flock) by the live runner; `cancel-requested` is an empty marker.
+- `sessions/<id>/` files (session directories are never deleted):
+  - `request.json`: `{target, app_job_id, device?, client, submitted_at}`, written at creation.
+  - `state.json`: the `session` output without `session_id` and `last_activity_at`, plus `appearance` (`light` or `dark`, macOS, once chosen); written by the keeper and by `ui` actions that change the app (its pid, the home generation).
+  - `log.txt`: the keeper's own lines and its output. It never contains typed text or payloads.
+  - `session.lock`: flock held by the live keeper, with the holder JSON; its liveness. `action.lock`: held by one `ui` call at a time and by the keeper during teardown. `keeper.pid`: the keeper's process id.
+  - `activity`: empty; its modification time is the last activity. `end-requested`: empty marker written by `session-end`.
+  - `app-output.log` and `logs-cursor`: see Logs. `home-<n>/`: macOS app data homes. `screen.png`: the latest screenshot before JPEG encoding. `push.json`: exists only during a `push` call. `type.txt`: exists only during a `type` call.
 - `locks/*.lock` carry the holder JSON while held; lock files are never deleted.
 - `src/` is the rsync target. `DerivedData/` and `results/` are runner outputs. `.job.lock` is the workspace lock.
 
@@ -342,13 +559,15 @@ All files are written atomically as JSON with sorted keys and ISO 8601 dates. Cl
   "failures": [ { "test": "Class/testName()", "target": "AppTests", "message": "...", "file": "File.swift", "line": 12 } ],
   "build_errors": [ { "message": "...", "file": "File.swift", "line": 3 } ],
   "log_excerpt": [ "line", "line" ],
-  "failure_screenshots": [ "attachments/shot.png" ]
+  "failure_screenshots": [ "attachments/shot.png" ],
+  "failure_previews": [ "attachments/previews/1.jpg" ]
 }
 ```
 
 - `counts` is omitted when no tests ran (build jobs, or a test job that failed before testing).
 - In `failures`, `target`, `file`, `line` are optional; in `build_errors`, `file` and `line` are optional.
 - `failure_screenshots` are paths relative to the results directory. For UI tests these are usually screen recordings (`.mp4`), since Xcode records the screen during UI tests; images (`.png`, `.jpg`, `.heic`) appear when a test attaches them.
+- `failure_previews` are JPEG previews of the first failure screenshots, at most 4, long edge at most 1024 pixels (the last frame for recordings), as paths relative to the results directory. Omitted when there are none.
 
 ## Resources and locking
 
@@ -358,6 +577,7 @@ Locks are flock files under `locks/` (the kernel drops them when a process dies)
 - The build phase holds `build` (for `build`, `build-for-testing` and `swift test`).
 - For the test phase the job releases `build` and takes `mac-desktop` (every macOS `xcodebuild` test kind) or a free `sim-slot` (iOS simulator).
 - A job never holds two global resources at once. (`sims-setup` is the exception: it holds both sim slots.)
+- A UI session keeper holds one global resource for the whole session (`mac-desktop` or a `sim-slot`), without waiting for it (see UI sessions, Locks). A job and a session therefore exclude each other on `mac-desktop` and on a slot.
 - A job that cannot get a lock waits up to `lock_wait_seconds`, setting its message to `Waiting for <lock>: <client> job <id> since HH:MM…` (naming the current holder), then ends with outcome `lock_timeout`.
 - Performance tests (test names containing `Performance`) are skipped unless `--include-performance` is given.
 - macOS UI and `all` test kinds run serially (no parallel testing); macOS unit tests may run in parallel. iOS simulator tests always run serially (`-parallel-testing-enabled NO`): parallel testing would clone the destination into `~/Library/Developer/XCTestDevices`, outside the simulator pool.
@@ -366,7 +586,7 @@ Locks are flock files under `locks/` (the kernel drops them when a process dies)
 
 ## Simulator pool
 
-iOS simulator tests never run on a long-lived device. After a job holds a sim slot, the pool gives it a fresh copy of a golden simulator and takes the copy back before the slot is released.
+iOS simulator tests and iOS UI sessions never run on a long-lived device. After a job or a session holds a sim slot, the pool gives it a fresh copy of a golden simulator and takes the copy back before the slot is released.
 
 ### Where devices live
 
@@ -387,7 +607,7 @@ A golden is a device that is only cloned, never booted by a job. There are two, 
 
 ### Copies
 
-A copy is named `mac-node copy <slot> job <job id>`, for example `mac-node copy sim-slot-1 job 20260131-140309-a1b2c3`. The name is the only record of which slot and job a copy belongs to. A device is treated as a pool copy only when its name has exactly this form.
+A copy is named `mac-node copy <slot> job <job id>`, for example `mac-node copy sim-slot-1 job 20260131-140309-a1b2c3`, or, for a UI session, `mac-node copy <slot> session <session id>`. The name is the only record of which slot and owner a copy belongs to. A device is treated as a pool copy only when its name has exactly one of these forms.
 
 For a golden model the copy is made with `simctl clone`; for any other supported model it is a fresh `simctl create` on the newest runtime.
 
@@ -397,7 +617,11 @@ slot lock, sweep stale copies, clone (or create), boot, test, shutdown, delete, 
 
 ### Stale copies
 
-A copy is stale when the runner lock of the job in its name is not held, so its job is gone: the runner was killed (SIGKILL by `cancel`, a crash, a reboot). The sweep is best-effort: a stale copy that cannot be deleted is logged and left for the next sweep, and the checkout goes on (a timeout of the simulator service still fails it). The sweep removes stale copies at the start of every checkout on either slot, so a copy left by a killed job disappears at the next iOS test job. `cancel` does not sweep, because a stuck simulator service would overrun its time limit. A scheduled cleanup (M5) will also remove stale copies.
+A copy is stale when its owner is gone: for a job copy, the runner lock of the job in its name is not held (the runner was killed by SIGKILL from `cancel`, a crash, a reboot); for a session copy, `session.lock` of the session in its name is not held (its keeper died). The sweep is best-effort: a stale copy that cannot be deleted is logged and left for the next sweep, and the checkout goes on (a timeout of the simulator service still fails it). The sweep removes stale copies at the start of every checkout on either slot, so a copy left by a killed job disappears at the next iOS test job. `cancel` does not sweep, because a stuck simulator service would overrun its time limit. A scheduled cleanup (M5) will also remove stale copies.
+
+### Erase
+
+`erase` wipes a copy's data for an iOS session's `reset`: `simctl shutdown` (a failure is logged, the device may already be shut down), `simctl erase`, then `simctl bootstatus -b` with the boot timeout. It refuses a device that is not named like a pool copy, is not in the device set, or whose data path is outside the device set. Erasing removes everything on the copy, including settings made by `set-location`, `grant` and `appearance`.
 
 ### Deletion safety
 
@@ -406,6 +630,12 @@ Only `simctl delete` is used, never `rm`, and only for a device that is named li
 ### Timeouts and a stuck simulator service
 
 Every `simctl` call has a timeout: 60 s, and 300 s for the boot. A call that times out is killed, and the job fails with outcome `error` and a message starting `The simulator service is not responding: simctl <subcommand> did not finish within <N> s`. builder's CoreSimulatorService is then stuck and must be restarted before iOS jobs can run.
+
+## Tools beside mac-run
+
+`macui` (see macui.md) and the AXe payload directory `AXe/` (containing `axe`, its `Frameworks/` and resource bundle) are found in the directory of mac-run's real executable (symlinks resolved), never through PATH or the environment. A development build links `AXe` to a fetched payload.
+
+The AXe release that iOS sessions use is pinned in `Sources/MacRunCore/AXePin.swift`: version `2.2.0`, with the url and sha256 (`456772eeec29cc3a4bcdf7f8fa46dfea39aa5e21350feea027e7e7c2f1c76922`) of its release archive. `scripts/fetch-axe.sh <dest-dir>` reads that pin, downloads the archive, checks the sha256 before unpacking (a mismatch exits non-zero and unpacks nothing), unpacks it into the new directory `<dest-dir>` (which must be inside `$HOME/mac-node-dev`), and signs the frameworks and `axe` ad hoc. It touches nothing else. When an iOS session starts, the keeper runs `AXe/axe --version` (20 s timeout) and the session ends with `start_failed` unless the output names the pinned version. AXe is only executed, never linked.
 
 ## Reserved
 

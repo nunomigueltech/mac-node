@@ -141,3 +141,67 @@ private func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
         #expect(lockWasReleased)
     }
 }
+
+struct LockHolderCodingTests {
+    private let since = Date(timeIntervalSince1970: 1_700_000_000)
+
+    private func json(_ holder: LockHolder) throws -> [String: Any] {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return try #require(JSONSerialization.jsonObject(with: encoder.encode(holder)) as? [String: Any])
+    }
+
+    private func decode(_ text: String) throws -> LockHolder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(LockHolder.self, from: Data(text.utf8))
+    }
+
+    @Test func aJobHolderKeepsItsJSONShape() throws {
+        let object = try json(LockHolder(jobID: "job-1", client: .ci, since: since))
+
+        #expect(object["job_id"] as? String == "job-1")
+        #expect(object["client"] as? String == "ci")
+        #expect(object["since"] as? String == "2023-11-14T22:13:20Z")
+        #expect(object["session_id"] == nil)
+        #expect(object.count == 3)
+    }
+
+    @Test func aSessionHolderHasASessionIdAndNoJobId() throws {
+        let object = try json(LockHolder(sessionID: "s-1", client: .agent, since: since))
+
+        #expect(object["session_id"] as? String == "s-1")
+        #expect(object["job_id"] == nil)
+        #expect(object.count == 3)
+    }
+
+    @Test func decodesBothKindsOfHolder() throws {
+        let job = try decode(#"{"job_id":"j","client":"ci","since":"2023-11-14T22:13:20Z"}"#)
+        let session = try decode(#"{"session_id":"s","client":"agent","since":"2023-11-14T22:13:20Z"}"#)
+
+        #expect(job == LockHolder(jobID: "j", client: .ci, since: since))
+        #expect(session == LockHolder(sessionID: "s", client: .agent, since: since))
+    }
+
+    @Test func refusesAHolderWithoutAnOwner() {
+        #expect(throws: DecodingError.self) {
+            try decode(#"{"client":"ci","since":"2023-11-14T22:13:20Z"}"#)
+        }
+    }
+
+    @Test func summaryNamesTheKindOfOwner() {
+        #expect(LockHolder(jobID: "j1", client: .ci, since: since).summary.hasPrefix("ci job j1 since "))
+        #expect(LockHolder(sessionID: "s1", client: .agent, since: since).summary.hasPrefix("agent session s1 since "))
+    }
+
+    @Test func aSessionHolderSurvivesTheLockFile() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lock = LockTable(paths: MacTestPaths(root: root)).lock(for: .macDesktop)
+        let holder = LockHolder(sessionID: "s1", client: .ci, since: since)
+        let held = try #require(try LockAcquisition.tryAcquire(lock, holder: holder))
+        defer { held.release() }
+
+        #expect(LockAcquisition.currentHolder(of: lock) == holder)
+    }
+}

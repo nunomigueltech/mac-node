@@ -2,7 +2,8 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod";
-import { MacNodeError, MacUnreachableError, WorkspaceBusyError } from "../core/errors.ts";
+import * as fs from "node:fs/promises";
+import { MacUnreachableError } from "../core/errors.ts";
 import {
   cancelJob,
   createMacNodeFromEnvironment,
@@ -14,6 +15,8 @@ import {
   type StartJobRequest,
 } from "../core/jobs.ts";
 import { jobCallMarginSeconds, type JobState } from "../core/mac-run.ts";
+import { respondTo, toolSuccess, type ImageContent } from "./results.ts";
+import { registerUiTools } from "./ui-tools.ts";
 
 const startCallBudgetMs = 60_000;
 const finishCallBudgetMs = 50_000;
@@ -43,31 +46,6 @@ interface PollMemory {
   unreachableSince?: string;
 }
 
-function toolSuccess(output: object) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(output, null, 2) }], structuredContent: output as Record<string, unknown> };
-}
-
-function toolFailure(error: unknown) {
-  const output =
-    error instanceof WorkspaceBusyError
-      ? { error: error.code, message: error.message, job_id: error.jobId }
-      : error instanceof MacNodeError
-        ? { error: error.code, message: error.message }
-        : { error: "internal", message: error instanceof Error ? error.message : String(error) };
-  return { ...toolSuccess(output), isError: true };
-}
-
-/** Turns anything the handler throws into an `isError` tool result. */
-function respondTo<Input>(handler: (input: Input) => Promise<object>) {
-  return async (input: Input) => {
-    try {
-      return toolSuccess(await handler(input));
-    } catch (error) {
-      return toolFailure(error);
-    }
-  };
-}
-
 export function createMacNodeServer(node: MacNode): McpServer {
   const server = new McpServer({ name: "mac-node-mcp", version: "0.0.0" });
   const pollMemoryByJobId = new Map<string, PollMemory>();
@@ -86,6 +64,7 @@ export function createMacNodeServer(node: MacNode): McpServer {
           resources: status.resources,
           queue_length: status.jobs.length,
           jobs: status.jobs,
+          sessions: status.sessions,
           disk_free_bytes: status.disk_free_bytes,
           xcode_version: status.xcode_version,
           wifi: status.wifi,
@@ -182,7 +161,7 @@ export function createMacNodeServer(node: MacNode): McpServer {
   server.registerTool(
     "mac_results",
     {
-      description: `Returns the results of a finished, failed or cancelled job: outcome, a summary (test counts, failures with file and line, build errors, log excerpt) and failure_screenshots. Screenshots are returned as absolute local file paths (often .mp4 screen recordings for UI tests); open image files with your file-reading tool. ${retryAdvice}`,
+      description: `Returns the results of a finished, failed or cancelled job: outcome, a summary (test counts, failures with file and line, build errors, log excerpt) and failure_screenshots. Screenshots are returned as absolute local file paths (often .mp4 screen recordings for UI tests); open image files with your file-reading tool. For UI test failures, small JPEG previews of up to 4 failure screenshots (the last frame of a recording) are attached inline as images; their paths are in failure_previews. ${retryAdvice}`,
       inputSchema: z.object({ job_id: jobIdSchema }),
     },
     respondTo(async ({ job_id: jobId }) => {
@@ -197,8 +176,11 @@ export function createMacNodeServer(node: MacNode): McpServer {
         summary: results.summary,
         local_results_dir: fetched.localResultsDirectory,
         failure_screenshots: fetched.failureScreenshots,
+        failure_previews: fetched.failurePreviews,
       };
-    }),
+    }, async (output) =>
+      toolSuccess(output, await readPreviewImages(output.failure_previews)),
+    ),
   );
 
   server.registerTool(
@@ -210,7 +192,22 @@ export function createMacNodeServer(node: MacNode): McpServer {
     respondTo(({ job_id: jobId }) => cancelJob(node, jobId, { deadlineMs: node.now() + finishCallBudgetMs })),
   );
 
+  registerUiTools(server, node);
   return server;
+}
+
+/** Unreadable preview files are skipped: the text result still lists their paths. */
+async function readPreviewImages(previewPaths: string[]): Promise<ImageContent[]> {
+  const images: ImageContent[] = [];
+  for (const previewPath of previewPaths) {
+    try {
+      const bytes = await fs.readFile(previewPath);
+      images.push({ type: "image", data: bytes.toString("base64"), mimeType: "image/jpeg" });
+    } catch {
+      continue;
+    }
+  }
+  return images;
 }
 
 async function runStdioServer(): Promise<void> {
