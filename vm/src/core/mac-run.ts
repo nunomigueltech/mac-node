@@ -97,8 +97,8 @@ export interface ResultsResult {
   state: JobState;
   outcome?: JobOutcome;
   exit_code?: number;
-  /** The job's final message; for an `error` job it says why, for example a system dialog on the Mac's desktop. */
-  message: string;
+  /** The job's final message; for an `error` job it says why, for example a system dialog on the Mac's desktop. Absent from an older `mac-run`. */
+  message?: string;
   results_directory?: string;
   summary: ResultsSummary | null;
 }

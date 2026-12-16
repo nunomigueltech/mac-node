@@ -545,7 +545,7 @@ function formatLocation(file: string | undefined, line: number | undefined): str
 }
 
 function printResults({ results, localResultsDirectory, failureScreenshots }: FetchedResults, outcome: JobOutcome, io: CliIo): void {
-  if (outcome !== "passed" && results.message !== "") {
+  if (outcome !== "passed" && results.message !== undefined && results.message !== "") {
     io.out(`Message: ${results.message}`);
   }
   const summary = results.summary;

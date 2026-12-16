@@ -184,6 +184,12 @@ describe("running a job", () => {
     assert.ok(out.includes(`Message: ${message}`));
   });
 
+  it("printsNoMessageLineWhenAnOlderMacRunSendsNone", async () => {
+    const { message: _omitted, ...withoutMessage } = resultsResult("error");
+    const { out } = await run(testArgs(), { job: inSequence(finishedJob("error")), results: () => withoutMessage });
+    assert.ok(!out.some((line) => line.startsWith("Message:")));
+  });
+
   it("printsNoMessageForAPassedJob", async () => {
     const { out } = await run(buildArgs(), { job: inSequence(finishedJob("passed")), results: () => resultsResult("passed") });
     assert.ok(!out.some((line) => line.startsWith("Message:")));
