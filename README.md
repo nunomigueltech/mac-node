@@ -35,13 +35,14 @@ There is no long-running mac-node daemon on either machine. Every process below 
 | `mac-node-mcp` | VM | the agent's client (Claude Code or Codex), over stdio | until the client closes it |
 | `mac-test` | VM | a person, a script, or a systemd timer | one command |
 | `ssh mac-builder ...` | VM | `mac-node-mcp` or `mac-test`, once per call | one call |
-| `mac-node-dispatch` | Mac | `sshd`, as the forced command of the key | one call |
+| `ssh -F ... mac-node-local ...` | Mac | the CI workflow steps, once per call | one call |
+| `mac-node-dispatch` | Mac | `sshd`, as the forced command of the key (the VM's and the runner's) | one call |
 | `mac-run <subcommand>` or `rrsync` | Mac | `mac-node-dispatch`, from its allowlist, never through a shell | one call |
 | `mac-run run-job <id>` (job runner) | Mac | `mac-run submit` | until the job is finished, failed or cancelled |
 | `mac-run run-session <id>` (session keeper) | Mac | `mac-run session-start` | until the session ends |
 | `xcodebuild`, `swift test`, `macui`, AXe, `simctl` | Mac | the runner or the keeper | one step of a job or one UI action |
 
-Job runners and session keepers are started from the SSH session as their own session leaders, not by launchd (macOS privacy protection blocks launchd agents from `/Volumes/Build`). They keep running when the SSH connection ends. The GitHub runner on the Mac is another client of `mac-run`, so CI and agents share one queue.
+Job runners and session keepers are started from the SSH session as their own session leaders, not by launchd (macOS privacy protection blocks launchd agents from `/Volumes/Build`). They keep running when the SSH connection ends. The GitHub runner on the Mac is another client of `mac-run`, so CI and agents share one queue; it reaches `mac-run` over SSH to localhost through `mac-node-dispatch`, for the reason given under [CI](#ci).
 
 ### One `mac_test` call
 
@@ -127,6 +128,8 @@ Then, in this order:
 2. **Golden simulators.** Move builder's simulator device set to `/Volumes/Build/sims/Devices` as described in `docs/mac-run.md` (Simulator pool, Where devices live). Then, as builder at the console: `/usr/local/bin/mac-run sims-setup`.
 3. **Restrict the key.** `sudo install/mac.sh authorize-key` first checks that `mac-node-dispatch` answers `mac-run status` as builder. It then adds `command="/usr/local/bin/mac-node-dispatch",` in front of the single line of builder's `authorized_keys` that has `from="192.168.1.172"`, after copying the file to `authorized_keys.mac-node-backup-<timestamp>` beside it. It prints the backup path and a rollback line (`sudo -u builder /bin/cp -p <backup> <authorized_keys>`). It warns when that line has no `restrict` option. Running it again does nothing.
 
+4. **CI runner key (only for CI).** `sudo install/mac.sh authorize-runner` creates the runner's key and the ssh alias `mac-node-local` for it, and checks that it reaches `mac-run` and nothing else; see [CI](#ci).
+
 ### On the VM, as `rhif`
 
 ```bash
@@ -177,6 +180,20 @@ mac-test doctor [--interactive]
 ```
 
 Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait limit (jobs wait up to 20 minutes for a lock), 4 Mac unreachable, 5 cancelled, 64 usage error, 65 invalid input, 70 error, 130 interrupted. For `doctor`: 0 when no check fails, 1 when one fails, 4 when the Mac is unreachable. Results are copied to `~/screenshots/mac-test/<workspace-id>/<job-id>/`.
+
+### CI
+
+`ci/mac-app.yml` is the workflow template for a client repo. Its steps queue their jobs in the same `mac-run` queue as the agents.
+
+The runner must live on the internal disk, in `/Users/builder/actions-runner`, not in `/Volumes/Build`. It is a launchd agent, and macOS privacy protection stops launchd processes from touching the removable volume `/Volumes/Build` while nobody can answer the prompt, so a step that ran `mac-run` or rsync into the volume as a child of the runner would be blocked. Processes started by `sshd` have the access, which is why agents' calls work. So every step reaches the Mac the way the VM does: `ssh mac-node-local mac-run <subcommand> ...`, and rsync over the same alias into the workspace's `src/` with the same options and skip list as the VM client. `mac-node-dispatch` applies its allowlist to these calls, and the runner's key can do nothing else.
+
+`sudo install/mac.sh authorize-runner` sets this up once, as builder:
+
+- It creates the key `~/.ssh/mac_node_runner` (ed25519, no passphrase) if it is missing, and adds `command="/usr/local/bin/mac-node-dispatch",from="127.0.0.1,::1",restrict <public key>` to `authorized_keys` after copying the file to `authorized_keys.mac-node-backup-<timestamp>`.
+- It writes `~/.ssh/known_hosts_mac_node_local` from the Mac's own `/etc/ssh/ssh_host_ed25519_key.pub`, and the alias in its own file `~/.ssh/mac_node_local.config`, which the template passes to `ssh -F`. Builder's `~/.ssh/config` is not touched.
+- It checks that `ssh -F ~/.ssh/mac_node_local.config mac-node-local mac-run status` returns JSON and that `... true` is refused, and prints the rollback lines for what it changed. Running it again changes nothing. Like `authorize-key`, it refuses symlinks in `~builder/.ssh`.
+
+The template single-quotes every argument, because dispatch splits the command line again and refuses unquoted shell metacharacters.
 
 ## Scheduled cleanup
 
@@ -230,7 +247,7 @@ Enforced:
 Not fixed here; the owner should know:
 
 - **builder can undo the forced command.** builder owns `~/.ssh/authorized_keys` and can edit it, so a process running as builder can remove the `command=` option. The fix is a root-owned key file for builder through sshd's `AuthorizedKeysFile` (for example `/etc/ssh/authorized_keys/%u`, owned by root). This is not done.
-- **The GitHub runner probably has the same TCC problem.** It lives in `/Volumes/Build/actions-runner`, so its launchd service probably cannot read the volume. Granting Full Disk Access to the runner binary is an untested suggestion.
+- **The runner's key.** The GitHub runner lives on the internal disk and reaches `mac-run` over SSH to localhost (see [CI](#ci)). Its private key `~/.ssh/mac_node_runner` has no passphrase and is readable by anything that runs as builder, and builder can also edit `authorized_keys` (the first point). The key line is limited to `127.0.0.1`, `::1` and the dispatcher. Untested on the live Mac until the owner runs `authorize-runner` and a workflow.
 
 ## Development mode
 
