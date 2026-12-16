@@ -1,6 +1,6 @@
 # mac-run
 
-Contract of the `mac-run` command line. Clients (the MCP server, the CLI, CI on the Mac) are written against this document.
+Contract of the `mac-run` command line. Clients (the MCP server, the CLI, CI on the Mac, which calls it over SSH to localhost through `mac-node-dispatch`) are written against this document.
 
 
 ## Overview

@@ -2,11 +2,14 @@
 # Installs mac-node on the Mac. The owner runs it as an admin user with sudo, from the admin's clone,
 # after `make dist`:
 #   sudo install/mac.sh                 install the build from dist/mac
-#   sudo install/mac.sh authorize-key   make builder's VM key run only mac-node-dispatch
+#   sudo install/mac.sh authorize-key      make builder's VM key run only mac-node-dispatch
+#   sudo install/mac.sh authorize-runner   let the GitHub runner reach mac-run over ssh to localhost (CI only)
 #
 # Install changes: /usr/local/libexec/mac-node/ (root-owned copy of dist/mac), the symlinks
 # /usr/local/bin/{mac-run,mac-node-dispatch,macui}, and any missing folders under /Volumes/Build.
 # authorize-key changes only /Users/builder/.ssh/authorized_keys, and only as builder.
+# authorize-runner changes only files in /Users/builder/.ssh (authorized_keys and the runner's key, known_hosts and
+# config files), and only as builder.
 # It installs no LaunchAgents: cleanup is triggered from the VM.
 set -eu
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -19,6 +22,8 @@ test_folders="workspaces locks ci jobs sessions packages"
 builder_home=/Users/builder
 vm_host_address=192.168.1.172
 dispatch_prefix='command="/usr/local/bin/mac-node-dispatch",'
+runner_key_options='from="127.0.0.1,::1",restrict'
+local_host_key_file=/etc/ssh/ssh_host_ed25519_key.pub
 
 fail() {
     echo "install/mac.sh: $*" >&2
@@ -139,38 +144,74 @@ Next steps for the owner:
   2. Create the golden simulators, as builder at the console (after the device set was moved):
      /usr/local/bin/mac-run sims-setup
   3. Make builder's key run only the dispatcher: sudo install/mac.sh authorize-key
-  4. From the VM: mac-test doctor
+  4. Only for CI: let the GitHub runner call mac-run over ssh to localhost: sudo install/mac.sh authorize-runner
+  5. From the VM: mac-test doctor
 EOF
 }
 
-# --- authorize-key -----------------------------------------------------------------------------
+# --- Running a script as builder ---------------------------------------------------------------
 
-authorize_key() {
-    [ -x "$bin_dir/mac-node-dispatch" ] || fail "$bin_dir/mac-node-dispatch is not installed; run sudo install/mac.sh first"
-    dispatch_output=$(cd / && /usr/bin/sudo -u builder /usr/bin/env -i HOME="$builder_home" \
-        SSH_ORIGINAL_COMMAND='mac-run status' "$bin_dir/mac-node-dispatch") ||
-        fail "dispatch failed for 'mac-run status' as builder; fix that before changing the key"
-    case "$dispatch_output" in
-        "{"*) ;;
-        *) fail "dispatch printed something other than JSON for 'mac-run status'; fix that before changing the key" ;;
-    esac
-
-    backup_stamp=$(/bin/date +%Y%m%d%H%M%S)
-    # The script text is fixed; every value reaches it as a positional argument.
-    (cd / && /usr/bin/sudo -u builder /bin/sh -s -- \
-        "$builder_home/.ssh" "$builder_home/.ssh/authorized_keys" "$backup_stamp" \
-        "$dispatch_prefix" "$vm_host_address" <<'BUILDER_SCRIPT'
+# Prints the shell functions that every builder-side script starts with. Its arguments are the command name (for messages),
+# the .ssh folder, the authorized_keys file and the backup timestamp; the script's own arguments follow.
+print_builder_helpers() {
+    /bin/cat <<'BUILDER_HELPERS'
 set -eu
 PATH=/usr/bin:/bin
-ssh_dir=$1
-keys_file=$2
-backup_stamp=$3
-dispatch_prefix=$4
-vm_host_address=$5
+command_name=$1
+ssh_dir=$2
+keys_file=$3
+backup_stamp=$4
+shift 4
+rollback_lines=
+replacement=
+
+add_rollback_line() {
+    rollback_lines="${rollback_lines:+$rollback_lines
+}$1"
+}
+
+print_rollback_lines() {
+    [ -z "$rollback_lines" ] || printf '%s\n' "$rollback_lines" | /usr/bin/sed "s/^/$command_name:   /"
+}
 
 fail() {
-    echo "authorize-key: $*" >&2
+    echo "$command_name: $*" >&2
+    if [ -n "$rollback_lines" ]; then
+        echo "$command_name: to roll back what this run changed:" >&2
+        print_rollback_lines >&2
+    fi
     exit 1
+}
+
+trap '[ -z "$replacement" ] || /bin/rm -f "$replacement"' EXIT
+
+# $1 is a path that must be a regular file or must not exist.
+require_regular_file_or_absent() {
+    if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; }; then
+        fail "$1 is a symlink or not a regular file"
+    fi
+}
+
+# Copies $1 to a timestamped backup beside it and records how to restore it.
+back_up_file() {
+    backup="$1.mac-node-backup-$backup_stamp"
+    [ ! -e "$backup" ] || fail "$backup already exists"
+    /bin/cp -p "$1" "$backup"
+    /bin/chmod 600 "$backup"
+    echo "$command_name: backup of $1 is $backup"
+    add_rollback_line "sudo -u builder /bin/cp -p $backup $1"
+}
+
+# Writing a new version of $1 goes through a temporary file beside it: start_replacement sets $replacement,
+# finish_replacement moves it over $1.
+start_replacement() {
+    replacement=$(/usr/bin/mktemp "$1.mac-node-new.XXXXXX")
+}
+
+finish_replacement() {
+    /bin/chmod 600 "$replacement"
+    /bin/mv "$replacement" "$1"
+    replacement=
 }
 
 case "$backup_stamp" in
@@ -180,6 +221,40 @@ esac
 
 [ -d "$ssh_dir" ] && [ ! -L "$ssh_dir" ] || fail "$ssh_dir is a symlink or not a directory"
 [ -f "$keys_file" ] && [ ! -L "$keys_file" ] || fail "$keys_file is a symlink or not a regular file"
+BUILDER_HELPERS
+}
+
+# $1 is the command name; the other arguments are the script's own. The script is read from stdin and runs with the helpers
+# above, as builder, from /, so root never writes into a folder that builder controls. The script text is fixed; every
+# value reaches it as a positional argument.
+run_as_builder() {
+    command_name=$1
+    shift
+    backup_stamp=$(/bin/date +%Y%m%d%H%M%S)
+    { print_builder_helpers; /bin/cat; } | (cd / && /usr/bin/sudo -u builder /bin/sh -s -- \
+        "$command_name" "$builder_home/.ssh" "$builder_home/.ssh/authorized_keys" "$backup_stamp" "$@")
+}
+
+# Refuses to touch builder's ssh files while dispatch does not answer.
+require_dispatch_answers_status() {
+    [ -x "$bin_dir/mac-node-dispatch" ] || fail "$bin_dir/mac-node-dispatch is not installed; run sudo install/mac.sh first"
+    dispatch_output=$(cd / && /usr/bin/sudo -u builder /usr/bin/env -i HOME="$builder_home" \
+        SSH_ORIGINAL_COMMAND='mac-run status' "$bin_dir/mac-node-dispatch") ||
+        fail "dispatch failed for 'mac-run status' as builder; fix that before changing the key"
+    case "$dispatch_output" in
+        "{"*) ;;
+        *) fail "dispatch printed something other than JSON for 'mac-run status'; fix that before changing the key" ;;
+    esac
+}
+
+# --- authorize-key -----------------------------------------------------------------------------
+
+authorize_key() {
+    require_dispatch_answers_status
+
+    run_as_builder authorize-key "$dispatch_prefix" "$vm_host_address" <<'BUILDER_SCRIPT'
+dispatch_prefix=$1
+vm_host_address=$2
 
 from_option="from=\"$vm_host_address\""
 line_count=$(/usr/bin/grep -c -F -e "$from_option" "$keys_file" || true)
@@ -190,21 +265,16 @@ case "$key_line" in
     "$dispatch_prefix"*) echo "authorize-key: already installed"; exit 0 ;;
 esac
 
-backup="$keys_file.mac-node-backup-$backup_stamp"
-[ ! -e "$backup" ] || fail "$backup already exists"
-/bin/cp -p "$keys_file" "$backup"
-/bin/chmod 600 "$backup"
+back_up_file "$keys_file"
 
-new_file=$(/usr/bin/mktemp "$ssh_dir/authorized_keys.mac-node-new.XXXXXX")
-trap '/bin/rm -f "$new_file"' EXIT
+start_replacement "$keys_file"
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
         *"$from_option"*) printf '%s\n' "$dispatch_prefix$line" ;;
         *) printf '%s\n' "$line" ;;
     esac
-done < "$keys_file" > "$new_file"
-/bin/chmod 600 "$new_file"
-/bin/mv "$new_file" "$keys_file"
+done < "$keys_file" > "$replacement"
+finish_replacement "$keys_file"
 
 echo "authorize-key: the VM key line now starts with $dispatch_prefix$from_option"
 key_line=$(/usr/bin/grep -F -e "$from_option" "$keys_file")
@@ -212,10 +282,138 @@ case "$key_line" in
     *,restrict[,\ ]*) ;;
     *) echo "authorize-key: WARNING: that line has no 'restrict' option; add it by hand" >&2 ;;
 esac
-echo "authorize-key: backup is $backup"
-echo "authorize-key: to roll back: sudo -u builder /bin/cp -p $backup $keys_file"
+echo "authorize-key: to roll back:"
+print_rollback_lines
 BUILDER_SCRIPT
-    )
+}
+
+# --- authorize-runner --------------------------------------------------------------------------
+
+# Lets the GitHub runner, which runs as builder on the internal disk, reach mac-run the way the VM does: over ssh, through
+# the dispatcher. A launchd process cannot touch /Volumes/Build; a process started by sshd can.
+authorize_runner() {
+    require_dispatch_answers_status
+    [ -f "$local_host_key_file" ] || fail "$local_host_key_file does not exist; turn on Remote Login in System Settings"
+
+    run_as_builder authorize-runner "$dispatch_prefix" "$runner_key_options" "$local_host_key_file" <<'BUILDER_SCRIPT'
+dispatch_prefix=$1
+runner_key_options=$2
+local_host_key_file=$3
+
+host_alias=mac-node-local
+runner_key_file="$ssh_dir/mac_node_runner"
+known_hosts_file="$ssh_dir/known_hosts_mac_node_local"
+config_file="$ssh_dir/mac_node_local.config"
+
+create_runner_key() {
+    require_regular_file_or_absent "$runner_key_file"
+    require_regular_file_or_absent "$runner_key_file.pub"
+    if [ -e "$runner_key_file" ]; then
+        [ -f "$runner_key_file.pub" ] || fail "$runner_key_file.pub is missing; remove $runner_key_file so both are created again"
+        /bin/chmod 600 "$runner_key_file"
+        echo "authorize-runner: key $runner_key_file exists"
+        return 0
+    fi
+    [ ! -e "$runner_key_file.pub" ] || fail "$runner_key_file.pub exists without $runner_key_file; remove it first"
+    /usr/bin/ssh-keygen -q -t ed25519 -N '' -C mac-node-runner -f "$runner_key_file" < /dev/null
+    /bin/chmod 600 "$runner_key_file"
+    echo "authorize-runner: created key $runner_key_file"
+    add_rollback_line "sudo -u builder /bin/rm -f $runner_key_file $runner_key_file.pub"
+}
+
+# Adds the runner's public key to authorized_keys with the dispatcher as its forced command; sets runner_key_line.
+authorize_runner_key() {
+    IFS= read -r public_key_line < "$runner_key_file.pub"
+    key_rest=${public_key_line#* }
+    key_blob=${key_rest%% *}
+    runner_key_line="$dispatch_prefix$runner_key_options $public_key_line"
+
+    matching_lines=$(/usr/bin/grep -F -e "$key_blob" "$keys_file" || true)
+    if [ "$matching_lines" = "$runner_key_line" ]; then
+        echo "authorize-runner: the runner key is already in $keys_file"
+        return 0
+    fi
+    [ -z "$matching_lines" ] || fail "$keys_file already has a line for the runner key with other options; remove that line first"
+
+    back_up_file "$keys_file"
+    start_replacement "$keys_file"
+    /bin/cat "$keys_file" > "$replacement"
+    if [ -n "$(/usr/bin/tail -c 1 "$keys_file")" ]; then printf '\n' >> "$replacement"; fi
+    printf '%s\n' "$runner_key_line" >> "$replacement"
+    finish_replacement "$keys_file"
+    echo "authorize-runner: added the runner key to $keys_file"
+}
+
+# The host key comes from this Mac's own file, so nothing on the network is trusted to answer.
+write_known_hosts() {
+    require_regular_file_or_absent "$known_hosts_file"
+    read -r host_key_type host_key_blob _ < "$local_host_key_file"
+    known_hosts_line="127.0.0.1 $host_key_type $host_key_blob"
+    if [ -f "$known_hosts_file" ] && [ "$(/bin/cat "$known_hosts_file")" = "$known_hosts_line" ]; then
+        echo "authorize-runner: $known_hosts_file is up to date"
+        return 0
+    fi
+    printf '%s\n' "$known_hosts_line" > "$known_hosts_file"
+    /bin/chmod 600 "$known_hosts_file"
+    echo "authorize-runner: wrote $known_hosts_file"
+    add_rollback_line "sudo -u builder /bin/rm -f $known_hosts_file"
+}
+
+print_config() {
+    /bin/cat <<'CONFIG'
+Host mac-node-local
+    HostName 127.0.0.1
+    User builder
+    IdentityFile ~/.ssh/mac_node_runner
+    IdentitiesOnly yes
+    BatchMode yes
+    StrictHostKeyChecking yes
+    UserKnownHostsFile ~/.ssh/known_hosts_mac_node_local
+    ConnectTimeout 10
+    ServerAliveInterval 30
+CONFIG
+}
+
+# A file of its own, used with ssh -F, so builder's ~/.ssh/config is never touched.
+write_config() {
+    require_regular_file_or_absent "$config_file"
+    config_text=$(print_config)
+    if [ -f "$config_file" ] && [ "$(/bin/cat "$config_file")" = "$config_text" ]; then
+        echo "authorize-runner: $config_file is up to date"
+        return 0
+    fi
+    printf '%s\n' "$config_text" > "$config_file"
+    /bin/chmod 600 "$config_file"
+    echo "authorize-runner: wrote $config_file"
+    add_rollback_line "sudo -u builder /bin/rm -f $config_file"
+}
+
+# Both calls use ssh the way the runner will: the alias with the config file, and no other options.
+prove_runner_access() {
+    status_output=$(/usr/bin/ssh -F "$config_file" "$host_alias" mac-run status < /dev/null) ||
+        fail "'ssh $host_alias mac-run status' failed (ssh's message is above); check Remote Login, the key line in $keys_file and $known_hosts_file"
+    case "$status_output" in
+        "{"*) ;;
+        *) fail "'ssh $host_alias mac-run status' printed something other than JSON" ;;
+    esac
+    refused_exit_code=0
+    /usr/bin/ssh -F "$config_file" "$host_alias" true > /dev/null 2>&1 < /dev/null ||
+        refused_exit_code=$?
+    [ "$refused_exit_code" -eq 126 ] ||
+        fail "'ssh $host_alias true' ended with exit code $refused_exit_code instead of 126: the runner key is not limited to the dispatcher"
+    echo "authorize-runner: 'ssh $host_alias mac-run status' answers and 'ssh $host_alias true' is refused"
+}
+
+create_runner_key
+authorize_runner_key
+write_known_hosts
+write_config
+prove_runner_access
+if [ -n "$rollback_lines" ]; then
+    echo "authorize-runner: to roll back:"
+    print_rollback_lines
+fi
+BUILDER_SCRIPT
 }
 
 # --- Main --------------------------------------------------------------------------------------
@@ -224,8 +422,12 @@ require_admin_account builder
 case "${1:-}" in
     "") install_build ;;
     authorize-key)
-        [ $# -eq 1 ] || fail "usage: sudo $0 [authorize-key]"
+        [ $# -eq 1 ] || fail "usage: sudo $0 [authorize-key | authorize-runner]"
         authorize_key
         ;;
-    *) fail "usage: sudo $0 [authorize-key]" ;;
+    authorize-runner)
+        [ $# -eq 1 ] || fail "usage: sudo $0 [authorize-key | authorize-runner]"
+        authorize_runner
+        ;;
+    *) fail "usage: sudo $0 [authorize-key | authorize-runner]" ;;
 esac
