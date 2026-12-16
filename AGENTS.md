@@ -11,7 +11,7 @@ mac-node lets agents on a Linux VM build, test and drive native macOS and iOS ap
 - `Sources/` and `Tests/`: the Swift package (`mac-run`, `mac-node-dispatch`, `macui` and their cores). It builds and tests only on the Mac.
 - `vm/`: TypeScript that runs on the VM (`vm/src/mcp`, `vm/src/cli`, `vm/src/core`).
 - `install/`: `mac.sh`, `vm.sh`, `common.sh` and the systemd units. `scripts/`: helper scripts. `Makefile`: `make dist`.
-- `agent-skill/`: the skill text agents load. `ci/`: the workflow template for client repos. `fixtures/`: the small app and package used to test the service. `docs/`: the contracts of `mac-run` and `macui`.
+- `agent-skill/`: the skill text agents load. `.github/workflows/mac-app.yml`: the reusable CI workflow for client repos. `ci/`: the caller template for them. `fixtures/`: the small app and package used to test the service. `docs/`: the contracts of `mac-run` and `macui`.
 
 ## How to check your work
 
@@ -29,6 +29,8 @@ mac-node lets agents on a Linux VM build, test and drive native macOS and iOS ap
 - No secrets in the repo, logs, MCP config or tool results.
 - The VM syncs only paths that resolve, after symlinks, under `~/.paseo/worktrees`, `~/dev` or `~/projects`, and keeps the skip list in [Security notes](README.md#security-notes-and-known-risks).
 - Never change the signing settings of client projects.
+- Never attach a self-hosted runner to the public mac-node repository: the Mac's runners serve the private client repos only.
+- `.github/workflows/mac-app.yml` is public API: rename or remove an input only in a new major version.
 
 ## The owner does privileged steps
 
