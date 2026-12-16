@@ -166,7 +166,7 @@ export function createMacNodeServer(node: MacNode): McpServer {
   server.registerTool(
     "mac_results",
     {
-      description: `Returns the results of a finished, failed or cancelled job: outcome, a summary (test counts, failures with file and line, build errors, log excerpt) and failure_screenshots. Screenshots are returned as absolute local file paths (often .mp4 screen recordings for UI tests); open image files with your file-reading tool. For UI test failures, small JPEG previews of up to 4 failure screenshots (the last frame of a recording) are attached inline as images; their paths are in failure_previews. ${retryAdvice}`,
+      description: `Returns the results of a finished, failed or cancelled job: outcome, a summary (test counts, failures with file and line, build errors, log excerpt, and warnings such as windows a UI test left open on the Mac) and failure_screenshots. Screenshots are returned as absolute local file paths (often .mp4 screen recordings for UI tests); open image files with your file-reading tool. For UI test failures, small JPEG previews of up to 4 failure screenshots (the last frame of a recording) are attached inline as images; their paths are in failure_previews. ${retryAdvice}`,
       inputSchema: z.object({ job_id: jobIdSchema }),
     },
     respondTo(async ({ job_id: jobId }) => {

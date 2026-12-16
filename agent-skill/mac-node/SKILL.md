@@ -52,6 +52,7 @@ Do not retry in a loop, do not try to click or dismiss the dialog, and do not lo
 - Every new feature gets an XCUITest.
 - Give every element a test can touch an accessibility identifier, and find it by that identifier.
 - Have the app start with a clean, empty data store when it gets a launch argument, and have the UI tests pass it.
+- A UI test that drives another app (Finder, a browser) closes every window it opened and deletes its files in teardown (`addTeardownBlock`), also when it fails; the Mac's desktop is shared. `mac_results` shows `warnings` such as `Windows left open by the tests: Finder +2` when a test did not.
 
 ## Failures
 

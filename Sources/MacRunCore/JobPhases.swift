@@ -140,11 +140,13 @@ extension JobExecution {
         try setState(.testing, "Running \(kind.rawValue) tests")
         // XCUITest starts the app through LaunchServices, so it outlives xcodebuild, a failed run and a cancel.
         defer { if isMacUITestRun(kind) { desktop.stopProcesses(inside: stageDirectory, log: log) } }
+        var windowCountsBeforeTests: [String: Int] = [:]
         if isMacUITestRun(kind) {
             // With mac-desktop held, nothing in the stage is legitimately running. A leftover copy of the app under
             // test would sit in front of the new one and take the test's clicks.
             desktop.stopProcesses(inside: paths.stageRoot, log: log)
             try desktop.requireNoSystemDialog()
+            windowCountsBeforeTests = desktop.readWindowCounts()
             desktop.hideOtherApps(except: nil, log: log)
         }
 
@@ -164,8 +166,18 @@ extension JobExecution {
                 ? request.testTimeoutSeconds ?? XcodebuildInvocation.defaultTestTimeoutSeconds : nil
         )
         let exitStatus = try runLogged(XcodebuildInvocation.xcodebuildPath, arguments, in: project.directory)
-        let summary = summarizeTestRun(resultBundle: resultBundle)
+        var summary = summarizeTestRun(resultBundle: resultBundle)
+        if isMacUITestRun(kind) { summary.warnings = warnAboutWindowsLeftOpen(since: windowCountsBeforeTests) }
         return makeTestVerdict(exitStatus: exitStatus, summary: summary)
+    }
+
+    /// Stops the app under test first, so its own windows are not counted, then logs and returns a warning for
+    /// every app that has more windows than before the tests (a Finder window a drag test never closed).
+    private func warnAboutWindowsLeftOpen(since countsBefore: [String: Int]) -> [String]? {
+        desktop.stopProcesses(inside: stageDirectory, log: log)
+        guard let warning = desktop.describeWindowsLeftOpen(since: countsBefore) else { return nil }
+        log(warning)
+        return [warning]
     }
 
     /// Builds under the build lock, which is released before the test resource is taken.

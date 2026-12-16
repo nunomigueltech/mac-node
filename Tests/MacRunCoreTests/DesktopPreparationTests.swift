@@ -21,6 +21,20 @@ import UICore
         #expect(DesktopPreparation.chooseAppsToHide(from: apps, keeping: nil).map(\.pid) == [1, 996, 4])
     }
 
+    @Test func namesEveryAppThatHasMoreWindowsAfterTheTests() {
+        let before = ["Finder": 1, "Safari": 2, "Notes": 1]
+        let after = ["Finder": 3, "Safari": 2, "Notes": 0, "Preview": 1]
+
+        #expect(
+            DesktopPreparation.describeWindowsLeftOpen(before: before, after: after)
+                == "Windows left open by the tests: Finder +2, Preview +1")
+    }
+
+    @Test func saysNothingWhenNoAppHasMoreWindows() {
+        #expect(DesktopPreparation.describeWindowsLeftOpen(before: ["Finder": 2], after: ["Finder": 1]) == nil)
+        #expect(DesktopPreparation.describeWindowsLeftOpen(before: [:], after: [:]) == nil)
+    }
+
     @Test func logsWhatWasHiddenAndWhatCouldNotBe() {
         let events = EventLog()
         let desktop = FakeDesktop(apps: [terminal, settings], eventLog: events)

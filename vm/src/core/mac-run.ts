@@ -87,6 +87,8 @@ export interface ResultsSummary {
   failure_screenshots: string[];
   /** Small JPEGs (relative paths) made at job end; absent when none could be made. */
   failure_previews?: string[];
+  /** Things that did not fail the job but need attention, such as windows the UI tests left open; absent when none. */
+  warnings?: string[];
 }
 
 export interface ResultsResult {

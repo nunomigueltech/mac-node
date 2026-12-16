@@ -28,9 +28,12 @@ struct DesktopPreparation: Sendable {
     static let systemDialogOwnerName = "UserNotificationCenter"
     static let quitGraceSeconds: TimeInterval = 5
     static let quitPollSeconds: TimeInterval = 0.1
+    static let minimumWindowSide: CGFloat = 100
 
     var readApps: @Sendable () -> [DesktopApp]
     var readSystemDialogs: @Sendable () -> [Frame]
+    /// How many windows each app owns, hidden apps' windows included; see `readWindowCountsByOwner`.
+    var readWindowCounts: @Sendable () -> [String: Int]
     var hideApp: @Sendable (Int32) -> Void
     /// Asks the app itself, not the list from `readApps`. An app that has exited counts as hidden.
     var isAppHidden: @Sendable (Int32) -> Bool
@@ -85,7 +88,22 @@ struct DesktopPreparation: Sendable {
         }
     }
 
+    /// The windows each app owns now that it did not own in `before`, one entry per app, as
+    /// `Windows left open by the tests: Finder +2`; nil when no app has more windows. Names the app, not its
+    /// windows: titles need Screen Recording.
+    func describeWindowsLeftOpen(since before: [String: Int]) -> String? {
+        Self.describeWindowsLeftOpen(before: before, after: readWindowCounts())
+    }
+
     // MARK: Pure parts
+
+    static func describeWindowsLeftOpen(before: [String: Int], after: [String: Int]) -> String? {
+        let added = after.compactMap { owner, count -> String? in
+            let addedCount = count - before[owner, default: 0]
+            return addedCount > 0 ? "\(owner) +\(addedCount)" : nil
+        }
+        return added.isEmpty ? nil : "Windows left open by the tests: " + added.sorted().joined(separator: ", ")
+    }
 
     static func chooseProcessesToStop(from processes: [RunningProcess], insideDirectory directory: String) -> [RunningProcess] {
         let directoryPrefix = directory.hasSuffix("/") ? directory : directory + "/"
@@ -127,6 +145,7 @@ struct DesktopPreparation: Sendable {
 extension DesktopPreparation {
     static let live = DesktopPreparation(
         readApps: readRunningApps, readSystemDialogs: readOnScreenSystemDialogs,
+        readWindowCounts: readWindowCountsByOwner,
         // hide() returns false even when it worked, so `hideOtherApps` reads isHidden again instead.
         hideApp: { _ = NSRunningApplication(processIdentifier: $0)?.hide() },
         // NSWorkspace's app list is refreshed through the main run loop, which this process never runs, so it
@@ -174,6 +193,24 @@ extension DesktopPreparation {
                 pid: $0.processIdentifier, bundleID: $0.bundleIdentifier,
                 isRegular: $0.activationPolicy == .regular, isHidden: $0.isHidden)
         }
+    }
+
+    /// Counts normal windows (layer 0) per owner with `.optionAll`, which lists the windows of hidden apps and
+    /// minimized windows too; `.optionOnScreenOnly` would miss them once an app is hidden. The system also keeps
+    /// small windows off screen (a menu bar strip, 64x64 helpers), so a window counts only when both sides are
+    /// at least `minimumWindowSide`. Needs no permission, but window titles are not readable without Screen Recording.
+    private static func readWindowCountsByOwner() -> [String: Int] {
+        let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
+        var counts: [String: Int] = [:]
+        for window in windows where window[kCGWindowLayer as String] as? Int == 0 {
+            guard let owner = window[kCGWindowOwnerName as String] as? String,
+                let boundsEntry = window[kCGWindowBounds as String] as? NSDictionary,
+                let bounds = CGRect(dictionaryRepresentation: boundsEntry as CFDictionary),
+                min(bounds.width, bounds.height) >= minimumWindowSide
+            else { continue }
+            counts[owner, default: 0] += 1
+        }
+        return counts
     }
 
     private static func readOnScreenSystemDialogs() -> [Frame] {

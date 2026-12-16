@@ -42,6 +42,7 @@ final class FakeDesktop: @unchecked Sendable {
     private var apps: [DesktopApp]
     private var stubbornPIDs: Set<Int32> = []
     private var dialogs: [Frame] = []
+    private var windowCountReadings: [[String: Int]] = [[:]]
     private var processes: [RunningProcess] = []
     private var unquittablePIDs: Set<Int32> = []
     private let eventLog: EventLog
@@ -60,11 +61,18 @@ final class FakeDesktop: @unchecked Sendable {
         }
     }
     func setSystemDialogs(_ newDialogs: [Frame]) { stateLock.withLock { dialogs = newDialogs } }
+    /// Each read returns the next reading; the last one is returned from then on.
+    func setWindowCountReadings(_ readings: [[String: Int]]) { stateLock.withLock { windowCountReadings = readings } }
 
     var preparation: DesktopPreparation {
         DesktopPreparation(
             readApps: { self.stateLock.withLock { self.apps } },
             readSystemDialogs: { self.stateLock.withLock { self.dialogs } },
+            readWindowCounts: {
+                self.stateLock.withLock {
+                    self.windowCountReadings.count > 1 ? self.windowCountReadings.removeFirst() : self.windowCountReadings[0]
+                }
+            },
             hideApp: { pid in
                 self.eventLog.append("hide \(pid)")
                 self.stateLock.withLock {

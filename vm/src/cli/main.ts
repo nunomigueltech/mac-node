@@ -560,6 +560,7 @@ function printResults({ results, localResultsDirectory, failureScreenshots }: Fe
       const location = formatLocation(buildError.file, buildError.line);
       io.out(`ERROR ${location === "" ? "" : `${location}: `}${buildError.message}`);
     }
+    summary.warnings?.forEach((warning) => io.out(`WARNING ${warning}`));
     if (outcome !== "passed") {
       summary.log_excerpt.forEach((line) => io.out(line));
     }

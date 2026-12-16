@@ -199,6 +199,12 @@ describe("running a job", () => {
     assert.ok(out.includes(`Results: ${path.join(home, "results", workspaceId, jobId)}`));
   });
 
+  it("printsTheSummaryWarnings", async () => {
+    const summary = { failures: [], build_errors: [], log_excerpt: [], failure_screenshots: [], warnings: ["Windows left open by the tests: Finder +2"] };
+    const { out } = await run(buildArgs(), { job: inSequence(finishedJob("passed")), results: () => resultsResult("passed", summary) });
+    assert.ok(out.includes("WARNING Windows left open by the tests: Finder +2"));
+  });
+
   it("omitsTheLogExcerptWhenTheJobPassed", async () => {
     const summary = { failures: [], build_errors: [], log_excerpt: ["noise"], failure_screenshots: [] };
     const { out } = await run(buildArgs(), { job: inSequence(finishedJob("passed")), results: () => resultsResult("passed", summary) });

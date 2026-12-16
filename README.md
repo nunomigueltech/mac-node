@@ -152,7 +152,7 @@ Finally, as `paseo` on the VM: `mac-test doctor`.
 | `mac_build` | `path`, `platform` (`macos`, `ios-sim`), optional `scheme`, `device`. Syncs, queues a build, returns `job_id` |
 | `mac_test` | As `mac_build`, plus `kind` (`package`, `unit`, `ui`, `all`) and optional `only` and `test_timeout_seconds` (1 to 600, default 300: the time limit of each UI test; `ui` and `all` only) |
 | `mac_job` | `job_id`, `wait_seconds` (0 to 60): state and new log lines |
-| `mac_results` | Summary, failures with file and line, failure screenshots |
+| `mac_results` | Summary, failures with file and line, failure screenshots, warnings (such as windows a UI test left open) |
 | `mac_cancel` | Stops a job |
 | `mac_gc` | The regular cleanup; `dry_run` defaults to true |
 | `ui_session_start`, `ui_session_end` | Take and release the Mac desktop or an iOS simulator for an interactive session (2 minutes idle, 20 minutes at most) |

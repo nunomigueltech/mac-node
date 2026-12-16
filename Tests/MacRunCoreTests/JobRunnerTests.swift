@@ -752,6 +752,33 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         #expect(iosHarness.events.events.allSatisfy { !$0.hasPrefix("hide") })
     }
 
+    // MARK: Windows left open by the tests
+
+    @Test func macOSUITestRunLogsAndWarnsAboutWindowsTheTestsLeftOpen() throws {
+        let harness = try makeDesktopHarness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        harness.desktop.setWindowCountReadings([["Finder": 1], ["Finder": 3, "Safari": 1]])
+        let id = try harness.submit(action: .test, platform: .macos, kind: .ui)
+
+        _ = harness.runner.run(id)
+
+        let warning = "Windows left open by the tests: Finder +2, Safari +1"
+        #expect(try harness.log(of: id).contains("[mac-run] \(warning)\n"))
+        #expect(try harness.summary(of: id).warnings == [warning])
+    }
+
+    @Test func macOSUITestRunWithNoNewWindowsHasNoWarning() throws {
+        let harness = try makeDesktopHarness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        harness.desktop.setWindowCountReadings([["Finder": 2]])
+        let id = try harness.submit(action: .test, platform: .macos, kind: .ui)
+
+        _ = harness.runner.run(id)
+
+        #expect(try !harness.log(of: id).contains("Windows left open"))
+        #expect(try harness.summary(of: id).warnings == nil)
+    }
+
     // MARK: Apps left running by the tests
 
     private func stopsTheAppLeftInTheStage(_ harness: Harness, _ id: JobID) throws {
