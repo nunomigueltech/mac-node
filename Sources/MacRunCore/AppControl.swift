@@ -144,21 +144,21 @@ struct AppControl {
         guard output.exitStatus == 0 else {
             let message = String(decoding: output.standardError, as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            throw Self.makeError(
+            throw makeError(
                 forMacUIExitStatus: output.exitStatus, message: String(message.suffix(Self.standardErrorTailLength)))
         }
         return output.standardOutput
     }
 
-    static func makeError(forMacUIExitStatus exitStatus: Int32, message: String) -> CommandLineError {
+    /// A missing permission (69) carries macui's first line, which names it, and the owner step to fix it.
+    func makeError(forMacUIExitStatus exitStatus: Int32, message: String) -> CommandLineError {
         let detail = message.isEmpty ? "no message" : message
         switch exitStatus {
         case 65: return .invalidInput(detail)
         case 77: return .refused(detail)
         case 69:
-            return .internalFailure(
-                "macui lacks a permission (Accessibility or Screen Recording): \(detail). "
-                    + "Grant it to macui in System Settings, then check 'macui permissions'.")
+            let firstLine = detail.split(whereSeparator: \.isNewline).first.map(String.init) ?? detail
+            return .internalFailure("\(firstLine); " + MacUIGrants.ownerStep(macui: macUIPath))
         default: return .internalFailure("macui failed with exit status \(exitStatus): \(detail)")
         }
     }

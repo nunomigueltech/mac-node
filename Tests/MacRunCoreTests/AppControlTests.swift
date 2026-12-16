@@ -79,7 +79,7 @@ struct AppControlTests {
 
         #expect(error?.exitCode == mappedExitCode)
         #expect(error?.description.contains("the reason") == true)
-        if kind == "permission" { #expect(error?.description.contains("lacks a permission") == true) }
+        if kind == "permission" { #expect(error?.description.contains("remove the old macui entry first") == true) }
     }
 
     @Test func aTimedOutMacUICallPropagatesTheTimeout() throws {

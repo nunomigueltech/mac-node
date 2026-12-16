@@ -12,7 +12,7 @@ private final class ScriptedUITools: ToolRunning, @unchecked Sendable {
     private var recordedCalls: [RecordedToolCall] = []
     private var recordedTypedFiles: [TypedFile] = []
     private var failureEnvelope: String?
-    private var failingMacUICommand: String?
+    private var failingMacUICommand: (name: String, exitStatus: Int32, standardError: String)?
     var windowSize = Size(width: 400, height: 300)
     var screenSize = Size(width: 402, height: 874)
 
@@ -39,9 +39,11 @@ private final class ScriptedUITools: ToolRunning, @unchecked Sendable {
         }
     }
 
-    /// Makes `macui <command>` exit with status 77 (refused).
-    func refuseMacUI(_ command: String) {
-        stateLock.withLock { failingMacUICommand = command }
+    /// Makes `macui <command>` exit with `exitStatus` (77, refused, by default).
+    func failMacUI(
+        _ command: String, exitStatus: Int32 = 77, standardError: String = "refused"
+    ) {
+        stateLock.withLock { failingMacUICommand = (command, exitStatus, standardError) }
     }
 
     func failAXe(code: String, message: String) {
@@ -80,8 +82,9 @@ private final class ScriptedUITools: ToolRunning, @unchecked Sendable {
 
     private func answerMacUI(_ arguments: [String]) throws -> ProcessOutput {
         recordTypedFile(after: "--text-file", in: arguments)
-        if stateLock.withLock({ failingMacUICommand }) == arguments.first {
-            return ProcessOutput(exitStatus: 77, standardOutput: Data(), standardError: Data("refused".utf8))
+        if let failure = stateLock.withLock({ failingMacUICommand }), failure.name == arguments.first {
+            return ProcessOutput(
+                exitStatus: failure.exitStatus, standardOutput: Data(), standardError: Data(failure.standardError.utf8))
         }
         switch arguments.first {
         case "capture":
@@ -282,9 +285,32 @@ struct MacUIActionTests {
         #expect(!FileManager.default.fileExists(atPath: scenario.files.typedText.path))
     }
 
+    @Test func addsTheOwnerStepWhenMacuiLacksAPermission() throws {
+        let scenario = try UIScenario(target: .mac)
+        scenario.tools.failMacUI(
+            "press", exitStatus: 69, standardError: "Accessibility permission is missing\nsecond line")
+
+        let error = scenario.uiFailure("tap", ["--id", "ok"])
+
+        #expect(error?.exitCode == 70)
+        #expect(error?.description.hasPrefix("Accessibility permission is missing; After every install") == true)
+        #expect(error?.description.contains("macui again") == true)
+        #expect(error?.description.contains("second line") == false)
+    }
+
+    @Test func keepsOtherMacuiExitCodesWithoutTheOwnerStep() throws {
+        let scenario = try UIScenario(target: .mac)
+        scenario.tools.failMacUI("press", exitStatus: 1, standardError: "boom")
+
+        let error = scenario.uiFailure("tap", ["--id", "ok"])
+
+        #expect(error?.exitCode == 70)
+        #expect(error?.description == "macui failed with exit status 1: boom")
+    }
+
     @Test func removesTheTextFileWhenTheDriverFails() throws {
         let scenario = try UIScenario(target: .mac)
-        scenario.tools.refuseMacUI("type")
+        scenario.tools.failMacUI("type")
 
         let error = scenario.uiFailure("type", ["--text", "secret"])
 

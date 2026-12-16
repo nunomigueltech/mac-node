@@ -333,7 +333,7 @@ struct SessionKeeperTests {
 
         let status = try finalStatus(environment, id)
         #expect(status.endReason == .startFailed)
-        #expect(status.message.contains("macui lacks a permission"))
+        #expect(status.message.contains("remove the old macui entry first"))
         #expect(status.message.contains("Accessibility is not granted"))
         #expect(environment.tools.calls(of: "macui terminate").isEmpty)
         #expect(!LockAcquisition.isHeld(environment.locks.lock(for: .macDesktop)))
