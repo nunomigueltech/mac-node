@@ -3,7 +3,7 @@
 # after `make dist`:
 #   sudo install/mac.sh                 install the build from dist/mac
 #   sudo install/mac.sh authorize-key      make builder's VM key run only mac-node-dispatch
-#   sudo install/mac.sh authorize-runner   let the GitHub runner reach mac-run over ssh to localhost (CI only)
+#   sudo install/mac.sh authorize-runner   let the GitHub runners reach mac-run over ssh to localhost (CI only; once per Mac)
 #
 # Install changes: /usr/local/libexec/mac-node/ (root-owned copy of dist/mac), the symlinks
 # /usr/local/bin/{mac-run,mac-node-dispatch,macui}, and any missing folders under /Volumes/Build.
@@ -146,7 +146,8 @@ Next steps for the owner:
   2. Create the golden simulators, as builder at the console (after the device set was moved):
      /usr/local/bin/mac-run sims-setup
   3. Make builder's key run only the dispatcher: sudo install/mac.sh authorize-key
-  4. Only for CI: let the GitHub runner call mac-run over ssh to localhost: sudo install/mac.sh authorize-runner
+  4. Only for CI: let the GitHub runners call mac-run over ssh to localhost: sudo install/mac.sh authorize-runner
+     Run it once per Mac: every runner instance runs as builder and shares its key and alias.
   5. From the VM: mac-test doctor
 EOF
 }
