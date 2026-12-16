@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import * as path from "node:path";
 import { parseArgs } from "node:util";
+import { requireSessionId } from "../core/ids.ts";
 import { InvalidInputError, MacBusyError, MacUnreachableError, PathNotAllowedError, WorkspaceBusyError } from "../core/errors.ts";
 import {
   cancelJob,
@@ -71,8 +72,11 @@ const giveUpAfterUnreachableMs = 10 * 60_000;
 const maintenanceDeadlineMs = 120_000;
 const drainPollIntervalMs = 30_000;
 const waitFreePollIntervalMs = 15_000;
-const defaultWaitFreeTimeoutSeconds = 1200;
-const maxWaitFreeTimeoutSeconds = 7200;
+/** Pause between two checks of a waiting session, so an answer that returns at once never makes a busy loop. */
+const waitSessionPauseMs = 1000;
+const waitSessionPollSeconds = 30;
+const defaultWaitTimeoutSeconds = 1200;
+const maxWaitTimeoutSeconds = 7200;
 
 const platforms = ["macos", "ios-sim"] as const;
 const testKinds = ["package", "unit", "ui", "all"] as const;
@@ -87,6 +91,7 @@ const sessionResourceNames: Record<SessionTarget, readonly string[]> = {
 const usage = `Usage:
   mac-test status
   mac-test wait-free mac|ios [--timeout SECONDS]
+  mac-test wait-session <session-id> [--timeout SECONDS]
   mac-test build <path> --platform macos|ios-sim [--scheme S] [--device D]
   mac-test test <path> --kind package|unit|ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]... [--test-timeout SECONDS]
   mac-test gc [--dry-run] [--nightly | --weekly]
@@ -98,7 +103,9 @@ const usage = `Usage:
 --device (ios-sim): iphone (default), ipad, or a simulator model name such as "iPhone 16e"; each run uses its own copy, deleted afterwards.
 --test-timeout (ui and all): time limit of each UI test in seconds, 1 to 600, default 300; a test that runs longer fails by name.
 
-wait-free waits until a UI session could start: mac-desktop is free (mac) or a simulator slot is free (ios). It checks every 15 s and reserves nothing, so another job may take the resource first. --timeout: 1 to 7200 seconds, default 1200. It exits 0 when free, 3 when still busy at the timeout, 4 when the Mac was unreachable at the last check.
+wait-free waits until a UI session could start: mac-desktop is free (mac) or a simulator slot is free (ios), and nobody is waiting in line for it. It checks every 15 s and reserves nothing, so it is only a check: to get a session, start it with ui_session_start (it waits in line by itself) and use wait-session. --timeout: 1 to 7200 seconds, default 1200. It exits 0 when free, 3 when still busy at the timeout, 4 when the Mac was unreachable at the last check.
+
+wait-session waits until a UI session that waits in line for its resource is active, and keeps its place meanwhile: a waiting session gives up its place after 120 s without a call, and wait-session asks about it every 30 s. Run it as a background command instead of polling from the conversation. --timeout: 1 to 7200 seconds, default 1200. It exits 0 when the session is active, 70 when it ended, 3 when still not active at the timeout, 4 when the Mac was unreachable at the last check, 130 when interrupted.
 
 gc deletes old workspaces, results and build folders on the Mac; --dry-run lists what it would do. drain stops new jobs and waits until the Mac can be updated or restarted; drain --resume accepts jobs again. reap ends sessions whose keeper died and removes stale simulator copies. doctor checks the VM and the Mac and prints a fix for each problem.
 
@@ -111,6 +118,7 @@ type Command =
   | { name: "help" }
   | { name: "status" }
   | { name: "wait-free"; target: SessionTarget; timeoutSeconds: number }
+  | { name: "wait-session"; sessionId: string; timeoutSeconds: number }
   | { name: "gc"; request: CleanupRequest }
   | { name: "drain"; isResume: boolean }
   | { name: "reap" }
@@ -162,13 +170,13 @@ function parseSessionTarget(text: string | undefined): SessionTarget {
   return target;
 }
 
-function parseWaitFreeTimeoutSeconds(text: string | undefined): number {
+function parseWaitTimeoutSeconds(text: string | undefined): number {
   if (text === undefined) {
-    return defaultWaitFreeTimeoutSeconds;
+    return defaultWaitTimeoutSeconds;
   }
   const seconds = Number(text);
-  if (!Number.isInteger(seconds) || seconds < 1 || seconds > maxWaitFreeTimeoutSeconds) {
-    throw new UsageError(`--timeout must be a whole number of seconds from 1 to ${maxWaitFreeTimeoutSeconds}`);
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > maxWaitTimeoutSeconds) {
+    throw new UsageError(`--timeout must be a whole number of seconds from 1 to ${maxWaitTimeoutSeconds}`);
   }
   return seconds;
 }
@@ -187,8 +195,12 @@ function parseCommand(args: string[]): Command {
       return {
         name: "wait-free",
         target: parseSessionTarget(positionals[0]),
-        timeoutSeconds: parseWaitFreeTimeoutSeconds(values.timeout),
+        timeoutSeconds: parseWaitTimeoutSeconds(values.timeout),
       };
+    }
+    case "wait-session": {
+      const { values, positionals } = parseOptions(rest, { timeout: { type: "string" } }, 1, "session-id");
+      return { name: "wait-session", sessionId: positionals[0] ?? "", timeoutSeconds: parseWaitTimeoutSeconds(values.timeout) };
     }
     case "gc": {
       const { values } = parseOptions(rest, gcOptions, 0);
@@ -275,6 +287,8 @@ export async function runCli(args: string[], io: CliIo): Promise<number> {
         return await printStatus(io);
       case "wait-free":
         return await waitUntilSessionCouldStart(command.target, command.timeoutSeconds, io);
+      case "wait-session":
+        return await waitUntilSessionActive(command.sessionId, command.timeoutSeconds, io);
       case "job":
         return await runJob(command.request, io);
       case "gc":
@@ -328,13 +342,19 @@ async function printStatus(io: CliIo): Promise<number> {
   }
 }
 
-function describeHolder(holder: NonNullable<ResourceStatus["holder"]>): string {
-  const owner = holder.session_id === undefined ? `job ${holder.job_id}` : `session ${holder.session_id}`;
-  return `${holder.client} ${owner} since ${formatLocalTime(Date.parse(holder.since), false)}`;
+function describeOwner(owner: { client: string; job_id?: string; session_id?: string }): string {
+  return `${owner.client} ${owner.session_id === undefined ? `job ${owner.job_id}` : `session ${owner.session_id}`}`;
 }
 
-function describeResource({ name, holder }: ResourceStatus): string {
-  return holder === null ? `${name}: free` : `${name}: ${describeHolder(holder)}`;
+function describeHolder(holder: NonNullable<ResourceStatus["holder"]>): string {
+  return `${describeOwner(holder)} since ${formatLocalTime(Date.parse(holder.since), false)}`;
+}
+
+function describeResource({ name, holder, waiting = [] }: ResourceStatus): string {
+  const state = holder === null ? "free" : describeHolder(holder);
+  const [next] = waiting;
+  const waitingNote = next === undefined ? "" : `, ${waiting.length} waiting (next: ${describeOwner(next)})`;
+  return `${name}: ${state}${waitingNote}`;
 }
 
 function printStatusSummary(status: StatusResult, io: CliIo): void {
@@ -375,49 +395,127 @@ function formatBytes(bytes: number): string {
 }
 
 /**
- * Checks the Mac's status every 15 s until a resource the target's sessions take is free. An unreachable Mac
- * counts as busy until the timeout; the exit code then says which of the two the last check saw.
+ * Checks the Mac's status every 15 s until a resource the target's sessions take is free and nobody waits for it.
+ * An unreachable Mac counts as busy until the timeout; the exit code then says which of the two the last check saw.
  */
 async function waitUntilSessionCouldStart(target: SessionTarget, timeoutSeconds: number, io: CliIo): Promise<number> {
-  const { node } = io;
-  const deadlineMs = node.now() + timeoutSeconds * 1000;
   let lastHoldersLine = "";
-  let isMacUnreachable = false;
+  return pollMac(
+    {
+      timeoutSeconds,
+      pauseMs: waitFreePollIntervalMs,
+      rerunCommand: "mac-test wait-free",
+      timeoutMessage: `Still busy after ${timeoutSeconds} s`,
+      check: async () => {
+        const resources = findSessionResources(await readMacStatus(io.node), target);
+        const freeResource = resources.find((resource) => resource.holder === null && (resource.waiting ?? []).length === 0);
+        if (freeResource !== undefined) {
+          io.out(`${freeResource.name} is free`);
+          return 0;
+        }
+        const holdersLine = resources.map(describeResource).join("; ");
+        if (holdersLine !== lastHoldersLine) {
+          lastHoldersLine = holdersLine;
+          io.out(`${formatLocalTime(io.node.now())} ${holdersLine}`);
+        }
+        return undefined;
+      },
+    },
+    io,
+  );
+}
+
+/**
+ * Asks about the session until it is active (`session --wait-seconds 30` answers as soon as its state changes).
+ * On the Mac every such question counts as a poll that keeps a waiting session's place in line.
+ */
+async function waitUntilSessionActive(sessionId: string, timeoutSeconds: number, io: CliIo): Promise<number> {
+  requireSessionId(sessionId);
+  let lastReport = "";
+  return pollMac(
+    {
+      timeoutSeconds,
+      pauseMs: waitSessionPauseMs,
+      rerunCommand: `mac-test wait-session ${sessionId}`,
+      timeoutMessage: `Session ${sessionId} is still not active after ${timeoutSeconds} s`,
+      check: async () => {
+        const answer = await raceInterrupt(io.node.macRun.session(sessionId, waitSessionPollSeconds), io.interrupted);
+        if (answer === interrupted) {
+          return exitCodeInterrupted;
+        }
+        if (answer.state === "active") {
+          io.out(`Session ${sessionId} is active`);
+          return 0;
+        }
+        if (answer.state === "ended") {
+          io.err(`Session ${sessionId} ended (${answer.end_reason ?? "unknown reason"}): ${answer.message}`);
+          return exitCodeInternal;
+        }
+        const report = `${answer.state}: ${answer.message}`;
+        if (report !== lastReport) {
+          lastReport = report;
+          io.out(`${formatLocalTime(io.node.now())} ${report}`);
+        }
+        return undefined;
+      },
+    },
+    io,
+  );
+}
+
+interface MacPoll {
+  timeoutSeconds: number;
+  /** The longest pause between two checks. */
+  pauseMs: number;
+  /** What the agent runs again when the Mac stays unreachable until the timeout. */
+  rerunCommand: string;
+  /** The last line when the timeout passes while the Mac was reachable. */
+  timeoutMessage: string;
+  /** One look at the Mac: the exit code once the command is done, undefined to go on. */
+  check: () => Promise<number | undefined>;
+}
+
+/** Runs `check` until it gives an exit code or the timeout passes; an unreachable Mac is retried until then. */
+async function pollMac(poll: MacPoll, io: CliIo): Promise<number> {
+  const { node } = io;
+  const deadlineMs = node.now() + poll.timeoutSeconds * 1000;
+  let unreachableReason: string | undefined;
 
   while (true) {
     try {
-      const resources = findSessionResources(await readMacStatus(node), target);
-      isMacUnreachable = false;
-      const freeResource = resources.find((resource) => resource.holder === null);
-      if (freeResource !== undefined) {
-        io.out(`${freeResource.name} is free`);
-        return 0;
-      }
-      const holdersLine = resources.map(describeResource).join("; ");
-      if (holdersLine !== lastHoldersLine) {
-        lastHoldersLine = holdersLine;
-        io.out(`${formatLocalTime(node.now())} ${holdersLine}`);
+      const exitCode = await poll.check();
+      unreachableReason = undefined;
+      if (exitCode !== undefined) {
+        return exitCode;
       }
     } catch (error) {
       if (!(error instanceof MacUnreachableError)) {
         throw error;
       }
-      if (!isMacUnreachable) {
+      if (unreachableReason === undefined) {
         io.err(`Mac unreachable (${error.reason}), retrying`);
       }
-      isMacUnreachable = true;
+      unreachableReason = error.reason;
     }
 
     const millisecondsLeft = deadlineMs - node.now();
     if (millisecondsLeft <= 0) {
-      io.err(`Still ${isMacUnreachable ? "unreachable" : "busy"} after ${timeoutSeconds} s`);
-      return isMacUnreachable ? exitCodeUnreachable : exitCodeBusy;
+      if (unreachableReason !== undefined) {
+        io.err(describeUnreachableAtTimeout(unreachableReason, poll.rerunCommand));
+        return exitCodeUnreachable;
+      }
+      io.err(poll.timeoutMessage);
+      return exitCodeBusy;
     }
-    const pause = node.sleep(Math.min(waitFreePollIntervalMs, millisecondsLeft));
-    if ((await raceInterrupt(pause, io.interrupted)) === interrupted) {
+    if ((await raceInterrupt(node.sleep(Math.min(poll.pauseMs, millisecondsLeft)), io.interrupted)) === interrupted) {
       return exitCodeInterrupted;
     }
   }
+}
+
+/** The agent's sandbox cannot open a connection to the Mac: the MCP tools open the one that mac-test reuses. */
+function describeUnreachableAtTimeout(reason: string, command: string): string {
+  return `Mac unreachable (${reason}): call mac_status once to reopen the connection, then run ${command} again; do not loop.`;
 }
 
 function findSessionResources(status: StatusResult, target: SessionTarget): ResourceStatus[] {

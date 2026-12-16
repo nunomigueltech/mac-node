@@ -49,7 +49,7 @@ Tools on the Mac: Xcode 27.2, Homebrew rsync 3.5.2, and for UI sessions `macui` 
 | 64 | Usage error: unknown subcommand or option, missing option or value, option given twice (unless repeatable), wrong number of positional arguments, missing `--kind` for a test |
 | 65 | Invalid or unknown input: a bad value (unsafe characters, wrong enum, number out of range), an inconsistent option combination, an unknown job or workspace |
 | 70 | Internal failure (disk errors, the runner could not be started, ...) |
-| 75 | Busy: trying again later may work. `ui` while the session is still starting (after waiting 20 s) or while another action runs in the session (after waiting 10 s); an AXe call that reports `busy`; `submit` and `session-start` while the Mac is draining; `gc` while another `gc` runs |
+| 75 | Busy: trying again later may work. `ui` while the session is still starting (after waiting 20 s), `ui` at once while the session waits in line for its resource, or while another action runs in the session (after waiting 10 s); an AXe call that reports `busy`; `submit` and `session-start` while the Mac is draining; `gc` while another `gc` runs |
 | 77 | Refused: `macui` refused to act because the target was not the app under test (wrong process, a point on another app's window, an element of another process) |
 
 `job --follow` is the exception: it exits with the job's exit code (see Outcomes). Exit code 4 is reserved for the client's own "Mac unreachable"; `mac-run` never uses it. The `ssh` client itself exits 255 when the connection fails.
@@ -207,10 +207,14 @@ Output:
 ```json
 {
   "resources": [
-    { "name": "build", "holder": { "job_id": "20260131-140309-a1b2c3", "client": "agent", "since": "2026-01-31T14:03:20Z" } },
-    { "name": "mac-desktop", "holder": null },
-    { "name": "sim-slot-1", "holder": null },
-    { "name": "sim-slot-2", "holder": null }
+    {
+      "name": "build",
+      "holder": { "job_id": "20260131-140309-a1b2c3", "client": "agent", "since": "2026-01-31T14:03:20Z" },
+      "waiting": [{ "job_id": "20260131-140512-d4e5f6", "client": "ci", "submitted_at": "2026-01-31T14:05:12Z" }]
+    },
+    { "name": "mac-desktop", "holder": null, "waiting": [] },
+    { "name": "sim-slot-1", "holder": null, "waiting": [] },
+    { "name": "sim-slot-2", "holder": null, "waiting": [] }
   ],
   "jobs": [
     {
@@ -236,7 +240,7 @@ Output:
 }
 ```
 
-- `resources`: always these four, in this order. `holder` is `null` when free, or when the holder file is unreadable. A holder is `{job_id, client, since}` for a job runner or `{session_id, client, since}` for a UI session keeper, never both ids.
+- `resources`: always these four, in this order. `holder` is `null` when free, or when the holder file is unreadable. A holder is `{job_id, client, since}` for a job runner or `{session_id, client, since}` for a UI session keeper, never both ids. `waiting` is always present: the jobs and UI sessions waiting for this resource, next first (the first one may take it next; see Resources and locking), each `{job_id, client, submitted_at}` for a job or `{session_id, client, submitted_at}` for a UI session waiting for its resource (never both ids); empty when nobody waits. Both sim slots list the same line. A client that must also work with an older `mac-run` treats a missing `waiting` as empty.
 - `jobs`: non-terminal jobs, oldest first (the queue). `kind` only for test jobs.
 - `sessions`: sessions that are not `ended`, oldest first. A session whose keeper is gone is already reported as ended and is therefore not listed (see UI sessions). `resource` is present once the keeper holds its lock; `device` only when `--device` was given at start; `ends_at` only once the session is `active`. `last_activity_at` is `started_at` until the first activity.
 - `disk_free_bytes` (integer): space available on the volume of the root.
@@ -288,7 +292,7 @@ Output:
 
 ### `session <id> [--wait-seconds N]`
 
-`--wait-seconds` is 0 to 60 (default 0). It returns as soon as the state differs from the state at call time or is `ended`, or when the wait elapses, polling every 0.5 s. An unknown id is 65.
+`--wait-seconds` is 0 to 60 (default 0). It returns as soon as the state differs from the state at call time or is `ended`, or when the wait elapses, polling every 0.5 s. An unknown id is 65. Every poll of a `waiting` session touches its `activity` file, which keeps its place in the line (see UI sessions, Locks); polls of other states do not.
 
 Output:
 
@@ -308,9 +312,10 @@ Output:
 }
 ```
 
-- `state`: `starting`, `active`, `ending` or `ended`. `message`: human-readable progress; for an ended session it says why.
+- `state`: `starting`, `waiting`, `active`, `ending` or `ended`. `message`: human-readable progress; for an ended session it says why.
 - `end_reason`: only when `ended`: `ended_by_client`, `idle`, `time_limit`, `start_failed` or `keeper_died`.
-- `started_at`: the time the session was created while `starting`, then the time it became `active`. `ends_at`: `started_at` plus 20 minutes, only once active.
+- `waiting_for`: only while `waiting`: the names of the locks the session waits for (`["mac-desktop"]` or `["sim-slot-1", "sim-slot-2"]`).
+- `started_at`: the time the session was created while `starting` or `waiting`, then the time it became `active`. `ends_at`: `started_at` plus 20 minutes, only once active.
 - `resource`: `mac-desktop` or `sim-slot-<n>`, once taken. `app.pid`: macOS only, while the app runs. `app.path` is a real path (symlinks resolved).
 - `simulator`: iOS only, once the copy exists. `home_generation`: macOS only, the `n` of the app data directory `home-<n>` in use.
 - `last_activity_at`: the time of the last activity; `started_at` when there was none yet.
@@ -323,7 +328,7 @@ An ended session is returned unchanged (if it only looks ended because its keepe
 
 Acts on the app of an active session. Every call, in this order:
 
-1. The session must exist (else 65). `starting`: waits up to 20 s for `active`, then exits 75 `Session <id> is still starting`. `ending`: 65 `Session <id> is ending`. `ended`: 65 `Session <id> ended: <end_reason>`.
+1. The session must exist (else 65). `waiting`: counts as a poll (touches `activity`), then exits 75 at once with the place message and `; call again within 120 s to keep the place`. `starting`: waits up to 20 s for `active`, then exits 75 `Session <id> is still starting`. `ending`: 65 `Session <id> is ending`. `ended`: 65 `Session <id> ended: <end_reason>`.
 2. Takes the session's `action.lock`, waiting up to 10 s: only one action runs at a time. Otherwise exit 75 `Another action is running in session <id>`.
 3. Counts as activity (so does the end of the call).
 4. Runs the action; then, for every action marked below, takes a screenshot.
@@ -579,7 +584,8 @@ A UI session lets a client drive the app that a job built: the app runs on the M
 
 | State | When |
 | --- | --- |
-| `starting` | Created by `session-start`; the keeper is taking its resource and launching the app |
+| `starting` | Created by `session-start`; the keeper is checking its tools, then, once it holds the resource, launching the app |
+| `waiting` | The resource is held by someone else, or others are ahead in the line: the session waits in the line (see Locks). `message` names its place; `waiting_for` lists the locks |
 | `active` | The app runs; `ui` actions are accepted |
 | `ending` | The keeper is tearing the session down (stopping the app, deleting the session's folder on the internal disk, giving back the simulator copy) |
 | `ended` | Terminal. `end_reason` says why |
@@ -589,7 +595,7 @@ A UI session lets a client drive the app that a job built: the app runs on the M
 | `ended_by_client` | `session-end` was called, or the keeper received SIGTERM |
 | `idle` | No activity for 120 s |
 | `time_limit` | 20 minutes since the session became `active` |
-| `start_failed` | The session could not start: the resource is held by someone else, `macui` or the pinned AXe is missing or wrong, the app could not be copied (macOS), the simulator or the app failed to launch. `message` has the reason |
+| `start_failed` | The session could not start: nobody polled it for 120 s while it waited (`Nobody polled for 120 s while waiting for <lock label>`), it still waited 1200 s after its request (`Gave up after 1200 s waiting for <lock label>` and the holder), `macui` or the pinned AXe is missing or wrong, the app could not be copied (macOS), the simulator or the app failed to launch. `message` has the reason |
 | `keeper_died` | The keeper exited without recording the end (a crash, SIGKILL, a reboot) |
 
 A session that ended is never reused; start a new one.
@@ -598,8 +604,9 @@ On macOS, every launch of the app in a session prepares the desktop first and wa
 
 ### Limits
 
-- Idle limit: 120 s. The last activity is the modification time of the session's `activity` file. A `ui` call counts as activity when it has taken the action lock and again when it has finished; waiting for a starting session or for the action lock does not count, and neither do `session`, `session-end` and `status`. The keeper touches it when the session becomes active.
+- Idle limit: 120 s. The last activity is the modification time of the session's `activity` file. A `ui` call counts as activity when it has taken the action lock and again when it has finished; waiting for a starting session or for the action lock does not count, and neither do `session` on an active session, `session-end` and `status`. The keeper touches it when the session becomes active. Time spent waiting in the line counts toward neither limit: the idle clock and the 20 minutes start when the keeper takes the resource.
 - Absolute limit: 20 minutes from the moment the session became `active`; `ends_at` shows it.
+- While the session waits in the line, `session <id>` and `ui` calls are polls that touch `activity`. The keeper ends the session with `start_failed` when nobody polled for 120 s (counted from the last poll, or from `submitted_at` when there was none) or when 1200 s have passed since `submitted_at`.
 - The keeper checks every second. When several apply, a request to end wins over `time_limit`, which wins over `idle`.
 
 ### The keeper
@@ -623,7 +630,11 @@ If the keeper dies without writing the end, every reader (`session`, `status`, `
 
 ### Locks
 
-A session holds one resource for its whole life: `mac-desktop` for `mac`, the first free of `sim-slot-1`, `sim-slot-2` for `ios`. The keeper never waits for it: if it is held, the session ends with `start_failed` and a message naming the holder, for example `mac-desktop is held by ci job 20260131-140309-a1b2c3 since 14:02` or `... by agent session 20260131-141000-d4e5f6 since 14:02`; for iOS the message has one such entry per slot, joined with `; `. Because `session-start` returns before this is known, a client learns it by polling `session`. A job that waits for `mac-desktop` while a session holds it sets its message to `Waiting for mac-desktop: agent session <id> since 14:02…` and, as for any holder, ends with `lock_timeout` after `lock_wait_seconds`.
+A session holds one resource for its whole life: `mac-desktop` for `mac`, the first free of `sim-slot-1`, `sim-slot-2` for `ios`. It waits for it in the same line as jobs, in the same order (CI first, then by the request's `submitted_at`, then by id) and with the same turn rule (see Resources and locking), so agent sessions and agent jobs are interleaved by time. The keeper records `waiting` with a message that names the place, for example `Waiting for mac-desktop: 2nd in line, behind ci job 20260131-140309-a1b2c3; held by agent session 20260131-141000-d4e5f6 since 14:02…`, and `waiting_for`. When it takes the resource it goes on as before: `starting` (`Launching <bundle id>`), then `active`.
+
+A session is in the line while its status is `waiting` and its keeper is alive (it holds `session.lock`): a session whose keeper died reads as `ended` with `keeper_died` and leaves the line at once. A client keeps the place by polling: every `session <id>` call and every `ui` call on a waiting session touches `activity` (a `ui` call then exits 75 with the place message, see `ui`). The keeper gives up the place with `start_failed` when nobody polled for 120 s or when 1200 s have passed since `submitted_at`; `session-end` and SIGTERM end a waiting session with `ended_by_client`. The keeper's one-second loop checks all of these.
+
+A job that waits for a resource a session holds sets its message to `Waiting for mac-desktop: 1st in line; held by agent session <id> since 14:02…` and, as for any holder, ends with `lock_timeout` after `lock_wait_seconds`.
 
 ### The app
 
@@ -720,7 +731,7 @@ All files are written atomically as JSON with sorted keys and ISO 8601 dates. Cl
 { "state": "finished", "message": "Tests failed", "updated_at": "2026-01-31T14:09:00Z", "outcome": "tests_failed", "exit_code": 1 }
 ```
 
-`outcome` and `exit_code` only when terminal.
+`outcome` and `exit_code` only when terminal. While the job waits for a lock the status also has `waiting_for`, the names of the locks it would take (`["sim-slot-1", "sim-slot-2"]`, `["build"]`, `["workspace 1a2b3c4d5e6f7a8b"]`); every other status omits it. It is how the waiting jobs know each other's place in line (see Resources and locking).
 
 ### result.json
 
@@ -773,8 +784,8 @@ Locks are flock files under `locks/` (the kernel drops them when a process dies)
 - The build phase holds `build` (for `build`, `build-for-testing` and `swift test`).
 - For the test phase the job releases `build` and takes `mac-desktop` (every macOS `xcodebuild` test kind) or a free `sim-slot` (iOS simulator).
 - A job never holds two global resources at once. (`sims-setup` is the exception: it holds both sim slots.)
-- A UI session keeper holds one global resource for the whole session (`mac-desktop` or a `sim-slot`), without waiting for it (see UI sessions, Locks). A job and a session therefore exclude each other on `mac-desktop` and on a slot.
-- A job that cannot get a lock polls for it, setting its message to `Waiting for <lock>: <client> job <id> since HH:MM…` (naming the current holder). The wait is one budget: every lock the job takes (the workspace lock, `build`, then `mac-desktop` or a `sim-slot`) shares the deadline `submitted_at + lock_wait_seconds`, so time spent waiting for one lock, or queued before the runner started, is not available to the next. When the deadline has passed, the job ends with outcome `lock_timeout`.
+- A UI session keeper holds one global resource for the whole session (`mac-desktop` or a `sim-slot`), after waiting for it in the same line as the jobs (see UI sessions, Locks). A job and a session therefore exclude each other on `mac-desktop` and on a slot.
+- A job that cannot get a lock polls for it, in a line. UI sessions wait in the same line (see UI sessions, Locks), with their request's `submitted_at`; what follows holds for them too, with `waiting` and the keeper's `session.lock` in place of `waiting_for_lock` and `runner.lock`. The jobs waiting for the same lock form the line, ordered CI jobs first, then by `submitted_at`, then by id. A job is in the line while its status is `waiting_for_lock` with a `waiting_for` that shares a lock name with the one it waits for, and its runner is alive (it holds `runner.lock`): a runner that crashed, and a job that ended, timed out or was cancelled, leaves the line at once. A waiter tries the lock only when it is its turn: when no live waiter is ahead of it, or when fewer waiters are ahead than the job has free candidate locks (with the two sim slots the second in line also tries when both slots are free). Otherwise it leaves a free lock alone, so the order holds even though the waiters poll at different moments. A job that is not yet in the line and has nobody ahead tries at once. Its message names its place, for example `Waiting for mac-desktop: 2nd in line, behind ci job <id>; held by agent session <id> since HH:MM…` (the holder part is left out when the lock is free; for the sim slots the lock is `sim-slot-1 or sim-slot-2` and the holder is the first slot's). The wait is one budget: every lock the job takes (the workspace lock, `build`, then `mac-desktop` or a `sim-slot`) shares the deadline `submitted_at + lock_wait_seconds`, so time spent waiting for one lock, or queued before the runner started, is not available to the next. When the deadline has passed, the job ends with outcome `lock_timeout`.
 - Performance tests (test names containing `Performance`) are skipped unless `--include-performance` is given.
 - UI tests (`--kind ui` and the UI part of `all`, on both platforms) run with a per-test time limit: `-test-timeouts-enabled YES -default-test-execution-time-allowance <N> -maximum-test-execution-time-allowance 600`, where N is `--test-timeout` (default 300). A test that runs longer fails by name in the results summary, with xcresult's timeout message as the failure message. xcodebuild rounds the allowance up to whole minutes. `all` runs unit and UI tests in one xcodebuild invocation, so its limit covers the unit tests too. `unit` and `package` runs get no limit: a hanging unit test is rare, and a one-minute granularity suits UI tests.
 - macOS UI and `all` test kinds run serially (no parallel testing); macOS unit tests may run in parallel. iOS simulator tests always run serially (`-parallel-testing-enabled NO`): parallel testing would clone the destination into `~/Library/Developer/XCTestDevices`, outside the simulator pool.

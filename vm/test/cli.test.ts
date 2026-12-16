@@ -68,7 +68,7 @@ function createFakeNode(handlers: Handlers): MacNode {
     results: () => resultsResult("passed"),
   };
   const macRun = {} as Record<string, unknown>;
-  for (const name of ["workspaceInit", "submit", "job", "results", "cancel", "status", "workspaces", "gc", "drain", "reap", "doctor"] as const) {
+  for (const name of ["workspaceInit", "submit", "job", "results", "cancel", "status", "session", "workspaces", "gc", "drain", "reap", "doctor"] as const) {
     macRun[name] = async (...args: unknown[]) => (handlers[name] ?? defaults[name])?.(...args);
   }
   return {
@@ -128,6 +128,10 @@ describe("usage errors", () => {
     waitFreeTimeoutZero: ["wait-free", "mac", "--timeout", "0"],
     waitFreeTimeoutTooLong: ["wait-free", "mac", "--timeout", "7201"],
     waitFreeTimeoutNotAnInteger: ["wait-free", "mac", "--timeout", "1.5"],
+    waitSessionWithoutId: ["wait-session"],
+    waitSessionTwoIds: ["wait-session", "20260101-000000-abcdef", "20260101-000000-abcdef"],
+    waitSessionTimeoutZero: ["wait-session", "20260101-000000-abcdef", "--timeout", "0"],
+    waitSessionTimeoutTooLong: ["wait-session", "20260101-000000-abcdef", "--timeout", "7201"],
   };
   for (const [name, args] of Object.entries(badInvocations)) {
     it(`exits64WithUsageOn_${name}`, async () => {
@@ -321,6 +325,23 @@ describe("status", () => {
     assert.ok(out.includes("Memory pressure: normal"));
   });
 
+  it("namesTheNextJobWaitingForAResource", async () => {
+    const waiting = [
+      { job_id: jobId, client: "ci" as const, submitted_at: "2026-01-01T14:03:00Z" },
+      { job_id: "20260101-000001-abcdef", client: "agent" as const, submitted_at: "2026-01-01T14:01:00Z" },
+    ];
+    const status: StatusResult = {
+      ...noStatusJobs,
+      resources: [
+        { name: "build", holder: null, waiting: [] },
+        { name: "mac-desktop", holder: { job_id: jobId, client: "agent", since: "2026-01-01T14:02:00Z" }, waiting },
+      ],
+    };
+    const { out } = await run(["status"], { status: () => status });
+    assert.equal(out[0], "build: free");
+    assert.match(out[1] ?? "", new RegExp(`^mac-desktop: agent job ${jobId} since \\d\\d:\\d\\d, 2 waiting \\(next: ci job ${jobId}\\)$`));
+  });
+
   it("rendersASessionHolderAndListsActiveSessions", async () => {
     const sessionId = "20260101-140200-abcdef";
     const status: StatusResult = {
@@ -423,7 +444,7 @@ describe("wait-free", () => {
       status: failTimes(1, new MacUnreachableError("Network is unreachable"), desktopHeldBy(jobHolder), new MacUnreachableError("Network is unreachable")),
     });
     assert.equal(exitCode, 4);
-    assert.equal(err.at(-1), "Still unreachable after 30 s");
+    assert.equal(err.at(-1), "Mac unreachable (Network is unreachable): call mac_status once to reopen the connection, then run mac-test wait-free again; do not loop.");
   });
 
   it("exits130WhenInterrupted", async () => {
@@ -434,10 +455,113 @@ describe("wait-free", () => {
     assert.equal(exitCode, 130);
   });
 
+  it("countsAFreeResourceWithSomeoneInLineAsBusy", async () => {
+    const inLine = { session_id: "20260101-140300-abcdef", client: "ci" as const, submitted_at: "2026-01-01T14:03:00Z" };
+    const { exitCode, out, err } = await run(["wait-free", "mac", "--timeout", "30"], {
+      status: () => ({ ...noStatusJobs, resources: [{ name: "mac-desktop", holder: null, waiting: [inLine] }] }),
+    });
+    assert.equal(exitCode, 3);
+    assert.equal(out.length, 1);
+    assert.match(out[0] ?? "", /^\d\d:\d\d:\d\d mac-desktop: free, 1 waiting \(next: ci session 20260101-140300-abcdef\)$/);
+    assert.deepEqual(err, ["Still busy after 30 s"]);
+  });
+
+  it("exits0OnceTheLineIsEmpty", async () => {
+    const inLine = { job_id: jobId, client: "agent" as const, submitted_at: "2026-01-01T14:03:00Z" };
+    const { exitCode, out } = await run(["wait-free", "mac"], {
+      status: inSequence(
+        { ...noStatusJobs, resources: [{ name: "mac-desktop", holder: null, waiting: [inLine] }] },
+        { ...noStatusJobs, resources: [{ name: "mac-desktop", holder: null, waiting: [] }] },
+      ),
+    });
+    assert.equal(exitCode, 0);
+    assert.equal(out.at(-1), "mac-desktop is free");
+  });
+
   it("exits70WhenTheMacReportsNoneOfTheTargetsResources", async () => {
     const { exitCode, err } = await run(["wait-free", "ios"], { status: () => desktopHeldBy(null) });
     assert.equal(exitCode, 70);
     assert.deepEqual(err, ["The Mac's status lists none of sim-slot-1, sim-slot-2"]);
+  });
+});
+
+describe("wait-session", () => {
+  const sessionId = "20260101-140200-abcdef";
+  const sessionState = (state: string, message: string, extra: object = {}) => ({
+    session_id: sessionId, state, message, target: "mac", ...extra,
+  });
+  const waitingFor = (place: string) => sessionState("waiting", `Waiting for mac-desktop: ${place} in line…`);
+
+  it("exits0WhenTheSessionBecomesActive", async () => {
+    const { exitCode, out } = await run(["wait-session", sessionId], {
+      session: inSequence(waitingFor("2nd"), sessionState("active", "Active")),
+    });
+    assert.equal(exitCode, 0);
+    assert.equal(out.at(-1), `Session ${sessionId} is active`);
+  });
+
+  it("asksForThirtySecondsAtATimeSoEveryCallKeepsThePlace", async () => {
+    const asked: unknown[][] = [];
+    await run(["wait-session", sessionId], {
+      session: (...args: unknown[]) => { asked.push(args); return asked.length < 3 ? waitingFor("1st") : sessionState("active", "Active"); },
+    });
+    assert.deepEqual(asked, [[sessionId, 30], [sessionId, 30], [sessionId, 30]]);
+  });
+
+  it("exits70WithTheReasonWhenTheSessionEnds", async () => {
+    const { exitCode, err } = await run(["wait-session", sessionId], {
+      session: inSequence(
+        waitingFor("1st"),
+        sessionState("ended", "Nobody polled for 120 s while waiting for mac-desktop", { end_reason: "start_failed" }),
+      ),
+    });
+    assert.equal(exitCode, 70);
+    assert.deepEqual(err, [`Session ${sessionId} ended (start_failed): Nobody polled for 120 s while waiting for mac-desktop`]);
+  });
+
+  it("exits3WhenTheSessionIsStillNotActiveAtTheTimeout", async () => {
+    const { exitCode, err } = await run(["wait-session", sessionId, "--timeout", "3"], { session: () => waitingFor("1st") });
+    assert.equal(exitCode, 3);
+    assert.deepEqual(err, [`Session ${sessionId} is still not active after 3 s`]);
+  });
+
+  it("printsOnlyWhenThePlaceChanges", async () => {
+    const { out } = await run(["wait-session", sessionId], {
+      session: inSequence(waitingFor("3rd"), waitingFor("3rd"), waitingFor("2nd"), waitingFor("2nd"), sessionState("active", "Active")),
+    });
+    assert.equal(out.length, 3);
+    assert.match(out[0] ?? "", /^\d\d:\d\d:\d\d waiting: Waiting for mac-desktop: 3rd in line…$/);
+    assert.match(out[1] ?? "", /2nd in line…$/);
+    assert.equal(out[2], `Session ${sessionId} is active`);
+  });
+
+  it("keepsAskingThroughAShortOutageAndExits4WhenUnreachableAtTheTimeout", async () => {
+    const outage = new MacUnreachableError("Network is unreachable");
+    const recovered = await run(["wait-session", sessionId], {
+      session: failTimes(2, outage, sessionState("active", "Active")),
+    });
+    assert.equal(recovered.exitCode, 0);
+    assert.deepEqual(recovered.err, ["Mac unreachable (Network is unreachable), retrying"]);
+
+    const unreachable = await run(["wait-session", sessionId, "--timeout", "3"], { session: () => { throw outage; } });
+    assert.equal(unreachable.exitCode, 4);
+    assert.equal(
+      unreachable.err.at(-1),
+      `Mac unreachable (Network is unreachable): call mac_status once to reopen the connection, then run mac-test wait-session ${sessionId} again; do not loop.`,
+    );
+  });
+
+  it("exits65ForAMalformedSessionId", async () => {
+    const { exitCode } = await run(["wait-session", "nope"]);
+    assert.equal(exitCode, 65);
+  });
+
+  it("exits130WhenInterrupted", async () => {
+    const interruption = new AbortController();
+    const { exitCode } = await run(["wait-session", sessionId], {
+      session: () => { interruption.abort(); return waitingFor("1st"); },
+    }, interruption.signal);
+    assert.equal(exitCode, 130);
   });
 });
 

@@ -413,6 +413,34 @@ struct SessionShowAndEndCommandTests {
         #expect(output["end_reason"] == nil)
     }
 
+    @Test func aSessionCallOnAWaitingSessionKeepsItsPlace() throws {
+        let fixture = try SessionCommandFixture()
+        let keeperLock = try fixture.environment.addWaitingSession(sessionText, waitingFor: ["mac-desktop"])
+        defer { keeperLock.release() }
+        let id = try #require(SessionID(validating: sessionText))
+        fixture.environment.clock.advance(by: 50)
+
+        let output = try fixture.json(["session", sessionText])
+
+        #expect(output["state"] as? String == "waiting")
+        #expect(output["waiting_for"] as? [String] == ["mac-desktop"])
+        #expect(fixture.environment.store.readLastActivity(of: id) == fixture.environment.clock.now)
+    }
+
+    @Test func aSessionCallOnAnActiveSessionIsNotActivity() throws {
+        let fixture = try SessionCommandFixture()
+        let id = try fixture.makeSession(state: .active)
+        let keeperLock = try #require(try LockAcquisition.tryAcquire(fixture.environment.store.sessionLock(for: id), holder: nil))
+        defer { keeperLock.release() }
+        try fixture.environment.store.touchActivity(id, now: fixture.environment.clock.now)
+        let lastActivity = fixture.environment.clock.now
+        fixture.environment.clock.advance(by: 50)
+
+        _ = try fixture.json(["session", id.rawValue])
+
+        #expect(fixture.environment.store.readLastActivity(of: id) == lastActivity)
+    }
+
     @Test func lastActivityDefaultsToTheStartTime() throws {
         let fixture = try SessionCommandFixture()
         let id = try fixture.makeSession(state: .starting)
@@ -521,6 +549,23 @@ struct SessionStatusCommandTests {
         #expect(sessions[1]["target"] as? String == "ios")
     }
 
+    @Test func statusListsAWaitingSessionAndTheWaitersOfItsResource() throws {
+        let fixture = try SessionCommandFixture()
+        let keeperLock = try fixture.environment.addWaitingSession(sessionText, client: .ci, waitingFor: ["mac-desktop"])
+        defer { keeperLock.release() }
+
+        let output = try fixture.json(["status"])
+
+        let sessions = try #require(output["sessions"] as? [[String: Any]])
+        #expect(sessions.map { $0["state"] as? String } == ["waiting"])
+        let resources = try #require(output["resources"] as? [[String: Any]])
+        let macDesktop = try #require(resources.first { $0["name"] as? String == "mac-desktop" })
+        let waiting = try #require(macDesktop["waiting"] as? [[String: Any]])
+        #expect(waiting.map { $0["session_id"] as? String } == [sessionText])
+        #expect(waiting.map { $0["job_id"] as? String } == [nil])
+        #expect(waiting.map { $0["client"] as? String } == ["ci"])
+    }
+
     @Test func statusHasAnEmptySessionsListWithoutSessions() throws {
         let fixture = try SessionCommandFixture()
 
@@ -546,9 +591,12 @@ struct SessionStatusCommandTests {
     @Test func aJobWaitingForMacDesktopNamesTheSessionHolder() {
         let holder = LockHolder(sessionID: sessionText, client: .agent, since: now)
 
-        let message = JobExecution.waitingMessage(lockName: "mac-desktop", holder: holder)
+        let candidates = [NamedLock(name: "mac-desktop", fileURL: URL(filePath: "/unused"))]
+        let place = WaitingPlace(position: 1, waiterDirectlyAhead: nil, firstCandidateHolder: holder)
 
-        #expect(message.hasPrefix("Waiting for mac-desktop: agent session \(sessionText) since "))
+        let message = place.waitingMessage(for: candidates)
+
+        #expect(message.hasPrefix("Waiting for mac-desktop: 1st in line; held by agent session \(sessionText) since "))
     }
 }
 

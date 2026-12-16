@@ -13,7 +13,7 @@ const activeSession = { session_id: sessionId, state: "active", target: "ios", m
 
 type Reply = (words: readonly string[]) => unknown;
 
-/** A node whose mac-run answers by `reply` (an Error is thrown), with a clock moved only by sleep. */
+/** A node whose mac-run answers by `reply` (an Error is thrown), with a clock moved only by sleep and by `session` waits. */
 function createFakeNode(reply: Reply) {
   const calls: (readonly string[])[] = [];
   const sleeps: number[] = [];
@@ -21,6 +21,7 @@ function createFakeNode(reply: Reply) {
   const node = {
     macRun: createMacRunClient(async (words) => {
       calls.push(words);
+      if (words[0] === "session") clock += Number(words[3] ?? 0) * 1000; // a real `session` call blocks for its wait
       const answer = reply(words);
       if (answer instanceof Error) throw answer;
       return JSON.stringify(answer);
@@ -66,6 +67,22 @@ describe("startSession", () => {
     assert.equal(started.end_reason, "start_failed");
     assert.equal(started.screenshot, undefined);
     assert.equal(fake.calls.length, 2);
+  });
+
+  it("returnsAWaitingSessionWithItsPlaceAndHowToKeepIt", async () => {
+    const place = "Waiting for mac-desktop: 2nd in line, behind ci job 20260101-000000-aaaaaa…";
+    const fake = createFakeNode(([subcommand]) =>
+      subcommand === "session-start"
+        ? { session_id: sessionId, state: "starting", target: "mac" }
+        : { ...activeSession, state: "waiting", message: place });
+
+    const started = await startSession(fake.node, { target: "mac", appJobId });
+
+    assert.equal(started.state, "waiting");
+    assert.equal(started.screenshot, undefined);
+    assert.ok(started.message.startsWith(`Session ${sessionId} is waiting in line: ${place} `));
+    assert.ok(started.message.endsWith(`Run \`mac-test wait-session ${sessionId}\` as a background command; when it exits 0, call screenshot.`));
+    assert.ok(fake.calls.every((words) => words[0] !== "ui"));
   });
 
   it("doesNotRetrySessionStartWhenTheMacIsUnreachable", async () => {

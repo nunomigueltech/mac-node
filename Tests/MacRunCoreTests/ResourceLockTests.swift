@@ -103,6 +103,20 @@ private func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
         firstSlot.release()
     }
 
+    @Test func acquireFirstNeverTriesTheLocksWhileItIsNotItsTurn() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let freeLock = makeLockTable(in: root).lock(for: .build)
+
+        // A free lock would be taken at once if it were tried, so the timeout shows it was not.
+        #expect(throws: LockError.timedOut(lockName: "build", holder: nil)) {
+            try LockAcquisition.acquireFirst(
+                of: [freeLock], holder: sampleHolder, deadline: Date().addingTimeInterval(0.5),
+                pollInterval: 0.05, isTurn: { false }, onWaiting: { _, _ in })
+        }
+        #expect(!LockAcquisition.isHeld(freeLock))
+    }
+
     @Test func acquireFirstTimesOutWithHolderAndReportsWaiting() throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

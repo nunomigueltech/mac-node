@@ -14,6 +14,20 @@ public struct LockHolder: Codable, Sendable, Equatable {
     public enum Owner: Sendable, Equatable {
         case job(id: String)
         case session(id: String)
+
+        public var id: String {
+            switch self {
+            case .job(let id), .session(let id): id
+            }
+        }
+
+        /// "job" or "session", for messages.
+        public var kind: String {
+            switch self {
+            case .job: "job"
+            case .session: "session"
+            }
+        }
     }
 
     public let owner: Owner
@@ -65,13 +79,7 @@ public struct LockHolder: Codable, Sendable, Equatable {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = .current
         formatter.dateFormat = "HH:mm"
-        let ownerKind: String
-        let ownerID: String
-        switch owner {
-        case .job(let id): (ownerKind, ownerID) = ("job", id)
-        case .session(let id): (ownerKind, ownerID) = ("session", id)
-        }
-        return "\(client.rawValue) \(ownerKind) \(ownerID) since \(formatter.string(from: since))"
+        return "\(client.rawValue) \(owner.kind) \(owner.id) since \(formatter.string(from: since))"
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -179,22 +187,25 @@ public enum LockAcquisition {
     }
 
     /// Polls until one of `candidates` (tried in order) is acquired or `deadline` passes.
-    /// While waiting, `onWaiting` gets the first candidate and its holder once per poll;
-    /// an error it throws ends the wait.
+    /// A pass tries the candidates only when `isTurn` is true. While waiting, `onWaiting` gets the first
+    /// candidate and its holder once per poll; an error either closure throws ends the wait.
     public static func acquireFirst(
         of candidates: [NamedLock],
         holder: LockHolder,
         deadline: Date,
         pollInterval: TimeInterval = 1,
+        isTurn: () throws -> Bool = { true },
         onWaiting: (NamedLock, LockHolder?) throws -> Void
     ) throws -> HeldLock {
         guard let firstCandidate = candidates.first else {
             preconditionFailure("acquireFirst needs at least one candidate lock")
         }
         while true {
-            for candidate in candidates {
-                if let heldLock = try tryAcquire(candidate, holder: holder) {
-                    return heldLock
+            if try isTurn() {
+                for candidate in candidates {
+                    if let heldLock = try tryAcquire(candidate, holder: holder) {
+                        return heldLock
+                    }
                 }
             }
             let firstCandidateHolder = currentHolder(of: firstCandidate)

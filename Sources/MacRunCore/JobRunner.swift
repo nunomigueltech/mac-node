@@ -373,8 +373,9 @@ final class JobExecution {
         }
     }
 
-    func setState(_ state: JobState, _ message: String) throws {
-        try store.writeStatus(JobStatus(state: state, message: message, updatedAt: now()), for: id)
+    func setState(_ state: JobState, _ message: String, waitingFor: [String]? = nil) throws {
+        try store.writeStatus(
+            JobStatus(state: state, message: message, updatedAt: now(), waitingFor: waitingFor), for: id)
     }
 
     /// For steps whose failure must not end the job: the failure is logged and the result is nil.
@@ -485,27 +486,32 @@ final class JobExecution {
 
     // MARK: - Locks
 
-    /// Waits for the first free lock of `candidates` until `submittedAt + lockWaitSeconds`.
+    /// Waits in the line for the first free lock of `candidates` until `submittedAt + lockWaitSeconds`.
     func acquireLock(_ candidates: [NamedLock]) throws -> HeldLock {
         let holder = LockHolder(jobID: id.rawValue, client: request.client, since: now())
         let deadline = request.submittedAt.addingTimeInterval(TimeInterval(request.lockWaitSeconds))
+        let waiter = LockWaiter(
+            owner: .job(id: id.rawValue), client: request.client, submittedAt: request.submittedAt, lockNames: candidates.map(\.name))
         defer { forgetWaitingReports() }
 
-        return try LockAcquisition.acquireFirst(
-            of: candidates,
+        return try LockLine(paths: paths, now: now).acquire(
+            candidates,
+            as: waiter,
             holder: holder,
             deadline: deadline,
             pollInterval: lockPollInterval,
-            onWaiting: reportWaiting
+            onWaiting: { try reportWaiting(at: $0, for: candidates) }
         )
     }
 
-    private func reportWaiting(for lock: NamedLock, holder: LockHolder?) throws {
+    private func reportWaiting(at place: WaitingPlace, for candidates: [NamedLock]) throws {
         try throwIfInterrupted()
-        let message = Self.waitingMessage(lockName: lock.name, holder: holder)
+        let message = place.waitingMessage(for: candidates)
         if message != lastWaitingMessage {
             lastWaitingMessage = message
-            attempt("write the waiting status") { try setState(.waitingForLock, message) }
+            attempt("write the waiting status") {
+                try setState(.waitingForLock, message, waitingFor: candidates.map(\.name))
+            }
         }
         let moment = now()
         let isLogDue = lastWaitingLogDate.map { moment.timeIntervalSince($0) >= Self.waitingLogIntervalSeconds } ?? true
@@ -518,10 +524,5 @@ final class JobExecution {
     private func forgetWaitingReports() {
         lastWaitingMessage = nil
         lastWaitingLogDate = nil
-    }
-
-    static func waitingMessage(lockName: String, holder: LockHolder?) -> String {
-        guard let holder else { return "Waiting for \(lockName)…" }
-        return "Waiting for \(lockName): \(holder.summary)…"
     }
 }

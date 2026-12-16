@@ -280,4 +280,44 @@ struct SessionLimitsTests {
     @Test func aRequestToEndWinsOverTheLimits() {
         #expect(decide(idleSeconds: 500, ageSeconds: 5000, isEndRequested: true) == .end(.endedByClient))
     }
+
+    private func decideWhileWaiting(
+        secondsSinceRequest: TimeInterval = 0, secondsSincePoll: TimeInterval = 0, isEndRequested: Bool = false,
+        isTerminationRequested: Bool = false
+    ) -> SessionLimits.Decision {
+        let now = sessionTestStart.addingTimeInterval(secondsSinceRequest)
+        return SessionLimits.decideWhileWaiting(
+            now: now, submittedAt: sessionTestStart, lastPollAt: now.addingTimeInterval(-secondsSincePoll),
+            isEndRequested: isEndRequested, isTerminationRequested: isTerminationRequested)
+    }
+
+    @Test func aWaitingSessionKeepsItsPlaceWhilePolled() {
+        #expect(decideWhileWaiting(secondsSinceRequest: 600, secondsSincePoll: 30) == .keepRunning)
+    }
+
+    @Test func aWaitingSessionGivesUpAtExactlyOneHundredTwentySecondsWithoutAPoll() {
+        #expect(decideWhileWaiting(secondsSinceRequest: 300, secondsSincePoll: 119) == .keepRunning)
+        #expect(decideWhileWaiting(secondsSinceRequest: 300, secondsSincePoll: 120) == .giveUp(.nobodyPolled))
+    }
+
+    @Test func aWaitingSessionGivesUpAtExactlyTwelveHundredSecondsEvenWhenPolled() {
+        #expect(decideWhileWaiting(secondsSinceRequest: 1199) == .keepRunning)
+        #expect(decideWhileWaiting(secondsSinceRequest: 1200) == .giveUp(.waitedTooLong))
+    }
+
+    @Test func aWaitingSessionEndsAsEndedByClientWhenEndWasRequestedOrOnSIGTERM() {
+        #expect(decideWhileWaiting(isEndRequested: true) == .end(.endedByClient))
+        #expect(decideWhileWaiting(isTerminationRequested: true) == .end(.endedByClient))
+    }
+
+    @Test func aRequestToEndWinsOverTheWaitingLimits() {
+        #expect(
+            decideWhileWaiting(secondsSinceRequest: 5000, secondsSincePoll: 500, isEndRequested: true)
+                == .end(.endedByClient))
+    }
+
+    @Test func theWaitingLimitsAreTheIdleLimitAndTheJobsDefaultLockWait() {
+        #expect(SessionLimits.unpolledWaitSeconds == SessionLimits.idleSeconds)
+        #expect(SessionLimits.lockWaitSeconds == TimeInterval(CommandParser.defaultLockWaitSeconds))
+    }
 }
