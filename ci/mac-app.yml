@@ -5,11 +5,13 @@
 # ssh to localhost: ssh alias mac-node-local, configured in ~/.ssh/mac_node_local.config. Before the first run the owner runs
 # `sudo install/mac.sh authorize-runner` on the Mac, once for all runners. Why, and how to add a runner: the README section "CI".
 # The job is a matrix of two platforms, so macOS and iOS run at the same time, on separate runners when two are free.
-#   push to main         package tests (macOS leg only), builds and UI tests, when the push changes the app folder or this file
+#   push to main         package tests (macOS leg only) and UI tests, when the push changes the app folder or this file
 #   pull_request         UI tests, for ready PRs that change the app folder or this file
 #                        (draft PRs are skipped; marking a PR ready for review starts the run)
 #   schedule (04:30)     package tests and a clean build, an hour after the 03:00 cleanup wipes the CI build folders
-#   workflow_dispatch    all of them
+#   workflow_dispatch    package tests (macOS leg only) and UI tests
+# The plain build runs only on schedule: the UI test job builds the app itself (build-for-testing), so a plain build before it
+# would be a second build of the same code, queued on the same build lock.
 name: mac
 
 on:
@@ -134,7 +136,7 @@ jobs:
           workspace_id=$WORKSPACE_ID
           run_job --action test --kind package --platform macos --subdir "$PACKAGE_SUBDIR"
       - name: Build for ${{ matrix.platform }}
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'schedule'
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/mac-ci.sh"
