@@ -19,7 +19,7 @@ VM (paseo)                                      Mac mini (builder)
 - `fixtures/`: a tiny multiplatform app and package used to test the service.
 - `install/`: `mac.sh`, `vm.sh` and the systemd units (`install/systemd`); `common.sh` holds what both installers share.
 - `scripts/`: `configure-rrsync.sh`, `fetch-axe.sh` (pinned AXe download), `sign-macui.sh` (the optional Developer ID signature of `macui`) and the development dispatch scripts.
-- `ci/`: the GitHub Actions workflow template for client repos.
+- `.github/workflows/mac-app.yml`: the reusable GitHub Actions workflow for client repos. `ci/`: the caller template for them.
 - `agent-skill/`: the skill text agents load.
 - `docs/`: the contracts of `mac-run` and `macui`.
 - `Makefile`: `make dist` builds what the installers install, into `dist/`.
@@ -189,31 +189,39 @@ Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait l
 
 ### CI
 
-`ci/mac-app.yml` is the workflow template for a client repo. Its steps queue their jobs in the same `mac-run` queue as the agents.
+The CI job for a client repo is a reusable workflow, `.github/workflows/mac-app.yml` in this repository. A client repo holds only a short caller, copied from `ci/mac-app.yml` to `.github/workflows/mac.yml`: it owns the triggers, the `paths` lists, the concurrency group, the draft check and the four inputs. The reusable workflow owns the job: the runner label, the matrix, the checkout, the helper script and the steps. Its steps queue their jobs in the same `mac-run` queue as the agents. The `github` context in the reusable workflow is the caller's, so its event conditions follow the caller's triggers.
+
+The inputs are `project-subdir` (the folder with the Xcode project or workspace), `scheme`, `package-subdir` (the Swift package folder; empty skips the package tests) and `workspace-file`. `scheme` is required; the other three are optional and default to empty. The reusable workflow is public API: an input is renamed or removed only in a new major version.
+
+A client repo must belong to the same GitHub account as mac-node: a reusable workflow uses the caller's self-hosted runners only then.
+
+**Versions.** A caller pins `uses:` to the full commit SHA of a mac-node release, with the tag in a comment: `uses: nunomigueltech/mac-node/.github/workflows/mac-app.yml@<sha> # v1.0.0`. mac-node is tagged `vX.Y.Z` after merges to `main`, the first tag following the PR that added this workflow; there is no moving major tag such as `v1`. To bump, take the SHA of the new tag from the mac-node repository itself: only a tag on `main` counts, and never a SHA from a fork.
+
+**Never attach a self-hosted runner to the public mac-node repository.** The Mac's runners serve the private client repos only, and a runner on a public repository would run code from anyone's pull request on the Mac.
 
 What runs on which event, on each platform leg: the UI tests run on push to main, on ready pull requests and on manual dispatch; the package tests (macOS leg only) run on push to main, on the nightly schedule and on manual dispatch; the plain build runs only on the nightly schedule, as the clean build, because the UI test step already builds the app with `build-for-testing`. Draft pull requests run nothing.
 
-Set `WORKSPACE_FILE` in the template's `env` (a path relative to the repository root) when the project has a `.xcworkspace` with a local package, so that `mac-run` builds the workspace and not the bare `.xcodeproj`; the build and UI test steps pass it as `--workspace-file`, and it stays empty by default.
+Set the caller's `workspace-file` input (a path relative to the repository root) when the project has a `.xcworkspace` with a local package, so that `mac-run` builds the workspace and not the bare `.xcodeproj`; the build and UI test steps pass it as `--workspace-file`, and it stays empty by default.
 
 The runners must live on the internal disk, in `/Users/builder/actions-runner` and `/Users/builder/actions-runner-2` (further instances: `-3` and so on), not in `/Volumes/Build`. Each is a launchd agent, and macOS privacy protection stops launchd processes from touching the removable volume `/Volumes/Build` while nobody can answer the prompt, so a step that ran `mac-run` or rsync into the volume as a child of the runner would be blocked. Processes started by `sshd` have the access, which is why agents' calls work. So every step reaches the Mac the way the VM does: `ssh mac-node-local mac-run <subcommand> ...`, and rsync over the same alias into the workspace's `src/` with the same options and skip list as the VM client. `mac-node-dispatch` applies its allowlist to these calls, and the runner's key can do nothing else.
 
 `sudo install/mac.sh authorize-runner` sets this up once per Mac, not per runner: every runner runs as builder, so all of them share the key and the alias. It does:
 
 - It creates the key `~/.ssh/mac_node_runner` (ed25519, no passphrase) if it is missing, and adds `command="/usr/local/bin/mac-node-dispatch",from="127.0.0.1,::1",restrict <public key>` to the key file sshd reads for builder (see Install, step 3), after copying that file to `<file>.mac-node-backup-<timestamp>`. When that file is root's, the line is built from the public key's type and blob only.
-- It writes `~/.ssh/known_hosts_mac_node_local` from the Mac's own `/etc/ssh/ssh_host_ed25519_key.pub`, and the alias in its own file `~/.ssh/mac_node_local.config`, which the template passes to `ssh -F`. Builder's `~/.ssh/config` is not touched.
+- It writes `~/.ssh/known_hosts_mac_node_local` from the Mac's own `/etc/ssh/ssh_host_ed25519_key.pub`, and the alias in its own file `~/.ssh/mac_node_local.config`, which the reusable workflow passes to `ssh -F`. Builder's `~/.ssh/config` is not touched.
 - It checks that `ssh -F ~/.ssh/mac_node_local.config mac-node-local mac-run status` returns JSON and that `... true` is refused, and prints the rollback lines for what it changed. Running it again changes nothing. Like `authorize-key`, it refuses symlinks in `~builder/.ssh`.
 
 #### Several runners
 
-One runner runs one job at a time, and a step that waits for the `mac-desktop` lock holds it. The template therefore runs the macOS and the iOS UI tests as two matrix jobs, and a second runner lets both legs start at once and lets another PR start. `mac-run` still runs one build at a time, so the test phases of the two legs overlap, not their builds. The check names become `mac (macos)` and `mac (ios-sim)`, so a client whose branch protection requires `mac` must update it. Every instance has the labels `self-hosted`, `macOS`, `ARM64` and `mac-builder`, so any of them takes any job.
+One runner runs one job at a time, and a step that waits for the `mac-desktop` lock holds it. The reusable workflow therefore runs the macOS and the iOS UI tests as two matrix jobs, and a second runner lets both legs start at once and lets another PR start. `mac-run` still runs one build at a time, so the test phases of the two legs overlap, not their builds. The check names read `mac / mac (macos)` and `mac / mac (ios-sim)` (caller job, then the reusable workflow's matrix job), so a client whose branch protection requires `mac` must update it. Every instance has the labels `self-hosted`, `macOS`, `ARM64` and `mac-builder`, so any of them takes any job.
 
 Two runs cannot collide in a workspace: `workspace-init --source-path "$GITHUB_WORKSPACE"` derives the workspace id from that path, and each instance has its own `_work` folder, so each instance gets its own workspace. The first run on a new instance is therefore a cold build, and the nightly cleanup deletes the `DerivedData` of every `client: ci` workspace (see `gc` in [docs/mac-run.md](docs/mac-run.md)), so each instance builds cold once a day.
 
-Before it copies the checkout, the template waits (10 s polls, 20 minutes at most) until `status` lists no job of its workspace, because GitHub can kill a cancelled run before its job is cancelled and the next run's rsync would replace the sources that job still reads.
+Before it copies the checkout, the reusable workflow waits (10 s polls, 20 minutes at most) until `status` lists no job of its workspace, because GitHub can kill a cancelled run before its job is cancelled and the next run's rsync would replace the sources that job still reads.
 
-The template's `on.paths` lists cannot use expressions: set the literal `apple/**` in both lists to the folder that `PROJECT_SUBDIR` names.
+The caller's `on.paths` lists cannot use expressions: set the literal `apple/**` in both lists to the folder that `project-subdir` names.
 
-To add instance 2, the owner runs these on the Mac, as the admin user (`rhif`), with `<owner>/<repo>` the repository. `gh` must be installed there and logged in with access to the repository's runners. The registration token goes from `gh` through a pipe into the environment of `config.sh` (`ACTIONS_RUNNER_INPUT_TOKEN`), so nobody copies it and it appears in no command line.
+To add instance 2, the owner runs these on the Mac, as the admin user (`rhif`), with `<owner>/<repo>` the client repository (never mac-node). `gh` must be installed there and logged in with access to the repository's runners. The registration token goes from `gh` through a pipe into the environment of `config.sh` (`ACTIONS_RUNNER_INPUT_TOKEN`), so nobody copies it and it appears in no command line.
 
 ```
 sudo -u builder -H rsync -a --exclude=_work --exclude=_diag '--exclude=.runner*' '--exclude=.credentials*' --exclude=.service /Users/builder/actions-runner/ /Users/builder/actions-runner-2/
@@ -233,7 +241,7 @@ The runner then shows as idle in the repository's Settings, Actions, Runners.
 
 If `config.sh` says the runner is already configured, do not run `./config.sh remove` in the copy, because it acts on the configuration copied from the first runner. Instead, delete the copied `.runner*` files from the new folder and run the registration step again: `sudo -u builder -H rm -f /Users/builder/actions-runner-2/.runner /Users/builder/actions-runner-2/.runner_migrated`.
 
-The template single-quotes every argument, because dispatch splits the command line again and refuses unquoted shell metacharacters.
+The reusable workflow single-quotes every argument, because dispatch splits the command line again and refuses unquoted shell metacharacters.
 
 ## Scheduled cleanup
 
@@ -261,7 +269,7 @@ Nothing in this repository installs or tests this route. If you use it, disable 
 
 ## Cleanup and doctor
 
-- `gc` runs on the timers above: the regular rules on every run, the nightly run adds the wipe of `DerivedData` in CI workspaces (those created with `--client ci`, as the template does), the weekly run adds the package wipe.
+- `gc` runs on the timers above: the regular rules on every run, the nightly run adds the wipe of `DerivedData` in CI workspaces (those created with `--client ci`, as the reusable workflow does), the weekly run adds the package wipe.
 - Crash logs and Xcode leftovers in builder's `~/Library` are reported (size and entry count), never deleted. `/Volumes/Build/mac-test/ci` is never touched.
 - `gc` also deletes the test stages of removed workspaces, stages unused for 7 days and the internal folders of ended sessions that a crash left behind.
 - A workspace in use is skipped, and every deletion or skip is appended to `/Volumes/Build/mac-test/gc.log`. `mac-test gc --dry-run` (or `mac_gc` with `dry_run` true) changes nothing but `gc.log`.
@@ -298,5 +306,6 @@ Until the forced command is installed, set `MAC_NODE_DEV_DISPATCH` on the VM to 
 - `docs/mac-run.md`: the contract of `mac-run`.
 - `docs/macui.md`: the contract of `macui`.
 - `agent-skill/mac-node/SKILL.md`: the skill text for agents.
-- `ci/mac-app.yml`: the workflow template for client repos.
+- `.github/workflows/mac-app.yml`: the reusable workflow that runs a client app's CI on the Mac.
+- `ci/mac-app.yml`: the caller template for client repos.
 - `AGENTS.md`: the instructions for agents who change this repository.
