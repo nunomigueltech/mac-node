@@ -212,8 +212,13 @@ enum DoctorProbe {
     /// The file-access, Accessibility and Screen Recording rows of the system TCC database that name `macui`.
     /// The query is fixed and the client is compared here, so no path ever becomes part of SQL.
     static func readTCCEntries(of macui: String) throws -> [TCCEntry] {
+        try readTCCEntries(ofAnyOf: [macui])
+    }
+
+    /// The same rows for several client names, such as the bundle ID and the app path of one application.
+    static func readTCCEntries(ofAnyOf clients: [String]) throws -> [TCCEntry] {
         let output = try readText("/usr/bin/sqlite3", ["-readonly", "-separator", "\t", tccDatabasePath, tccQuery])
-        return parseTCCEntries(sqliteOutput: output, client: macui)
+        return parseTCCEntries(sqliteOutput: output, clients: clients)
     }
 
     static func readMacUIPermissions(of macui: String, prompting: Bool) throws -> MacUIPermissions {
@@ -227,12 +232,14 @@ enum DoctorProbe {
 
     /// Asking to read files on `/Volumes/Build` (a removable volume to macOS) or anywhere (all files) from a
     /// process that has not been granted that.
-    static let fileAccessServices = ["kTCCServiceSystemPolicyAllFiles", "kTCCServiceSystemPolicyRemovableVolumes"]
+    static let fileAccessServices = [allFilesService, "kTCCServiceSystemPolicyRemovableVolumes"]
 
     /// The entries System Settings lists under Accessibility and Screen Recording.
     static let accessibilityService = "kTCCServiceAccessibility"
     static let screenCaptureService = "kTCCServiceScreenCapture"
     static let allowedAuthValue = 2
+    static let allFilesService = "kTCCServiceSystemPolicyAllFiles"
+    static let xcodeBundleID = "com.apple.dt.Xcode"
 
     private static var tccQuery: String {
         let services = (fileAccessServices + [accessibilityService, screenCaptureService]).map { "'\($0)'" }.joined(separator: ",")
@@ -365,9 +372,13 @@ enum DoctorProbe {
 
     /// The rows of the fixed TCC query (tab-separated service, client, auth_value, time) whose client is `client`.
     static func parseTCCEntries(sqliteOutput: String, client: String) -> [TCCEntry] {
+        parseTCCEntries(sqliteOutput: sqliteOutput, clients: [client])
+    }
+
+    static func parseTCCEntries(sqliteOutput: String, clients: [String]) -> [TCCEntry] {
         sqliteOutput.split(separator: "\n").compactMap { line in
             let fields = line.components(separatedBy: "\t")
-            guard fields.count == 4, fields[1] == client, let authValue = Int(fields[2]) else { return nil }
+            guard fields.count == 4, clients.contains(fields[1]), let authValue = Int(fields[2]) else { return nil }
             return TCCEntry(service: fields[0], authValue: authValue, lastModified: fields[3])
         }
     }

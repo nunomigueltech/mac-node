@@ -34,8 +34,8 @@ function jobResult(state: JobState, message: string, outcome?: JobOutcome) {
   return { job_id: jobId, state, message, updated_at: "", outcome, log: "", log_offset: 0, log_truncated: false };
 }
 
-function resultsResult(outcome: JobOutcome, summary: ResultsResult["summary"] = null): ResultsResult {
-  return { job_id: jobId, workspace_id: workspaceId, state: "finished", outcome, results_directory: "results", summary };
+function resultsResult(outcome: JobOutcome, summary: ResultsResult["summary"] = null, message = "done"): ResultsResult {
+  return { job_id: jobId, workspace_id: workspaceId, state: "finished", outcome, message, results_directory: "results", summary };
 }
 
 /** Answers each call with the next response (the last one repeats); an Error response is thrown. */
@@ -177,6 +177,17 @@ describe("running a job", () => {
       assert.ok(result.out.includes(`Job ${jobId} queued (workspace ${workspaceId})`));
     });
   }
+
+  it("printsTheMessageOfAJobThatDidNotPass", async () => {
+    const message = "A system dialog (UserNotificationCenter) is on builder's desktop; someone at the Mac must answer it.";
+    const { out } = await run(testArgs(), { job: inSequence(finishedJob("error")), results: () => resultsResult("error", null, message) });
+    assert.ok(out.includes(`Message: ${message}`));
+  });
+
+  it("printsNoMessageForAPassedJob", async () => {
+    const { out } = await run(buildArgs(), { job: inSequence(finishedJob("passed")), results: () => resultsResult("passed") });
+    assert.ok(!out.some((line) => line.startsWith("Message:")));
+  });
 
   it("printsCountsFailuresBuildErrorsLogExcerptAndResultsDirectory", async () => {
     const summary = {

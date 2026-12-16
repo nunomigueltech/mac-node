@@ -844,12 +844,44 @@ struct ResultsCommandTests {
         #expect(output["state"] as? String == "finished")
         #expect(output["outcome"] as? String == "tests_failed")
         #expect(output["exit_code"] as? Int == 1)
+        #expect(output["message"] as? String == "Done")
         #expect(output["results_directory"] as? String == fixture.root.appending(path: "results-\(id)").path)
         let summary = try #require(output["summary"] as? [String: Any])
         let counts = try #require(summary["counts"] as? [String: Int])
         #expect(counts == ["total": 3, "passed": 2, "failed": 1, "skipped": 0, "expected_failures": 0])
         let failures = try #require(summary["failures"] as? [[String: Any]])
         #expect(failures.first?["line"] as? Int == 7)
+    }
+
+    @Test func carriesTheMessageOfAJobThatEndedWithAnError() throws {
+        let fixture = try Fixture()
+        let id = try fixture.createJob()
+        let dialogMessage = "A system dialog (UserNotificationCenter) is on builder's desktop; someone at the Mac must answer it. Nothing was clicked."
+        try JobStore(paths: fixture.paths).writeStatus(
+            JobStatus(state: .failed, message: dialogMessage, updatedAt: fixedNow, outcome: .error, exitCode: 70), for: id)
+
+        let output = try fixture.json(["results", id.rawValue])
+
+        #expect(output["outcome"] as? String == "error")
+        #expect(output["message"] as? String == dialogMessage)
+    }
+
+    @Test func followedJobEndLineEndsWithTheJobMessage() throws {
+        let id = try #require(JobID(validating: "20260131-140309-a1b2c3"))
+        let status = JobStatus(state: .failed, message: "A system dialog is on the desktop", updatedAt: fixedNow, outcome: .error, exitCode: 70)
+
+        let line = MacRun.followedJobEndLine(id, status, outcomeName: "error", exitCode: 70)
+
+        #expect(line == "mac-run: job 20260131-140309-a1b2c3 failed: error (exit 70): A system dialog is on the desktop\n")
+    }
+
+    @Test func followedJobEndLineOmitsAnEmptyMessage() throws {
+        let id = try #require(JobID(validating: "20260131-140309-a1b2c3"))
+        let status = JobStatus(state: .finished, message: "", updatedAt: fixedNow, outcome: .passed, exitCode: 0)
+
+        let line = MacRun.followedJobEndLine(id, status, outcomeName: "passed", exitCode: 0)
+
+        #expect(line == "mac-run: job 20260131-140309-a1b2c3 finished: passed (exit 0)\n")
     }
 
     @Test func printsNullSummaryWhenTheRunnerWroteNone() throws {

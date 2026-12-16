@@ -510,6 +510,46 @@ import Testing
         ])
     }
 
+    private static let xcodeAppPath = "/Applications/Xcode.app"
+
+    @Test func xcodeDiskAccessPassesWithAnAllowedAllFilesRowForTheBundleID() {
+        let rows = [
+            "kTCCServiceSystemPolicyAllFiles\tcom.apple.dt.Xcode\t2\t2026-12-16 10:00:00",
+            "kTCCServiceSystemPolicyAllFiles\tcom.apple.Terminal\t0\t2026-12-16 10:00:00",
+        ].joined(separator: "\n")
+        let entries = DoctorProbe.parseTCCEntries(sqliteOutput: rows, clients: [DoctorProbe.xcodeBundleID, Self.xcodeAppPath])
+
+        #expect(DoctorEvaluation.evaluateXcodeDiskAccess(entries).isEmpty)
+    }
+
+    @Test func xcodeDiskAccessPassesWithAnAllowedRowForTheAppPath() {
+        let rows = "kTCCServiceSystemPolicyAllFiles\t\(Self.xcodeAppPath)\t2\t2026-12-16 10:00:00"
+        let entries = DoctorProbe.parseTCCEntries(sqliteOutput: rows, clients: [DoctorProbe.xcodeBundleID, Self.xcodeAppPath])
+
+        #expect(DoctorEvaluation.evaluateXcodeDiskAccess(entries).isEmpty)
+    }
+
+    @Test func xcodeDiskAccessWarnsWithTheOwnerStepWhenThereIsNoAllowedRow() {
+        let rows = [
+            "kTCCServiceSystemPolicyAllFiles\tcom.apple.dt.Xcode\t0\t2026-12-16 10:00:00",
+            "kTCCServiceScreenCapture\tcom.apple.dt.Xcode\t2\t2026-12-16 10:00:00",
+            "kTCCServiceSystemPolicyAllFiles\tcom.apple.Terminal\t2\t2026-12-16 10:00:00",
+        ].joined(separator: "\n")
+        let entries = DoctorProbe.parseTCCEntries(sqliteOutput: rows, clients: [DoctorProbe.xcodeBundleID, Self.xcodeAppPath])
+
+        let problems = DoctorEvaluation.evaluateXcodeDiskAccess(entries)
+
+        #expect(problems.map(\.status) == [.warn])
+        #expect(problems.first?.fix == "System Settings › Privacy & Security › Full Disk Access: add /Applications/Xcode.app and switch it on; without it macOS package and unit tests can stop at a removable-volume prompt")
+        #expect(DoctorEvaluation.evaluateXcodeDiskAccess([]).map(\.status) == [.warn])
+    }
+
+    @Test func findsTheXcodeAppInsideTheSelectedDeveloperPath() {
+        #expect(DoctorEvaluation.xcodeAppPath(inSelectedPath: "/Applications/Xcode.app/Contents/Developer") == Self.xcodeAppPath)
+        #expect(DoctorEvaluation.xcodeAppPath(inSelectedPath: "/Applications/Xcode-beta.app") == "/Applications/Xcode-beta.app")
+        #expect(DoctorEvaluation.xcodeAppPath(inSelectedPath: "/Library/Developer/CommandLineTools") == nil)
+    }
+
     @Test func authorizedKeyMustBeForcedAndRestricted() {
         let good = #"command="/usr/local/bin/mac-node-dispatch",from="192.168.1.172",restrict ssh-ed25519 AAAASECRET"#
         #expect(DoctorEvaluation.evaluateAuthorizedKeys(lines: ["ssh-rsa other", good]).isEmpty)
@@ -577,7 +617,7 @@ import Testing
         #expect(report.checks.map(\.name) == [
             "mac-ip", "build-volume", "folders", "console-user", "screen-awake", "display", "automation-mode",
             "wifi", "xcode", "ios-runtime", "simulators", "installed-tools", "macui-permissions",
-            "authorized-key", "ssd-temperature", "memory-pressure", "free-disk", "internal-disk", "desktop", "last-cleanup", "drain",
+            "xcode-disk-access", "authorized-key", "ssd-temperature", "memory-pressure", "free-disk", "internal-disk", "desktop", "last-cleanup", "drain",
         ])
         #expect(report.checks.filter { $0.status == .pass }.allSatisfy { $0.fix.isEmpty })
         #expect(report.checks.first { $0.name == "authorized-key" }?.status == .warn)
