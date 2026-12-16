@@ -795,6 +795,26 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         #expect(try harness.status(of: id).outcome == .cancelled)
     }
 
+    @Test func stopsAppsLeftInAnyStageFolderBeforeAMacUITestRunStarts() throws {
+        let harness = try makeTestHarness(platform: .macos)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let leftBySession = harness.paths.stageRoot.appending(path: "sessions/20261215-201541-468b8b/app/Fixture")
+        let leftByOtherWorkspace = harness.paths.stageRoot.appending(path: "other-workspace/Debug/Fixture")
+        harness.desktop.setProcesses([
+            RunningProcess(name: "Fixture", pid: 27198, executablePath: leftBySession.path),
+            RunningProcess(name: "Fixture", pid: 22614, executablePath: leftByOtherWorkspace.path),
+            RunningProcess(name: "Fixture", pid: 7, executablePath: "/Applications/Fixture.app/Contents/MacOS/Fixture"),
+        ])
+
+        _ = harness.runner.run(try harness.submit(action: .test, platform: .macos, kind: .ui))
+
+        let events = harness.events.events
+        let firstHide = try #require(events.firstIndex { $0.hasPrefix("hide") })
+        #expect(try #require(events.firstIndex(of: "quit 27198")) < firstHide)
+        #expect(try #require(events.firstIndex(of: "quit 22614")) < firstHide)
+        #expect(!events.contains("quit 7"))
+    }
+
     @Test func leavesAppsAloneForUnitAndIOSRuns() throws {
         let harness = try makeTestHarness(platform: .macos)
         defer { try? FileManager.default.removeItem(at: harness.root) }

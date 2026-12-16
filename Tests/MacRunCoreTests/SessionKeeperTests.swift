@@ -430,6 +430,30 @@ struct SessionKeeperTests {
         #expect(log.contains("Stopped Fixture (pid 9001)"))
     }
 
+    @Test func stopsAppsLeftInAnyStageFolderBeforeLaunchingAMacSession() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let store = environment.store
+        let leftBySession = environment.paths.sessionStageDirectory(id: "20261215-201541-468b8b")
+            .appending(path: "app/Fixture.app/Contents/MacOS/Fixture")
+        let leftByJob = environment.paths.stageRoot.appending(path: "workspace/Debug/Fixture.app/Contents/MacOS/Fixture")
+        environment.desktop.setProcesses([
+            RunningProcess(name: "Fixture", pid: 27198, executablePath: leftBySession.path),
+            RunningProcess(name: "Fixture", pid: 22614, executablePath: leftByJob.path),
+            RunningProcess(name: "Fixture", pid: 7, executablePath: "/Applications/Fixture.app/Contents/MacOS/Fixture"),
+        ])
+        let script = TickScript()
+        script.on(tick: 1) { try? store.requestEnd(id) }
+
+        #expect(environment.makeKeeper(onSleep: script.tick).run(id) == 0)
+
+        let events = environment.events.events
+        let launchIndex = try #require(events.firstIndex { $0.hasPrefix("macui launch") || $0.contains("launch") })
+        #expect(try #require(events.firstIndex(of: "quit 27198")) < launchIndex)
+        #expect(try #require(events.firstIndex(of: "quit 22614")) < launchIndex)
+        #expect(!events.contains("quit 7"))
+    }
+
     @Test func proceedsWithTeardownWhenAnActionKeepsTheActionLock() throws {
         let environment = try SessionTestEnvironment()
         let id = try environment.createSession(target: .mac)
