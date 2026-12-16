@@ -47,6 +47,9 @@ env:
   SCHEME: MyApp
   # The folder inside the repository that holds the Swift package. Leave empty when the repository has none.
   PACKAGE_SUBDIR: apple/MyKit
+  # Optional: the .xcworkspace to build, relative to the repository root (not to PROJECT_SUBDIR), for a project that has a
+  # workspace and a local package. Leave empty to let mac-run pick the project.
+  WORKSPACE_FILE: ""
 
 jobs:
   mac:
@@ -97,12 +100,42 @@ jobs:
             workspace_id=$(printf '%s' "$init_json" | /usr/bin/plutil -extract workspace_id raw -o - -)
             src_path=$(printf '%s' "$init_json" | /usr/bin/plutil -extract src_path raw -o - -)
             [[ $src_path =~ ^[0-9a-f]{16}/src/$ ]] || { echo "unexpected src_path '$src_path'" >&2; exit 70; }
+            wait_for_idle_workspace
             # src_path is relative to the folder that rrsync, behind mac-node-dispatch, is limited to.
             /opt/homebrew/bin/rsync -a --delete --timeout=60 -e "/usr/bin/ssh -F $ssh_config -T" \
               --exclude=.git --exclude=.claude/worktrees '--exclude=.env*' '--exclude=*.pem' '--exclude=*.p12' \
               '--exclude=*.key' '--exclude=id_*' --exclude=DerivedData --exclude=.build --exclude=build/ \
               --exclude=node_modules \
               "$GITHUB_WORKSPACE/" "mac-node-local:$src_path"
+          }
+
+          # Waits until no job of this workspace is queued or running: GitHub may kill a cancelled run before its trap has
+          # cancelled the job, and the next run's rsync must not replace the sources while that job still reads them.
+          # `status` lists only jobs that are not terminal.
+          wait_for_idle_workspace() {
+            local deadline=$((SECONDS + 1200)) busy_job_id
+            while true; do
+              busy_job_id=$(find_job_in_workspace "$(mac_run status)")
+              if [ -z "$busy_job_id" ]; then return 0; fi
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "Job $busy_job_id in workspace $workspace_id still has not ended after 20 minutes" >&2
+                exit 70
+              fi
+              echo "Waiting for job $busy_job_id in this workspace to end"
+              sleep 10
+            done
+          }
+
+          # Prints the id of the first job in the `status` JSON given as $1 that belongs to this workspace, or nothing.
+          find_job_in_workspace() {
+            local job_count index
+            job_count=$(printf '%s' "$1" | /usr/bin/plutil -extract jobs raw -o - -)
+            for ((index = 0; index < job_count; index++)); do
+              if [ "$(printf '%s' "$1" | /usr/bin/plutil -extract "jobs.$index.workspace_id" raw -o - -)" = "$workspace_id" ]; then
+                printf '%s' "$1" | /usr/bin/plutil -extract "jobs.$index.job_id" raw -o - -
+                return
+              fi
+            done
           }
 
           # Runs one job to the end in the prepared workspace: submit, follow, and always print the results.
@@ -121,6 +154,8 @@ jobs:
 
           subdir_args=()
           if [ -n "$PROJECT_SUBDIR" ]; then subdir_args=(--subdir "$PROJECT_SUBDIR"); fi
+          workspace_file_args=()
+          if [ -n "$WORKSPACE_FILE" ]; then workspace_file_args=(--workspace-file "$WORKSPACE_FILE"); fi
           HELPERS
       - name: Copy the checkout to the Mac workspace
         run: |
@@ -141,11 +176,13 @@ jobs:
           set -euo pipefail
           source "$RUNNER_TEMP/mac-ci.sh"
           workspace_id=$WORKSPACE_ID
-          run_job --action build --platform "$PLATFORM" --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"}
+          run_job --action build --platform "$PLATFORM" --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"} \
+            ${workspace_file_args[@]+"${workspace_file_args[@]}"}
       - name: UI tests on ${{ matrix.platform }}
         if: github.event_name != 'schedule'
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/mac-ci.sh"
           workspace_id=$WORKSPACE_ID
-          run_job --action test --kind ui --platform "$PLATFORM" --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"}
+          run_job --action test --kind ui --platform "$PLATFORM" --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"} \
+            ${workspace_file_args[@]+"${workspace_file_args[@]}"}

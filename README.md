@@ -190,6 +190,8 @@ Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait l
 
 What runs on which event, on each platform leg: the UI tests run on push to main, on ready pull requests and on manual dispatch; the package tests (macOS leg only) run on push to main, on the nightly schedule and on manual dispatch; the plain build runs only on the nightly schedule, as the clean build, because the UI test step already builds the app with `build-for-testing`. Draft pull requests run nothing.
 
+Set `WORKSPACE_FILE` in the template's `env` (a path relative to the repository root) when the project has a `.xcworkspace` with a local package, so that `mac-run` builds the workspace and not the bare `.xcodeproj`; the build and UI test steps pass it as `--workspace-file`, and it stays empty by default.
+
 The runners must live on the internal disk, in `/Users/builder/actions-runner` and `/Users/builder/actions-runner-2` (further instances: `-3` and so on), not in `/Volumes/Build`. Each is a launchd agent, and macOS privacy protection stops launchd processes from touching the removable volume `/Volumes/Build` while nobody can answer the prompt, so a step that ran `mac-run` or rsync into the volume as a child of the runner would be blocked. Processes started by `sshd` have the access, which is why agents' calls work. So every step reaches the Mac the way the VM does: `ssh mac-node-local mac-run <subcommand> ...`, and rsync over the same alias into the workspace's `src/` with the same options and skip list as the VM client. `mac-node-dispatch` applies its allowlist to these calls, and the runner's key can do nothing else.
 
 `sudo install/mac.sh authorize-runner` sets this up once per Mac, not per runner: every runner runs as builder, so all of them share the key and the alias. It does:
@@ -203,6 +205,8 @@ The runners must live on the internal disk, in `/Users/builder/actions-runner` a
 One runner runs one job at a time, and a step that waits for the `mac-desktop` lock holds it. The template therefore runs the macOS and the iOS UI tests as two matrix jobs, and a second runner lets both legs start at once and lets another PR start. `mac-run` still runs one build at a time, so the test phases of the two legs overlap, not their builds. The check names become `mac (macos)` and `mac (ios-sim)`, so a client whose branch protection requires `mac` must update it. Every instance has the labels `self-hosted`, `macOS`, `ARM64` and `mac-builder`, so any of them takes any job.
 
 Two runs cannot collide in a workspace: `workspace-init --source-path "$GITHUB_WORKSPACE"` derives the workspace id from that path, and each instance has its own `_work` folder, so each instance gets its own workspace. The first run on a new instance is therefore a cold build, and the nightly cleanup deletes the `DerivedData` of every `client: ci` workspace (see `gc` in [docs/mac-run.md](docs/mac-run.md)), so each instance builds cold once a day.
+
+Before it copies the checkout, the template waits (10 s polls, 20 minutes at most) until `status` lists no job of its workspace, because GitHub can kill a cancelled run before its job is cancelled and the next run's rsync would replace the sources that job still reads.
 
 The template's `on.paths` lists cannot use expressions: set the literal `apple/**` in both lists to the folder that `PROJECT_SUBDIR` names.
 
