@@ -100,11 +100,10 @@ By default `macui` is ad-hoc signed by the linker, and macOS ties the grants of 
 
 ## What has been run
 
-On a real Mac, over SSH (a background session), measured:
+On the real Mac (macOS 27), with `macui` 0.4.0 and then 0.5.0, both granted Accessibility and Screen Recording, through `mac-run` sessions: `launch`, `capture` (the window only, also when another window covers it), `tree`, `press`, `click` by coordinate (0.5.0), `type`, `key`, `scroll`, `menu`, `resize` and `terminate` (0.5.0) all ran.
 
-- Listing the windows (`CGWindowListCopyWindowInfo`) and the running apps works and shows the console user's windows and apps, with no permission.
-- Accessibility and screen capture do not work before `macui` is granted both: `AXIsProcessTrusted()` and `CGPreflightScreenCaptureAccess()` are false and an accessibility read fails.
-- `macui permissions` runs and reports `"responsibility": "disclaimed"`.
-- `/usr/bin/log show` is denied for the `builder` user, which is why `mac-run ui logs` returns the app's own captured output instead.
+Refusals seen live: a point on Finder's window (`lands on Finder's window`) and a point covered by a `UserNotificationCenter` dialog. On macOS 27 the Dock and Notification Center keep full-display windows at layers 20 and 23, which is why 0.5.0 asks the accessibility hit test what is under a point instead of ruling on windows in front.
 
-Not yet run anywhere: anything that needs a permission (`capture`, `tree`, `press`, `click`, `type`, `key`, `scroll`, `menu`, `resize`), `launch`, `permissions --prompt`, and a TCC check actually honouring the disclaimed grant. The argument parsing, the identity, point and element-ownership rules, the check order, the key table, the text chunking and the screenshot geometry are unit tested without a desktop (`Tests/UICoreTests`); the code that calls ApplicationServices, ScreenCaptureKit and `open` is not.
+Without a permission, measured over SSH: listing windows and apps works with none; `AXIsProcessTrusted()` and `CGPreflightScreenCaptureAccess()` are false and an accessibility read fails; `macui permissions` reports `"responsibility": "disclaimed"`; `/usr/bin/log show` is denied for `builder`, which is why `mac-run ui logs` returns the app's own captured output.
+
+The argument parsing, the identity, point and element-ownership rules, the check order, the key table, the text chunking and the screenshot geometry are also unit tested without a desktop (`Tests/UICoreTests`); the code that calls ApplicationServices, ScreenCaptureKit and `open` is not.

@@ -18,7 +18,7 @@ VM (paseo)                                      Mac mini (builder)
 - `vm/`: the TypeScript VM side (`vm/src/mcp` the MCP server, `vm/src/cli` the `mac-test` command, `vm/src/core` what they share).
 - `fixtures/`: a tiny multiplatform app and package used to test the service.
 - `install/`: `mac.sh`, `vm.sh` and the systemd units (`install/systemd`); `common.sh` holds what both installers share.
-- `scripts/`: `configure-rrsync.sh`, `fetch-axe.sh` (pinned AXe download) and the development dispatch scripts.
+- `scripts/`: `configure-rrsync.sh`, `fetch-axe.sh` (pinned AXe download), `sign-macui.sh` (the optional Developer ID signature of `macui`) and the development dispatch scripts.
 - `ci/`: the GitHub Actions workflow template for client repos.
 - `agent-skill/`: the skill text agents load.
 - `docs/`: the contracts of `mac-run` and `macui`.
@@ -50,7 +50,7 @@ Job runners and session keepers are started from the SSH session as their own se
 3. It runs `mac-run status` and stops with `workspace_busy` if a job of that workspace is still queued or running.
 4. It runs `rsync -a --delete` into `<id>/src/`, skipping `.git`, secrets and build output (see Security notes). `rrsync` accepts only paths under the workspaces folder.
 5. It runs `mac-run submit --workspace <id> --action test ...`. The Mac creates `jobs/<job-id>/` (`request.json`, `status.json`, `log.txt`), starts `mac-run run-job <job-id>` detached and answers at once. `mac_test` returns the `job_id` with state `queued`.
-6. The runner takes the workspace lock, then the `build` lock, and runs `xcodebuild build-for-testing`. It releases `build` and takes `mac-desktop` (macOS) or a free `sim-slot` (iOS). On macOS UI runs it first copies the test products to a stage on the Mac's internal disk and runs them from there, because a runner built on the external volume hangs on a privacy prompt. It then runs the tests with `test-without-building`; on macOS UI runs it first stops any app left running from the stage (leftovers of earlier runs and sessions) and hides the other apps on the desktop (it never quits those). macOS test builds omit debug symbols so a failing test does not make the runner read the external volume. On iOS it first checks out a throwaway copy of a golden simulator, and it deletes the copy before releasing the slot. Progress goes to `status.json` and `log.txt`.
+6. The runner takes the workspace lock, then the `build` lock, and runs `xcodebuild build-for-testing`. It releases `build` and takes `mac-desktop` (macOS) or a free `sim-slot` (iOS). On macOS UI runs it first copies the test products to a stage on the Mac's internal disk and runs them from there, because a runner built on the external volume hangs on a privacy prompt. It then runs the tests with `test-without-building`; on macOS UI runs it first stops any app left running from the stage (leftovers of earlier runs and sessions), fails the job if a system dialog is on screen (it never clicks it) and hides the other apps on the desktop (it never quits those). After the tests it stops the app they left running and adds a `warnings` line to the summary for each app that has more windows open than before (`Windows left open by the tests: Finder +2`); it never closes them. macOS test builds omit debug symbols so a failing test does not make the runner read the external volume. On iOS it first checks out a throwaway copy of a golden simulator, and it deletes the copy before releasing the slot. Progress goes to `status.json` and `log.txt`.
 7. The agent calls `mac_job`, which runs `mac-run job <job-id> --wait-seconds N --log-offset M` and returns the state and the new log lines. `mac_job` waits at most 40 seconds per call.
 8. The runner writes the summary and attachments to `workspaces/<id>/results/<job-id>/`, then `result.json` and a terminal state.
 9. The agent calls `mac_results`. It runs `mac-run results <job-id>`, then rsyncs the results folder (without `*.xcresult`) to `~/screenshots/mac-test/<workspace-id>/<job-id>/` on the VM and returns the summary, the failures and the local paths of the screenshots.
@@ -81,10 +81,10 @@ Job runners and session keepers are started from the SSH session as their own se
 
 1. The app must first be built by a passing `mac_build` or `mac_test` job for the same platform.
 2. `ui_session_start` runs `mac-run session-start --target mac|ios --app-job <job-id>`. The Mac creates `sessions/<session-id>/`, starts `mac-run run-session <session-id>` detached and answers with state `starting`. `mac-node-mcp` polls `mac-run session` and returns the first screenshot once the state is `active`.
-3. The keeper takes `session.lock` and then its resource, without waiting. On macOS it first copies the app into the session's folder on the internal disk, `~/Library/Caches/mac-node/stage/sessions/<session-id>/` (`macui` disclaims responsibility, so it lacks sshd's Full Disk Access, and anything it touches on `/Volumes/Build` raises a removable-volume prompt and blocks), then launches the copy with `macui launch`, hides the other apps on the desktop, brings the app to the front and waits until it has a window (after every later launch too), with its home directory redirected to `home-<n>/` in that folder; the app's output, screenshots and typed text are there too. On iOS it first checks the pinned AXe version, then checks out a copy of a golden simulator, installs the app and launches it.
+3. The keeper takes `session.lock` and then its resource, without waiting. On macOS it stops any app left running from the stage, then copies the app into the session's folder on the internal disk, `~/Library/Caches/mac-node/stage/sessions/<session-id>/` (`macui` disclaims responsibility, so it lacks sshd's Full Disk Access, and anything it touches on `/Volumes/Build` raises a removable-volume prompt and blocks), then launches the copy with `macui launch` (not while a system dialog is on screen: the start fails and names it), hides the other apps on the desktop, brings the app to the front and waits until it has a window (after every later launch too), with its home directory redirected to `home-<n>/` in that folder; the app's output, screenshots and typed text are there too. On iOS it first checks the pinned AXe version, then checks out a copy of a golden simulator, installs the app and launches it.
 4. Each tool call (`tap`, `type_text`, `screenshot` and the others) runs `mac-run ui <action> --session <id>`. One action runs at a time per session. Each call counts as activity and returns a screenshot. On macOS the action goes through `macui`, which refuses anything but the app under test's windows (exit 77). On iOS it goes through AXe and `simctl`, aimed at the session's own simulator copy.
 5. The session ends when the agent calls `ui_session_end`, after 2 minutes without activity (`idle`), or 20 minutes after it became active (`time_limit`). The keeper checks every second. It then stops the app, deletes the session's internal folder and the simulator copy (iOS), releases the lock and writes `ended` with its `end_reason`.
-6. If the keeper dies, readers report the session as `ended` with `keeper_died`, and `reap` records it and stops the macOS app.
+6. If the keeper dies, readers report the session as `ended` with `keeper_died`, and `reap` records it, stops the macOS app and deletes the session's internal folder.
 
 ### Scheduled work
 
@@ -169,7 +169,7 @@ Only paths under `~/.paseo/worktrees`, `~/dev` and `~/projects` are synced. The 
 ```
 mac-test status
 mac-test build <path> --platform macos|ios-sim [--scheme S] [--device D]
-mac-test test <path> --kind package|unit|ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]...
+mac-test test <path> --kind package|unit|ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]... [--test-timeout SECONDS]
 mac-test gc [--dry-run] [--nightly | --weekly]
 mac-test drain [--resume]
 mac-test reap
@@ -206,7 +206,7 @@ Nothing in this repository installs or tests this route. If you use it, disable 
 
 - `gc` runs on the timers above: the regular rules on every run, the nightly run adds the wipe of `DerivedData` in CI workspaces (those created with `--client ci`, as the template does), the weekly run adds the package wipe.
 - Crash logs and Xcode leftovers in builder's `~/Library` are reported (size and entry count), never deleted. `/Volumes/Build/mac-test/ci` is never touched.
-- `gc` also deletes the test stages of removed workspaces and stages unused for 7 days.
+- `gc` also deletes the test stages of removed workspaces, stages unused for 7 days and the internal folders of ended sessions that a crash left behind.
 - A workspace in use is skipped, and every deletion or skip is appended to `/Volumes/Build/mac-test/gc.log`. `mac-test gc --dry-run` (or `mac_gc` with `dry_run` true) changes nothing but `gc.log`.
 - `mac-test doctor` checks the VM, then the Mac when it answers, and prints a fix for each problem. `--interactive` also makes `macui` show its Accessibility and Screen Recording dialogs, so run it only while watching the Mac's console over Screen Sharing.
 
