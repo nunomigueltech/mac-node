@@ -162,7 +162,7 @@ Finally, as `paseo` on the VM: `mac-test doctor`.
 | `menu_select`, `window_resize` | macOS only |
 | `open_url`, `set_location`, `push_notification`, `grant_permission`, `device`, `set_appearance` | iOS only (a macOS app follows builder's shared system appearance, which mac-node does not change) |
 
-Only paths under `~/.paseo/worktrees`, `~/dev` and `~/projects` are synced. The skill text in `agent-skill/mac-node/SKILL.md` tells agents how to use the tools.
+Only paths under `~/.paseo/worktrees`, `~/dev` and `~/projects` are synced. The skill text in `agent-skill/mac-node/SKILL.md` tells agents how to use the tools, including what to do when a failure is a step for the owner at the Mac (see "A step for the owner at the Mac is not a failure").
 
 ### `mac-test`
 

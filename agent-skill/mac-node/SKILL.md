@@ -32,6 +32,17 @@ A job waits up to 20 minutes for the Mac's resources; the Mac is shared with CI 
 
 If a tool says the Mac is unreachable, busy, draining for maintenance, or `mac_job` reports `unreachable_retrying`, nothing is wrong with your code. Jobs keep running on the Mac when the connection drops. Wait and call again, or work on something else in the meantime. Do not report it as a test failure and do not change code because of it.
 
+## A step for the owner at the Mac is not a failure
+
+If a macOS UI tool or run fails saying `macui` lacks Accessibility or Screen Recording, or that a system dialog is on the desktop and someone at the Mac must answer it, the fix is a step only the owner can do at the Mac. It is not a bug and not a test failure. Expect it after a mac-node upgrade (`macui`'s two permissions must be granted again) and about monthly (macOS's screen-capture alert).
+
+1. Stop the macOS UI part of the work.
+2. Relay the tool's message to the owner word for word. It contains the exact step.
+3. Suggest `mac-test doctor`.
+4. Carry on with work that does not need the Mac's desktop: builds, `package` and `unit` tests, iOS.
+
+Do not retry in a loop, do not try to click or dismiss the dialog, and do not look for another way to control the Mac.
+
 ## When you are done
 
 "Done" means the automated tests pass: `mac_test` finished with outcome `passed` on macOS, and on iOS where the change is relevant. Interactive sessions are for exploring and debugging. They never count as passing.
