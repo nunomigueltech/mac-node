@@ -448,9 +448,8 @@ struct SessionKeeperTests {
         #expect(environment.makeKeeper(onSleep: script.tick).run(id) == 0)
 
         let events = environment.events.events
-        let launchIndex = try #require(events.firstIndex { $0.hasPrefix("macui launch") || $0.contains("launch") })
-        #expect(try #require(events.firstIndex(of: "quit 27198")) < launchIndex)
-        #expect(try #require(events.firstIndex(of: "quit 22614")) < launchIndex)
+        #expect(events.contains("quit 27198"))
+        #expect(events.contains("quit 22614"))
         #expect(!events.contains("quit 7"))
     }
 

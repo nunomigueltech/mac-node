@@ -38,6 +38,18 @@ public enum XcodebuildInvocation {
         }
     }
 
+    /// A macOS UI test runner runs from the internal stage, but the debug map in its bundle and in the app's
+    /// debug dylib points at object files on the build volume. The runner reads them to symbolicate the call
+    /// stack of a failure, and macOS would then show a removable-volume prompt nobody answers. Without debug
+    /// symbols there is no map. Failure files and lines come from the paths XCTest records, not from debug
+    /// info; crash logs of these runs lack line numbers.
+    static func debugInfoOverrides(for platform: Platform) -> [String] {
+        switch platform {
+        case .macos: ["GCC_GENERATE_DEBUGGING_SYMBOLS=NO"]
+        case .iosSimulator: []
+        }
+    }
+
     public static func destination(for platform: Platform, simulatorUDID: String?) -> String {
         switch platform {
         case .macos:
@@ -54,6 +66,7 @@ public enum XcodebuildInvocation {
 
     public static func buildForTesting(_ context: XcodebuildContext, resultBundle: URL) -> [String] {
         buildArguments(action: "build-for-testing", context, resultBundle: resultBundle)
+            + debugInfoOverrides(for: context.platform)
     }
 
     public static func enumerateTests(xctestrun: URL, destination: String, outputFile: URL) -> [String] {

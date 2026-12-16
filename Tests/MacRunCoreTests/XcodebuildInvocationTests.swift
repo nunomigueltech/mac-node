@@ -46,7 +46,8 @@ import Testing
         let arguments = XcodebuildInvocation.buildForTesting(makeContext(platform: .macos), resultBundle: resultBundle)
 
         #expect(arguments == expectedBuild(
-            action: "build-for-testing", destination: "platform=macOS,arch=arm64", signing: macSigning))
+            action: "build-for-testing", destination: "platform=macOS,arch=arm64",
+            signing: macSigning + ["GCC_GENERATE_DEBUGGING_SYMBOLS=NO"]))
     }
 
     @Test func buildsForTestingOnIOSSimulator() {
