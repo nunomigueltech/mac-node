@@ -214,9 +214,9 @@ The rules and the checks are listed in the `gc` and `doctor` sections of [`docs/
 
 ## Maintenance
 
-Before restarting or updating the Mac: `mac-test drain`. It stops new jobs and sessions (they fail with exit 75) and prints the running jobs and active sessions; repeat it until `safe_to_restart` is true. Afterwards: `mac-test drain --resume`.
+Before restarting or updating the Mac: `mac-test drain`. It stops new jobs and sessions (they fail with exit 75) and prints the running jobs and active sessions; repeat it until `safe_to_restart` is true. Afterwards: `mac-test drain --resume`. `doctor` warns while the Mac is draining.
 
-To upgrade mac-node: drain, `git pull`, `make dist`, `sudo install/mac.sh`, then re-grant `macui` as in Install (remove its old Accessibility and Screen Recording entries, add `/usr/local/libexec/mac-node/macui` again, answer Allow at its first screen capture), check with `mac-test doctor`, and `mac-test drain --resume`. Without the re-grant macOS sessions end with `start_failed`. `doctor` warns while the Mac is draining.
+To upgrade mac-node: drain, `git pull`, `make dist`, `sudo install/mac.sh`, then re-grant `macui` as in Install (remove its old Accessibility and Screen Recording entries, add `/usr/local/libexec/mac-node/macui` again, answer Allow at its first screen capture), check with `mac-test doctor`, and `mac-test drain --resume`. Without the re-grant macOS sessions end with `start_failed`.
 
 ## Security notes and known risks
 

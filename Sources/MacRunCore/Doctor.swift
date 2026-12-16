@@ -577,11 +577,12 @@ enum DoctorEvaluation {
     /// Settings lists it, but it was made for an earlier build, so macOS does not apply it.
     static func evaluateMacUIPermissions(_ permissions: MacUIPermissions, macui: String, tccEntries: [TCCEntry]) -> [DoctorProblem] {
         let fix = MacUIGrants.ownerStep(macui: macui)
-        let grants = [
-            (name: "Accessibility", isGranted: permissions.accessibility, service: DoctorProbe.accessibilityService),
-            (name: "Screen Recording", isGranted: permissions.screenRecording, service: DoctorProbe.screenCaptureService),
+        let services = [
+            (name: "Accessibility", service: DoctorProbe.accessibilityService),
+            (name: "Screen Recording", service: DoctorProbe.screenCaptureService),
         ]
-        var problems: [DoctorProblem] = grants.filter { !$0.isGranted }.map { grant in
+        let missingGrants = services.filter { permissions.missingGrantNames.contains($0.name) }
+        var problems: [DoctorProblem] = missingGrants.map { grant in
             let isListedInSettings = tccEntries.contains { $0.service == grant.service && $0.authValue == DoctorProbe.allowedAuthValue }
             return .fail(
                 isListedInSettings
@@ -613,9 +614,9 @@ enum DoctorEvaluation {
     }
 
     static func evaluateFileAccessRequests(_ entries: [TCCEntry]) -> [DoctorProblem] {
-        entries.filter { DoctorProbe.fileAccessServices.contains($0.service) }.map { request in
+        entries.filter { DoctorProbe.fileAccessServices.contains($0.service) }.map { entry in
             .warn(
-                "macui asked for file access (\(request.service), \(request.lastModified)): something handed it a path on \(Doctor.buildVolumePath). mac-node keeps macui's files on the internal disk; if a dialog for macui is on screen, either answer is fine.",
+                "macui asked for file access (\(entry.service), \(entry.lastModified)): something handed it a path on \(Doctor.buildVolumePath). mac-node keeps macui's files on the internal disk; if a dialog for macui is on screen, either answer is fine.",
                 fix: "")
         }
     }

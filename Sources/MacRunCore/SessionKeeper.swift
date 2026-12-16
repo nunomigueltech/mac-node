@@ -78,9 +78,7 @@ struct SessionKeeper {
         }
         let resource = try takeResource(for: session)
         if session.request.target == .mac {
-            // With mac-desktop held, nothing in the stage is legitimately running; a leftover copy of the
-            // same app would be found by `macui` instead of the new one.
-            appControl.stopProcesses(inside: paths.stageRoot, log: { log($0, session) })
+            appControl.stopLeftoversInStage(root: paths.stageRoot, log: { log($0, session) })
         }
         try prepareInternalFiles(of: session)
         try record(session, state: .starting, message: "Launching \(session.status.app.bundleID)")

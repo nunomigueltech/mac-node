@@ -10,6 +10,9 @@ struct DesktopApp: Equatable, Sendable {
     let bundleID: String?
     let isRegular: Bool
     let isHidden: Bool
+    /// Whether the app owns a normal window that is on screen now; an app without one, such as a Finder with
+    /// no windows, has nothing to hide.
+    let hasOnScreenWindow: Bool
 }
 
 /// A process as the system lists it, read fresh each time. `executablePath` has its symlinks resolved.
@@ -69,6 +72,13 @@ struct DesktopPreparation: Sendable {
         }
     }
 
+    /// Stops what is still running from the stage. With mac-desktop held, nothing in the stage is legitimately
+    /// running, and a leftover copy of the app under test would sit in front of the new one and take its clicks
+    /// or be found instead of it.
+    func stopLeftoversInStage(root: URL, log: (String) -> Void) {
+        stopProcesses(inside: root, log: log)
+    }
+
     /// Stops every process whose executable is inside `directory`: the app a macOS UI test or a session
     /// left running, which LaunchServices started and neither xcodebuild's exit nor a stale pid ends. Asks each to quit, waits up to
     /// `quitGraceSeconds`, then forces the rest. Never fails.
@@ -116,10 +126,10 @@ struct DesktopPreparation: Sendable {
         return pathBytes.isEmpty ? nil : String(decoding: pathBytes, as: UTF8.self)
     }
 
-    /// The regular apps that are not hidden yet, leaving out the app under test. Finder is one of them:
-    /// hiding it only takes its windows off the screen.
+    /// The regular apps that are not hidden yet and show a window, leaving out the app under test. Finder is one
+    /// of them: hiding it only takes its windows off the screen.
     static func chooseAppsToHide(from apps: [DesktopApp], keeping bundleID: String?) -> [DesktopApp] {
-        apps.filter { $0.isRegular && !$0.isHidden && ($0.bundleID == nil || $0.bundleID != bundleID) }
+        apps.filter { $0.isRegular && !$0.isHidden && $0.hasOnScreenWindow && ($0.bundleID == nil || $0.bundleID != bundleID) }
     }
 
     static func describeHidden(_ apps: [DesktopApp]) -> String {
@@ -187,30 +197,43 @@ extension DesktopPreparation {
     }
 
     private static func readRunningApps() -> [DesktopApp] {
-        NSWorkspace.shared.runningApplications.map {
+        let pidsWithOnScreenWindow = readOwnerPIDsOfNormalWindows(options: .optionOnScreenOnly)
+        return NSWorkspace.shared.runningApplications.map {
             DesktopApp(
                 name: $0.localizedName ?? $0.bundleIdentifier ?? "pid \($0.processIdentifier)",
                 pid: $0.processIdentifier, bundleID: $0.bundleIdentifier,
-                isRegular: $0.activationPolicy == .regular, isHidden: $0.isHidden)
+                isRegular: $0.activationPolicy == .regular, isHidden: $0.isHidden,
+                hasOnScreenWindow: pidsWithOnScreenWindow.contains($0.processIdentifier))
         }
     }
 
     /// Counts normal windows (layer 0) per owner with `.optionAll`, which lists the windows of hidden apps and
-    /// minimized windows too; `.optionOnScreenOnly` would miss them once an app is hidden. The system also keeps
-    /// small windows off screen (a menu bar strip, 64x64 helpers), so a window counts only when both sides are
-    /// at least `minimumWindowSide`. Needs no permission, but window titles are not readable without Screen Recording.
+    /// minimized windows too; `.optionOnScreenOnly` would miss them once an app is hidden. Needs no permission,
+    /// but window titles are not readable without Screen Recording.
     private static func readWindowCountsByOwner() -> [String: Int] {
-        let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
         var counts: [String: Int] = [:]
-        for window in windows where window[kCGWindowLayer as String] as? Int == 0 {
-            guard let owner = window[kCGWindowOwnerName as String] as? String,
-                let boundsEntry = window[kCGWindowBounds as String] as? NSDictionary,
-                let bounds = CGRect(dictionaryRepresentation: boundsEntry as CFDictionary),
-                min(bounds.width, bounds.height) >= minimumWindowSide
-            else { continue }
+        for window in readNormalWindows(options: .optionAll) {
+            guard let owner = window[kCGWindowOwnerName as String] as? String else { continue }
             counts[owner, default: 0] += 1
         }
         return counts
+    }
+
+    private static func readOwnerPIDsOfNormalWindows(options: CGWindowListOption) -> Set<Int32> {
+        Set(readNormalWindows(options: options).compactMap { $0[kCGWindowOwnerPID as String] as? Int32 })
+    }
+
+    /// The windows on layer 0. The system also keeps small windows off screen (a menu bar strip, 64x64
+    /// helpers), so a window counts only when both sides are at least `minimumWindowSide`.
+    private static func readNormalWindows(options: CGWindowListOption) -> [[String: Any]] {
+        let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
+        return windows.filter { window in
+            guard window[kCGWindowLayer as String] as? Int == 0,
+                let boundsEntry = window[kCGWindowBounds as String] as? NSDictionary,
+                let bounds = CGRect(dictionaryRepresentation: boundsEntry as CFDictionary)
+            else { return false }
+            return min(bounds.width, bounds.height) >= minimumWindowSide
+        }
     }
 
     private static func readOnScreenSystemDialogs() -> [Frame] {

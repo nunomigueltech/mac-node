@@ -8,10 +8,11 @@ import UICore
     private let terminal = makeDesktopApp("Terminal", pid: 996)
     private let settings = makeDesktopApp("System Settings", pid: 17843)
 
-    @Test func choosesVisibleRegularAppsIncludingFinderAndSkipsTheRest() {
+    @Test func choosesRegularAppsWithAVisibleWindowIncludingFinderAndSkipsTheRest() {
         let finder = makeDesktopApp("Finder", pid: 1, bundleID: DesktopPreparation.finderBundleID)
         let apps = [
             finder, terminal, makeDesktopApp("Hidden", pid: 2, isHidden: true),
+            makeDesktopApp("Windowless", pid: 5, hasOnScreenWindow: false),
             makeDesktopApp("Agent", pid: 3, isRegular: false), makeDesktopApp("Fixture", pid: 4, bundleID: "dev.macnode.fixture"),
         ]
 

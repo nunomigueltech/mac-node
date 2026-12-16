@@ -22,7 +22,7 @@ final class MacNodeFixtureUITests: XCTestCase {
     func testIncrementUpdatesLabel() {
         let app = launchFixtureApp()
 
-        activate(app.buttons["incrementButton"])
+        press(app.buttons["incrementButton"])
 
         XCTAssertEqual(displayedText(of: app.staticTexts["countLabel"]), "Count: 1")
     }
@@ -96,7 +96,7 @@ final class MacNodeFixtureUITests: XCTestCase {
 
     /// A synthesized tap does not reach a SwiftUI button on macOS; a mouse click does.
     @MainActor
-    private func activate(_ element: XCUIElement) {
+    private func press(_ element: XCUIElement) {
         #if os(macOS)
         element.click()
         #else

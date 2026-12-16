@@ -142,9 +142,7 @@ extension JobExecution {
         defer { if isMacUITestRun(kind) { desktop.stopProcesses(inside: stageDirectory, log: log) } }
         var windowCountsBeforeTests: [String: Int] = [:]
         if isMacUITestRun(kind) {
-            // With mac-desktop held, nothing in the stage is legitimately running. A leftover copy of the app under
-            // test would sit in front of the new one and take the test's clicks.
-            desktop.stopProcesses(inside: paths.stageRoot, log: log)
+            desktop.stopLeftoversInStage(root: paths.stageRoot, log: log)
             try desktop.requireNoSystemDialog()
             windowCountsBeforeTests = desktop.readWindowCounts()
             desktop.hideOtherApps(except: nil, log: log)

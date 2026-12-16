@@ -51,6 +51,11 @@ struct MacUIPermissions: Decodable, Equatable {
     let accessibility: Bool
     let screenRecording: Bool
     let responsibility: String
+
+    /// Names of the grants that are missing, in the order the owner is told about them.
+    var missingGrantNames: [String] {
+        [accessibility ? nil : "Accessibility", screenRecording ? nil : "Screen Recording"].compactMap { $0 }
+    }
 }
 
 /// How the installed `macui` is signed. Ad-hoc signatures change with every build, so macOS drops the

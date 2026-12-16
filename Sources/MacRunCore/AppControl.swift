@@ -122,6 +122,10 @@ struct AppControl {
         try runMacUI(["terminate"] + macUITargetArguments(for: app), timeoutSeconds: Self.macTerminateTimeoutSeconds)
     }
 
+    func stopLeftoversInStage(root: URL, log: (String) -> Void) {
+        desktop.stopLeftoversInStage(root: root, log: log)
+    }
+
     /// Stops every process running from `directory`.
     func stopProcesses(inside directory: URL, log: (String) -> Void) {
         desktop.stopProcesses(inside: directory, log: log)
@@ -168,9 +172,7 @@ struct AppControl {
     func requireMacUIPermissions() throws {
         let output = try runMacUI(["permissions"], timeoutSeconds: MacUIDriver.toolTimeoutSeconds)
         let permissions = try DoctorProbe.parseMacUIPermissions(String(decoding: output, as: UTF8.self))
-        let missing = [
-            permissions.accessibility ? nil : "Accessibility", permissions.screenRecording ? nil : "Screen Recording",
-        ].compactMap { $0 }
+        let missing = permissions.missingGrantNames
         guard missing.isEmpty else {
             throw CommandLineError.internalFailure(
                 "macui lacks \(missing.joined(separator: " and ")); " + MacUIGrants.ownerStep(macui: macUIPath))

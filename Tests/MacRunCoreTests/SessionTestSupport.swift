@@ -79,7 +79,8 @@ final class FakeDesktop: @unchecked Sendable {
                     guard !self.stubbornPIDs.contains(pid), let index = self.apps.firstIndex(where: { $0.pid == pid }) else { return }
                     let app = self.apps[index]
                     self.apps[index] = DesktopApp(
-                        name: app.name, pid: app.pid, bundleID: app.bundleID, isRegular: app.isRegular, isHidden: true)
+                        name: app.name, pid: app.pid, bundleID: app.bundleID, isRegular: app.isRegular, isHidden: true,
+                        hasOnScreenWindow: app.hasOnScreenWindow)
                 }
             },
             isAppHidden: { pid in
@@ -103,9 +104,12 @@ final class FakeDesktop: @unchecked Sendable {
 }
 
 func makeDesktopApp(
-    _ name: String, pid: Int32, bundleID: String? = nil, isRegular: Bool = true, isHidden: Bool = false
+    _ name: String, pid: Int32, bundleID: String? = nil, isRegular: Bool = true, isHidden: Bool = false,
+    hasOnScreenWindow: Bool = true
 ) -> DesktopApp {
-    DesktopApp(name: name, pid: pid, bundleID: bundleID ?? "test.\(name)", isRegular: isRegular, isHidden: isHidden)
+    DesktopApp(
+        name: name, pid: pid, bundleID: bundleID ?? "test.\(name)", isRegular: isRegular, isHidden: isHidden,
+        hasOnScreenWindow: hasOnScreenWindow)
 }
 
 struct RecordedToolCall: Equatable {
