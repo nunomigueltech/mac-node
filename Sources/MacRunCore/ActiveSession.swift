@@ -26,8 +26,8 @@ struct ActiveSession {
     }
 }
 
-/// Turns a session id into an `ActiveSession` for one action: waits for a starting session, refuses an
-/// ended one, serialises actions on `action.lock` and counts the call as activity.
+/// Turns a session id into an `ActiveSession` for one action: waits for a starting session, refuses a
+/// waiting one (counting the call as a poll that keeps its place), refuses an ended one, serialises actions on `action.lock` and counts the call as activity.
 struct ActiveSessionResolver {
     let store: SessionStore
     let clock: @Sendable () -> Date
@@ -35,7 +35,8 @@ struct ActiveSessionResolver {
     var actionLockWaitSeconds: TimeInterval = 10
     var pollSeconds: TimeInterval = 0.5
 
-    /// Throws `.busy` (exit 75) while the session is still starting after `startWaitSeconds`, or while another
+    /// Throws `.busy` (exit 75) at once while the session waits for its resource, while it is still starting after
+    /// `startWaitSeconds`, or while another
     /// action holds `action.lock` past `actionLockWaitSeconds`; `.invalidInput` (exit 65) for an ended session.
     func resolve(_ id: SessionID) throws -> ActiveSession {
         try waitUntilActive(id)
@@ -60,6 +61,10 @@ struct ActiveSessionResolver {
             switch status.state {
             case .active: return
             case .ending, .ended: throw makeInactiveError(id, status)
+            case .waiting:
+                try store.touchActivity(id, now: clock())
+                let keepPlaceAdvice = "call again within \(Int(SessionLimits.unpolledWaitSeconds)) s to keep the place"
+                throw CommandLineError.busy("\(status.message); \(keepPlaceAdvice)")
             case .starting:
                 let secondsLeft = deadline.timeIntervalSinceNow
                 guard secondsLeft > 0 else { throw CommandLineError.busy("Session \(id) is still starting") }

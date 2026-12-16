@@ -53,6 +53,8 @@ enum SessionTarget: String, Codable, Sendable, CaseIterable {
 
 enum SessionState: String, Codable, Sendable {
     case starting
+    /// In the line for a resource that someone else holds.
+    case waiting
     case active
     case ending
     case ended
@@ -134,6 +136,8 @@ struct SessionStatus: Codable, Sendable, Equatable {
     var simulator: SessionSimulator?
     /// The number of the app data directory `home-<n>` in use (macOS).
     var homeGeneration: Int?
+    /// The names of the locks the session waits for; set only in state `waiting`.
+    var waitingFor: [String]?
 
     private enum CodingKeys: String, CodingKey {
         case state
@@ -147,5 +151,6 @@ struct SessionStatus: Codable, Sendable, Equatable {
         case app
         case simulator
         case homeGeneration = "home_generation"
+        case waitingFor = "waiting_for"
     }
 }

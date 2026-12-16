@@ -314,7 +314,7 @@ struct MacRun {
 
     private func showStatus() throws -> StatusOutput {
         let lockTable = LockTable(paths: paths)
-        let lockLine = LockLine(store: jobStore, now: clock)
+        let lockLine = LockLine(jobs: jobStore, sessions: sessionStore, now: clock)
         let waiters = try lockLine.readWaiters(for: Resource.allCases.map(\.rawValue))
         let resources = Resource.allCases.map { resource in
             ResourceStatus(

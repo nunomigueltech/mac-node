@@ -584,13 +584,13 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
     @Test func waitingMessageNamesPlaceAheadWaiterAndHolder() {
         let holder = LockHolder(jobID: "20250101-000000-aaaaaa", client: .agent, since: Date())
         let waiterAhead = LockWaiter(
-            jobID: JobID(validating: "20250101-000001-bbbbbb")!, client: .ci, submittedAt: Date(), lockNames: ["build"])
+            owner: .job(id: "20250101-000001-bbbbbb"), client: .ci, submittedAt: Date(), lockNames: ["build"])
         let build = NamedLock(name: "build", fileURL: URL(filePath: "/unused"))
 
         func message(position: Int, ahead: LockWaiter?, holder: LockHolder?) -> String {
             let place = WaitingPlace(
                 position: position, waiterDirectlyAhead: ahead, firstCandidateHolder: holder)
-            return JobExecution.waitingMessage(at: place, for: [build])
+            return place.waitingMessage(for: [build])
         }
 
         let first = message(position: 1, ahead: nil, holder: holder)
@@ -607,7 +607,7 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         let place = WaitingPlace(
             position: 1, waiterDirectlyAhead: nil, firstCandidateHolder: nil)
 
-        #expect(JobExecution.waitingMessage(at: place, for: slots) == "Waiting for sim-slot-1 or sim-slot-2: 1st in line…")
+        #expect(place.waitingMessage(for: slots) == "Waiting for sim-slot-1 or sim-slot-2: 1st in line…")
     }
 
     @Test(arguments: [(1, "1st"), (2, "2nd"), (3, "3rd"), (4, "4th"), (11, "11th"), (12, "12th"), (13, "13th"), (21, "21st"), (22, "22nd"), (101, "101st"), (111, "111th")])
@@ -616,7 +616,7 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         let place = WaitingPlace(
             position: position, waiterDirectlyAhead: nil, firstCandidateHolder: nil)
 
-        #expect(JobExecution.waitingMessage(at: place, for: [build]) == "Waiting for build: \(ordinal) in line…")
+        #expect(place.waitingMessage(for: [build]) == "Waiting for build: \(ordinal) in line…")
     }
 
     @Test func userFacingDescriptionsPreferTheErrorsOwnWording() {

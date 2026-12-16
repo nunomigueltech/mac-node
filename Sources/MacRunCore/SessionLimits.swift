@@ -4,6 +4,10 @@ import Foundation
 enum SessionLimits {
     static let idleSeconds: TimeInterval = 120
     static let durationSeconds: TimeInterval = 20 * 60
+    /// A session in the line for its resource gives up its place when nobody has polled it for this long.
+    static let unpolledWaitSeconds: TimeInterval = 120
+    /// The longest a session waits for its resource, counted from its request.
+    static let lockWaitSeconds: TimeInterval = 20 * 60
 
     enum Decision: Equatable {
         case keepRunning

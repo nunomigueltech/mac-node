@@ -89,13 +89,20 @@ extension MacRun {
     // MARK: session
 
     func showSession(_ query: SessionQuery) throws -> SessionOutput {
-        var status = try sessionStore.readStatus(query.id, now: clock())
+        var status = try readStatusKeepingPlace(of: query.id)
         let initialState = status.state
         _ = try poll(for: TimeInterval(query.waitSeconds), every: Self.sessionPollSeconds) {
-            status = try sessionStore.readStatus(query.id, now: clock())
+            status = try readStatusKeepingPlace(of: query.id)
             return status.state != initialState || status.state == .ended
         }
         return makeSessionOutput(query.id, status)
+    }
+
+    /// A session in the line keeps its place while someone asks about it; an active one is not kept alive by `session`.
+    private func readStatusKeepingPlace(of id: SessionID) throws -> SessionStatus {
+        let status = try sessionStore.readStatus(id, now: clock())
+        if status.state == .waiting { try sessionStore.touchActivity(id, now: clock()) }
+        return status
     }
 
     private func makeSessionOutput(_ id: SessionID, _ status: SessionStatus) -> SessionOutput {

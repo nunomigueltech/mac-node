@@ -62,6 +62,8 @@ struct SessionKeeper {
                 try start(session)
                 reason = superviseUntilEnd(of: session)
             }
+        } catch SessionKeeperError.endRequestedWhileWaiting {
+            reason = .endedByClient
         } catch {
             return tearDown(session, reason: .startFailed, message: describeForUser(error))
         }
@@ -96,27 +98,50 @@ struct SessionKeeper {
         log("Session is active", session)
     }
 
-    /// Takes the first free resource without waiting: a session that cannot start at once says who is in the way.
+    /// Waits in the line for the first free resource of the target. The limits of the wait are checked on every
+    /// pass, with the keeper's clock, so the keeper's own loop is the only thing that paces and ends it.
     private func takeResource(for session: RunningSession) throws -> Resource {
-        let candidates: [Resource] =
+        let resources: [Resource] =
             switch session.request.target {
             case .mac: [.macDesktop]
             case .ios: Resource.simSlots
             }
+        let candidates = resources.map { locks.lock(for: $0) }
+        let waiter = LockWaiter(
+            owner: .session(id: session.id.rawValue), client: session.request.client,
+            submittedAt: session.request.submittedAt, lockNames: candidates.map(\.name))
         let holder = LockHolder(sessionID: session.id.rawValue, client: session.request.client, since: now())
-        for resource in candidates {
-            if let heldLock = try LockAcquisition.tryAcquire(locks.lock(for: resource), holder: holder) {
-                session.resourceLock = heldLock
-                session.status.resource = resource.rawValue
-                return resource
-            }
+
+        let heldLock = try LockLine(jobs: JobStore(paths: paths), sessions: store, now: now).acquire(
+            candidates, as: waiter, holder: holder, deadline: .distantFuture, pollInterval: 0,
+            onWaiting: { try reportWaiting(at: $0, for: candidates, session) })
+        guard let resource = Resource(rawValue: heldLock.lock.name) else {
+            preconditionFailure("\(heldLock.lock.name) is not a resource")
         }
-        let holders = candidates.map { resource in
-            let lock = locks.lock(for: resource)
-            let holderText = LockAcquisition.currentHolder(of: lock)?.summary ?? "another process"
-            return "\(lock.name) is held by \(holderText)"
+        session.resourceLock = heldLock
+        session.status.resource = resource.rawValue
+        return resource
+    }
+
+    /// One pass of the wait: ends it when the client asks, when nobody has polled the session or when the
+    /// time limit has passed; otherwise shows the session's place and sleeps one loop interval.
+    private func reportWaiting(at place: WaitingPlace, for candidates: [NamedLock], _ session: RunningSession) throws {
+        if store.isEndRequested(session.id) || isTerminationRequested() {
+            throw SessionKeeperError.endRequestedWhileWaiting
         }
-        throw SessionKeeperError.resourceBusy(holders.joined(separator: "; "))
+        let lockLabel = NamedLock.label(of: candidates)
+        if now().timeIntervalSince(session.request.submittedAt) >= SessionLimits.lockWaitSeconds {
+            throw SessionKeeperError.gaveUpWaiting(lockLabel: lockLabel, holder: place.firstCandidateHolder)
+        }
+        let lastPollAt = store.readLastActivity(of: session.id) ?? session.request.submittedAt
+        if now().timeIntervalSince(lastPollAt) >= SessionLimits.unpolledWaitSeconds {
+            throw SessionKeeperError.nobodyPolled(lockLabel: lockLabel)
+        }
+        let message = place.waitingMessage(for: candidates)
+        if message != session.status.message {
+            try record(session, state: .waiting, message: message, waitingFor: candidates.map(\.name))
+        }
+        sleep(Self.loopIntervalSeconds)
     }
 
     /// Creates the session's folder on the internal disk and, on macOS, runs the session from a copy of the app
@@ -216,9 +241,12 @@ struct SessionKeeper {
 
     // MARK: Recording
 
-    private func record(_ session: RunningSession, state: SessionState, message: String) throws {
+    private func record(
+        _ session: RunningSession, state: SessionState, message: String, waitingFor: [String]? = nil
+    ) throws {
         session.status.state = state
         session.status.message = message
+        session.status.waitingFor = waitingFor
         session.status.updatedAt = now()
         try store.writeStatus(session.status, for: session.id)
     }
@@ -258,11 +286,19 @@ private final class RunningSession {
 }
 
 enum SessionKeeperError: Error, CustomStringConvertible {
-    case resourceBusy(String)
+    case endRequestedWhileWaiting
+    case gaveUpWaiting(lockLabel: String, holder: LockHolder?)
+    case nobodyPolled(lockLabel: String)
 
     var description: String {
         switch self {
-        case .resourceBusy(let holders): holders
+        case .endRequestedWhileWaiting:
+            return SessionEndReason.endedByClient.message
+        case .gaveUpWaiting(let lockLabel, let holder):
+            let holderDetails = holder.map { ": held by \($0.summary)" } ?? ""
+            return "Gave up after \(Int(SessionLimits.lockWaitSeconds)) s waiting for \(lockLabel)\(holderDetails)"
+        case .nobodyPolled(let lockLabel):
+            return "Nobody polled for \(Int(SessionLimits.unpolledWaitSeconds)) s while waiting for \(lockLabel)"
         }
     }
 }

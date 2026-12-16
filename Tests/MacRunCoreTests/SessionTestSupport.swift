@@ -395,3 +395,48 @@ final class SessionTestEnvironment: @unchecked Sendable {
         try #require(try LockAcquisition.tryAcquire(locks.lock(for: resource), holder: holder))
     }
 }
+
+extension SessionTestEnvironment {
+    var jobs: JobStore { JobStore(paths: paths) }
+
+    /// A job as its runner leaves it while it waits for locks; the returned lock is the live runner.
+    func addWaitingJob(
+        _ rawJobID: String, client: ClientKind = .agent, submittedAt: Date = sessionTestStart, waitingFor: [String]
+    ) throws -> HeldLock {
+        let id = try #require(JobID(validating: rawJobID))
+        let request = JobRequest(
+            workspaceID: "0123456789abcdef", action: .test, platform: .macos, kind: .unit, subdir: nil,
+            workspaceFile: nil, project: nil, scheme: nil, device: nil, only: [], includePerformance: false,
+            client: client, lockWaitSeconds: 600, submittedAt: submittedAt)
+        try FileManager.default.createDirectory(at: jobs.files(for: id).directory, withIntermediateDirectories: true)
+        try ContractJSON.write(request, to: jobs.files(for: id).request)
+        try jobs.writeStatus(
+            JobStatus(state: .waitingForLock, message: "Waiting", updatedAt: submittedAt, waitingFor: waitingFor), for: id)
+        return try #require(try LockAcquisition.tryAcquire(jobs.runnerLock(for: id), holder: nil))
+    }
+
+    func finishJob(_ rawJobID: String) throws {
+        let id = try #require(JobID(validating: rawJobID))
+        try jobs.writeStatus(
+            JobStatus(state: .finished, message: "Done", updatedAt: sessionTestStart, outcome: .passed, exitCode: 0),
+            for: id)
+    }
+
+    /// A session as its keeper leaves it while it waits for locks; the returned lock is the live keeper.
+    func addWaitingSession(
+        _ rawSessionID: String, client: ClientKind = .agent, submittedAt: Date = sessionTestStart,
+        waitingFor: [String]
+    ) throws -> HeldLock {
+        let id = try #require(SessionID(validating: rawSessionID))
+        let request = SessionRequest(
+            target: .mac, appJobID: "20261214-093000-a1b2c3", device: nil, client: client, submittedAt: submittedAt)
+        try FileManager.default.createDirectory(at: store.files(for: id).directory, withIntermediateDirectories: true)
+        try ContractJSON.write(request, to: store.files(for: id).request)
+        try store.writeStatus(
+            SessionStatus(
+                state: .waiting, message: "Waiting", updatedAt: submittedAt, startedAt: submittedAt, target: .mac,
+                app: sessionTestApp, waitingFor: waitingFor),
+            for: id)
+        return try #require(try LockAcquisition.tryAcquire(store.sessionLock(for: id), holder: nil))
+    }
+}

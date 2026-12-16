@@ -491,10 +491,10 @@ final class JobExecution {
         let holder = LockHolder(jobID: id.rawValue, client: request.client, since: now())
         let deadline = request.submittedAt.addingTimeInterval(TimeInterval(request.lockWaitSeconds))
         let waiter = LockWaiter(
-            jobID: id, client: request.client, submittedAt: request.submittedAt, lockNames: candidates.map(\.name))
+            owner: .job(id: id.rawValue), client: request.client, submittedAt: request.submittedAt, lockNames: candidates.map(\.name))
         defer { forgetWaitingReports() }
 
-        return try LockLine(store: store, now: now).acquire(
+        return try LockLine(jobs: store, sessions: SessionStore(paths: paths), now: now).acquire(
             candidates,
             as: waiter,
             holder: holder,
@@ -506,7 +506,7 @@ final class JobExecution {
 
     private func reportWaiting(at place: WaitingPlace, for candidates: [NamedLock]) throws {
         try throwIfInterrupted()
-        let message = Self.waitingMessage(at: place, for: candidates)
+        let message = place.waitingMessage(for: candidates)
         if message != lastWaitingMessage {
             lastWaitingMessage = message
             attempt("write the waiting status") {
@@ -524,30 +524,5 @@ final class JobExecution {
     private func forgetWaitingReports() {
         lastWaitingMessage = nil
         lastWaitingLogDate = nil
-    }
-
-    /// For example "Waiting for mac-desktop: 2nd in line, behind ci job 2026…; held by agent job 2026… since 21:27…".
-    static func waitingMessage(at place: WaitingPlace, for candidates: [NamedLock]) -> String {
-        let lockLabel = candidates.map(\.name).joined(separator: " or ")
-        var details = "\(ordinal(place.position)) in line"
-        if let waiterAhead = place.waiterDirectlyAhead {
-            details += ", behind \(waiterAhead.client.rawValue) job \(waiterAhead.jobID)"
-        }
-        if let holder = place.firstCandidateHolder {
-            details += "; held by \(holder.summary)"
-        }
-        return "Waiting for \(lockLabel): \(details)…"
-    }
-
-    private static func ordinal(_ number: Int) -> String {
-        let suffix =
-            switch (number % 100, number % 10) {
-            case (11...13, _): "th"
-            case (_, 1): "st"
-            case (_, 2): "nd"
-            case (_, 3): "rd"
-            default: "th"
-            }
-        return "\(number)\(suffix)"
     }
 }

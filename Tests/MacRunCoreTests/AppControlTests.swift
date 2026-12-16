@@ -319,6 +319,25 @@ struct ActiveSessionResolverTests {
         #expect(error?.exitCode == 75)
     }
 
+    @Test func failsWithBusyNamingThePlaceAndCountsAsAPollWhileTheSessionWaits() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        try setState(.waiting, of: id, in: environment)
+        var status = try environment.store.readStoredStatus(id)
+        status.message = "Waiting for mac-desktop: 2nd in line, behind ci job 20261214-080000-aaaaaa…"
+        try environment.store.writeStatus(status, for: id)
+        let keeperLock = try holdSessionLock(id, in: environment)
+        defer { keeperLock.release() }
+        environment.clock.advance(by: 50)
+
+        let error = #expect(throws: CommandLineError.self) { try makeResolver(environment).resolve(id) }
+
+        let place = "Waiting for mac-desktop: 2nd in line, behind ci job 20261214-080000-aaaaaa…"
+        #expect(error == .busy("\(place); call again within 120 s to keep the place"))
+        #expect(environment.store.readLastActivity(of: id) == environment.clock.now)
+        #expect(!LockAcquisition.isHeld(environment.store.actionLock(for: id)))
+    }
+
     @Test func failsWithBusyWhileTheSessionIsStillStarting() throws {
         let environment = try SessionTestEnvironment()
         let id = try environment.createSession(target: .mac)

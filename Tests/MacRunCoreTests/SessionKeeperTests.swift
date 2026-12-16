@@ -18,6 +18,18 @@ private final class ObservedText: @unchecked Sendable {
     }
 }
 
+/// The session status a scripted reaction saw, kept for the test to assert on.
+private final class ObservedStatus: @unchecked Sendable {
+    private let stateLock = NSLock()
+    private var recorded: SessionStatus?
+
+    var value: SessionStatus? { stateLock.withLock { recorded } }
+
+    func record(_ status: SessionStatus?) {
+        stateLock.withLock { recorded = status }
+    }
+}
+
 /// Counts the keeper's one-second ticks and runs scripted reactions on chosen ticks.
 private final class TickScript: @unchecked Sendable {
     private let stateLock = NSLock()
@@ -294,34 +306,230 @@ struct SessionKeeperTests {
         #expect(environment.tools.calls.isEmpty)
     }
 
-    @Test func failsToStartNamingTheJobThatHoldsMacDesktop() throws {
+    // MARK: Waiting in the line
+
+    /// Touches the session's `activity` file on each of `ticks`, like a client that polls it.
+    private func poll(_ id: SessionID, on ticks: [Int], script: TickScript, in environment: SessionTestEnvironment) {
+        let store = environment.store
+        let clock = environment.clock
+        for tick in ticks {
+            script.on(tick: tick) { try? store.touchActivity(id, now: clock.now) }
+        }
+    }
+
+    @Test func waitsForAHeldResourceAndTakesItWhenTheHolderReleasesIt() throws {
         let environment = try SessionTestEnvironment()
         let id = try environment.createSession(target: .mac)
         let holder = LockHolder(jobID: otherJob, client: .ci, since: sessionTestStart)
         let held = try environment.holdResource(.macDesktop, as: holder)
         defer { held.release() }
+        let store = environment.store
+        let waitingStatus = ObservedStatus()
+        let script = TickScript()
+        script.on(tick: 1) { waitingStatus.record(try? store.readStoredStatus(id)) }
+        script.on(tick: 30) { held.release() }
+        script.on(tick: 40) { try? store.requestEnd(id) }
 
-        #expect(environment.makeKeeper().run(id) == 0)
+        #expect(environment.makeKeeper(onSleep: script.tick).run(id) == 0)
+
+        let seenWhileWaiting = try #require(waitingStatus.value)
+        #expect(seenWhileWaiting.state == .waiting)
+        #expect(seenWhileWaiting.message == "Waiting for mac-desktop: 1st in line; held by \(holder.summary)…")
+        #expect(seenWhileWaiting.waitingFor == ["mac-desktop"])
+        #expect(seenWhileWaiting.resource == nil)
+        let status = try finalStatus(environment, id)
+        #expect(status.resource == "mac-desktop")
+        #expect(status.waitingFor == nil)
+        #expect(status.endReason == .endedByClient)
+    }
+
+    @Test func startsTheIdleAndTimeLimitsWhenTheResourceIsTakenNotWhenTheSessionWasRequested() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let held = try environment.holdResource(
+            .macDesktop, as: LockHolder(jobID: otherJob, client: .ci, since: sessionTestStart))
+        defer { held.release() }
+        let script = TickScript()
+        poll(id, on: [40, 80], script: script, in: environment)
+        script.on(tick: 100) { held.release() }
+
+        #expect(environment.makeKeeper(onSleep: script.tick).run(id) == 0)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.endReason == .idle)
+        #expect(status.startedAt == sessionTestStart.addingTimeInterval(100))
+        #expect(status.endsAt == sessionTestStart.addingTimeInterval(1300))
+        #expect(script.ticks == 220)
+    }
+
+    @Test func staysBehindACiJobWaitingForTheSameResourceAndTakesItWhenTheJobLeavesTheLine() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let ciJobRunner = try environment.addWaitingJob(otherJob, client: .ci, waitingFor: ["mac-desktop"])
+        defer { ciJobRunner.release() }
+        let store = environment.store
+        let locks = environment.locks
+        let waitingStatus = ObservedStatus()
+        let resourceWasFree = ObservedText()
+        let script = TickScript()
+        script.on(tick: 3) {
+            waitingStatus.record(try? store.readStoredStatus(id))
+            resourceWasFree.record(LockAcquisition.isHeld(locks.lock(for: .macDesktop)) ? "held" : "free")
+        }
+        script.on(tick: 5) { try? environment.finishJob(otherJob) }
+        script.on(tick: 8) { try? store.requestEnd(id) }
+
+        _ = environment.makeKeeper(onSleep: script.tick).run(id)
+
+        #expect(resourceWasFree.value == "free")
+        #expect(waitingStatus.value?.message == "Waiting for mac-desktop: 2nd in line, behind ci job \(otherJob)…")
+        #expect(try finalStatus(environment, id).resource == "mac-desktop")
+    }
+
+    @Test func goesAfterAnAgentJobThatWasSubmittedBeforeIt() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let earlierJobRunner = try environment.addWaitingJob(
+            otherJob, submittedAt: sessionTestStart.addingTimeInterval(-10), waitingFor: ["mac-desktop"])
+        defer { earlierJobRunner.release() }
+        let script = TickScript()
+        let waitingStatus = ObservedStatus()
+        let store = environment.store
+        script.on(tick: 2) { waitingStatus.record(try? store.readStoredStatus(id)) }
+        script.on(tick: 3) { try? store.requestEnd(id) }
+
+        _ = environment.makeKeeper(onSleep: script.tick).run(id)
+
+        #expect(waitingStatus.value?.message == "Waiting for mac-desktop: 2nd in line, behind agent job \(otherJob)…")
+        #expect(try finalStatus(environment, id).resource == nil)
+    }
+
+    @Test func goesBeforeAnAgentJobThatWasSubmittedAfterIt() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let laterJobRunner = try environment.addWaitingJob(
+            otherJob, submittedAt: sessionTestStart.addingTimeInterval(10), waitingFor: ["mac-desktop"])
+        defer { laterJobRunner.release() }
+        let store = environment.store
+        let script = TickScript()
+        script.on(tick: 1) { try? store.requestEnd(id) }
+
+        _ = environment.makeKeeper(onSleep: script.tick).run(id)
+
+        #expect(try finalStatus(environment, id).resource == "mac-desktop")
+    }
+
+    @Test func leavesTheLineWhenTheKeeperOfASessionAheadIsGone() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let crashedKeeper = try environment.addWaitingSession(
+            "20261214-080000-aaaaaa", submittedAt: sessionTestStart.addingTimeInterval(-10), waitingFor: ["mac-desktop"])
+        let store = environment.store
+        let script = TickScript()
+        script.on(tick: 2) { crashedKeeper.release() }
+        script.on(tick: 4) { try? store.requestEnd(id) }
+
+        _ = environment.makeKeeper(onSleep: script.tick).run(id)
+
+        #expect(try finalStatus(environment, id).resource == "mac-desktop")
+    }
+
+    @Test func givesUpItsPlaceWhenNobodyPollsForTwoMinutes() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let held = try environment.holdResource(
+            .macDesktop, as: LockHolder(jobID: otherJob, client: .ci, since: sessionTestStart))
+        defer { held.release() }
+        let script = TickScript()
+
+        #expect(environment.makeKeeper(onSleep: script.tick).run(id) == 0)
 
         let status = try finalStatus(environment, id)
         #expect(status.state == .ended)
         #expect(status.endReason == .startFailed)
-        #expect(status.message == "mac-desktop is held by \(holder.summary)")
-        #expect(status.message.contains("ci job \(otherJob) since "))
+        #expect(status.message == "Nobody polled for 120 s while waiting for mac-desktop")
+        #expect(script.ticks == 120)
         #expect(environment.tools.calls(of: "macui launch").isEmpty)
         #expect(LockAcquisition.isHeld(environment.locks.lock(for: .macDesktop)))
     }
 
-    @Test func failsToStartNamingTheSessionThatHoldsMacDesktop() throws {
+    @Test func givesUpItsPlaceAfterTwentyMinutesEvenWhenItIsPolled() throws {
         let environment = try SessionTestEnvironment()
         let id = try environment.createSession(target: .mac)
-        let holder = LockHolder(sessionID: "20261214-080000-aaaaaa", client: .agent, since: sessionTestStart)
+        let holder = LockHolder(jobID: otherJob, client: .ci, since: sessionTestStart)
         let held = try environment.holdResource(.macDesktop, as: holder)
         defer { held.release() }
+        let script = TickScript()
+        poll(id, on: Array(stride(from: 60, through: 1140, by: 60)), script: script, in: environment)
 
-        _ = environment.makeKeeper().run(id)
+        _ = environment.makeKeeper(onSleep: script.tick).run(id)
 
-        #expect(try finalStatus(environment, id).message.contains("agent session 20261214-080000-aaaaaa since "))
+        let status = try finalStatus(environment, id)
+        #expect(status.endReason == .startFailed)
+        #expect(status.message == "Gave up after 1200 s waiting for mac-desktop: held by \(holder.summary)")
+        #expect(script.ticks == 1200)
+    }
+
+    @Test func endsAsRequestedByTheClientWhileWaitingWithoutTakingTheResource() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let held = try environment.holdResource(
+            .macDesktop, as: LockHolder(jobID: otherJob, client: .ci, since: sessionTestStart))
+        defer { held.release() }
+        let store = environment.store
+        let script = TickScript()
+        script.on(tick: 3) { try? store.requestEnd(id) }
+
+        #expect(environment.makeKeeper(onSleep: script.tick).run(id) == 0)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.state == .ended)
+        #expect(status.endReason == .endedByClient)
+        #expect(status.message == "Ended by the client")
+        #expect(status.resource == nil)
+        #expect(status.waitingFor == nil)
+        #expect(environment.tools.calls(of: "macui launch").isEmpty)
+        #expect(LockAcquisition.isHeld(environment.locks.lock(for: .macDesktop)))
+    }
+
+    @Test func endsAsRequestedByTheClientOnSIGTERMWhileWaiting() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let held = try environment.holdResource(
+            .macDesktop, as: LockHolder(jobID: otherJob, client: .ci, since: sessionTestStart))
+        defer { held.release() }
+        let clock = environment.clock
+
+        _ = environment.makeKeeper(isTerminationRequested: { clock.now > sessionTestStart.addingTimeInterval(2) }).run(id)
+
+        #expect(try finalStatus(environment, id).endReason == .endedByClient)
+    }
+
+    @Test func namesBothSimulatorSlotsWhileWaitingAndTakesTheFirstOneThatIsReleased() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .ios, device: "iphone")
+        let firstHolder = LockHolder(jobID: otherJob, client: .ci, since: sessionTestStart)
+        let first = try environment.holdResource(.simSlot1, as: firstHolder)
+        let second = try environment.holdResource(
+            .simSlot2, as: LockHolder(sessionID: "20261214-080000-aaaaaa", client: .agent, since: sessionTestStart))
+        defer {
+            first.release()
+            second.release()
+        }
+        let store = environment.store
+        let waitingStatus = ObservedStatus()
+        let script = TickScript()
+        script.on(tick: 1) { waitingStatus.record(try? store.readStoredStatus(id)) }
+        script.on(tick: 3) { second.release() }
+        script.on(tick: 6) { try? store.requestEnd(id) }
+
+        _ = environment.makeKeeper(onSleep: script.tick).run(id)
+
+        #expect(
+            waitingStatus.value?.message
+                == "Waiting for sim-slot-1 or sim-slot-2: 1st in line; held by \(firstHolder.summary)…")
+        #expect(waitingStatus.value?.waitingFor == ["sim-slot-1", "sim-slot-2"])
+        #expect(try finalStatus(environment, id).resource == "sim-slot-2")
     }
 
     @Test func endsAsStartFailedWhenMacUIRefusesToLaunch() throws {
@@ -603,26 +811,6 @@ struct SessionKeeperTests {
         let status = try finalStatus(environment, id)
         #expect(status.resource == "sim-slot-2")
         #expect(status.simulator?.name == "mac-node copy sim-slot-2 session \(id)")
-    }
-
-    @Test func namesBothHoldersWhenNoSimulatorSlotIsFree() throws {
-        let environment = try SessionTestEnvironment()
-        let id = try environment.createSession(target: .ios)
-        let firstHolder = LockHolder(jobID: otherJob, client: .ci, since: sessionTestStart)
-        let secondHolder = LockHolder(sessionID: "20261214-080000-aaaaaa", client: .agent, since: sessionTestStart)
-        let first = try environment.holdResource(.simSlot1, as: firstHolder)
-        let second = try environment.holdResource(.simSlot2, as: secondHolder)
-        defer {
-            first.release()
-            second.release()
-        }
-
-        _ = environment.makeKeeper().run(id)
-
-        let status = try finalStatus(environment, id)
-        #expect(status.endReason == .startFailed)
-        #expect(status.message == "sim-slot-1 is held by \(firstHolder.summary); sim-slot-2 is held by \(secondHolder.summary)")
-        #expect(environment.tools.copyNames.isEmpty)
     }
 
     @Test func checksTheCopyInEvenWhenInstallingTheAppFails() throws {

@@ -1,29 +1,54 @@
 import Foundation
 
-/// A job that waits for one of `lockNames`. Its place in the line follows `isAhead(of:)`.
+/// A job or a UI session that waits for one of `lockNames`. Its place in the line follows `isAhead(of:)`.
 public struct LockWaiter: Sendable, Equatable, Encodable {
-    public let jobID: JobID
+    public let owner: LockHolder.Owner
     public let client: ClientKind
     public let submittedAt: Date
     public let lockNames: [String]
 
-    public init(jobID: JobID, client: ClientKind, submittedAt: Date, lockNames: [String]) {
-        self.jobID = jobID
+    public init(owner: LockHolder.Owner, client: ClientKind, submittedAt: Date, lockNames: [String]) {
+        self.owner = owner
         self.client = client
         self.submittedAt = submittedAt
         self.lockNames = lockNames
     }
 
-    /// CI jobs go before agent jobs; within a client the earlier submission goes first, then the smaller job id.
+    /// CI waiters go before agent waiters; within a client the earlier submission goes first, then the smaller id.
     public func isAhead(of other: LockWaiter) -> Bool {
         if client != other.client { return client == .ci }
         if submittedAt != other.submittedAt { return submittedAt < other.submittedAt }
-        return jobID < other.jobID
+        return ownerID < other.ownerID
     }
 
-    /// The form `status` reports: the lock names are left out.
+    /// For messages, e.g. "ci job 20261214-093000-a1b2c3" or "agent session 20261214-093000-d4e5f6".
+    public var summary: String {
+        switch owner {
+        case .job(let id): "\(client.rawValue) job \(id)"
+        case .session(let id): "\(client.rawValue) session \(id)"
+        }
+    }
+
+    var ownerID: String {
+        switch owner {
+        case .job(let id), .session(let id): id
+        }
+    }
+
+    /// The form `status` reports, like a lock holder: `job_id` or `session_id`, and the lock names left out.
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch owner {
+        case .job(let id): try container.encode(id, forKey: .jobID)
+        case .session(let id): try container.encode(id, forKey: .sessionID)
+        }
+        try container.encode(client, forKey: .client)
+        try container.encode(submittedAt, forKey: .submittedAt)
+    }
+
     private enum CodingKeys: String, CodingKey {
         case jobID = "job_id"
+        case sessionID = "session_id"
         case client
         case submittedAt = "submitted_at"
     }
@@ -35,40 +60,106 @@ public struct WaitingPlace: Sendable, Equatable {
     public let position: Int
     public let waiterDirectlyAhead: LockWaiter?
     public let firstCandidateHolder: LockHolder?
+
+    /// For example "Waiting for mac-desktop: 2nd in line, behind ci job 2026…; held by agent job 2026… since 21:27…".
+    func waitingMessage(for candidates: [NamedLock]) -> String {
+        var details = "\(Self.ordinal(position)) in line"
+        if let waiterAhead = waiterDirectlyAhead {
+            details += ", behind \(waiterAhead.summary)"
+        }
+        if let holder = firstCandidateHolder {
+            details += "; held by \(holder.summary)"
+        }
+        return "Waiting for \(NamedLock.label(of: candidates)): \(details)…"
+    }
+
+    private static func ordinal(_ number: Int) -> String {
+        let suffix =
+            switch (number % 100, number % 10) {
+            case (11...13, _): "th"
+            case (_, 1): "st"
+            case (_, 2): "nd"
+            case (_, 3): "rd"
+            default: "th"
+            }
+        return "\(number)\(suffix)"
+    }
 }
 
-/// The jobs waiting for locks, in the order in which they may take them. A job is in the line while its
-/// status is `waiting_for_lock` and its runner is alive, so a crashed or finished waiter leaves it by itself.
-public struct LockLine: Sendable {
-    private let store: JobStore
+extension NamedLock {
+    /// The names of `candidates` joined for a message, e.g. "sim-slot-1 or sim-slot-2".
+    static func label(of candidates: [NamedLock]) -> String {
+        candidates.map(\.name).joined(separator: " or ")
+    }
+}
+
+/// The jobs and UI sessions waiting for locks, in the order in which they may take them. A waiter is in the
+/// line while its status says it waits and its runner or keeper is alive, so a crashed or finished one
+/// leaves it by itself.
+struct LockLine: Sendable {
+    private let jobs: JobStore
+    private let sessions: SessionStore
     private let now: @Sendable () -> Date
 
-    public init(store: JobStore, now: @escaping @Sendable () -> Date) {
-        self.store = store
+    init(jobs: JobStore, sessions: SessionStore, now: @escaping @Sendable () -> Date) {
+        self.jobs = jobs
+        self.sessions = sessions
         self.now = now
     }
 
     /// The live waiters whose candidate locks include one of `lockNames`, first in line first.
-    public func readWaiters(for lockNames: [String]) throws -> [LockWaiter] {
+    func readWaiters(for lockNames: [String]) throws -> [LockWaiter] {
+        let waiters = try readJobWaiters(for: lockNames) + readSessionWaiters(for: lockNames)
+        return waiters.sorted { $0.isAhead(of: $1) }
+    }
+
+    private func readJobWaiters(for lockNames: [String]) throws -> [LockWaiter] {
         var waiters: [LockWaiter] = []
-        for id in try store.listJobIDs() {
+        for id in try jobs.listJobIDs() {
             do {
-                let status = try store.readStatus(id, now: now())
-                guard status.state == .waitingForLock, let waitedNames = status.waitingFor else { continue }
-                guard !Set(waitedNames).isDisjoint(with: lockNames) else { continue }
-                let request = try store.readRequest(id)
+                let status = try jobs.readStatus(id, now: now())
+                guard status.state == .waitingForLock, let waitedNames = status.waitingFor,
+                    Self.isWaiting(for: lockNames, waitedNames)
+                else { continue }
+                let request = try jobs.readRequest(id)
                 waiters.append(
-                    LockWaiter(jobID: id, client: request.client, submittedAt: request.submittedAt, lockNames: waitedNames))
+                    LockWaiter(
+                        owner: .job(id: id.rawValue), client: request.client, submittedAt: request.submittedAt,
+                        lockNames: waitedNames))
             } catch JobStoreError.notFound {
                 continue  // A job being created has its directory before its files.
             }
         }
-        return waiters.sorted { $0.isAhead(of: $1) }
+        return waiters
+    }
+
+    private func readSessionWaiters(for lockNames: [String]) throws -> [LockWaiter] {
+        var waiters: [LockWaiter] = []
+        for id in try sessions.listSessionIDs() {
+            do {
+                let status = try sessions.readStatus(id, now: now())
+                guard status.state == .waiting, let waitedNames = status.waitingFor,
+                    Self.isWaiting(for: lockNames, waitedNames)
+                else { continue }
+                let request = try sessions.readRequest(id)
+                waiters.append(
+                    LockWaiter(
+                        owner: .session(id: id.rawValue), client: request.client, submittedAt: request.submittedAt,
+                        lockNames: waitedNames))
+            } catch SessionStoreError.notFound {
+                continue  // A session being created has its directory before its files.
+            }
+        }
+        return waiters
+    }
+
+    private static func isWaiting(for lockNames: [String], _ waitedNames: [String]) -> Bool {
+        !Set(waitedNames).isDisjoint(with: lockNames)
     }
 
     /// Like `LockAcquisition.acquireFirst`, but `waiter` tries a lock only on its turn: when nobody is ahead of it,
     /// or when fewer waiters are ahead than candidates are free (the second in line may take the second free sim slot).
-    public func acquire(
+    func acquire(
         _ candidates: [NamedLock],
         as waiter: LockWaiter,
         holder: LockHolder,

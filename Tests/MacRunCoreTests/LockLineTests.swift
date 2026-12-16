@@ -12,60 +12,51 @@ private func makeJobID(_ rawValue: String) throws -> JobID {
 
 private func makeWaiter(
     _ rawJobID: String = someJobID, client: ClientKind = .agent, submittedAt: Date = submittedAt
-) throws -> LockWaiter {
-    LockWaiter(jobID: try makeJobID(rawJobID), client: client, submittedAt: submittedAt, lockNames: ["build"])
+) -> LockWaiter {
+    LockWaiter(owner: .job(id: rawJobID), client: client, submittedAt: submittedAt, lockNames: ["build"])
 }
 
 private struct LineFixture {
-    let root: URL
-    let store: JobStore
-    let locks: LockTable
+    let environment: SessionTestEnvironment
     let line: LockLine
 
+    var locks: LockTable { environment.locks }
+
     init() throws {
-        root = try makeTemporaryDirectory()
-        let paths = makeTestPaths(root: root)
-        store = JobStore(paths: paths)
-        locks = LockTable(paths: paths)
-        line = LockLine(store: store, now: { submittedAt + 60 })
+        environment = try SessionTestEnvironment()
+        line = LockLine(jobs: environment.jobs, sessions: environment.store, now: { submittedAt + 60 })
     }
 
     func remove() {
-        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.removeItem(at: environment.root)
     }
 
-    /// A job as the runner leaves it while it waits; the returned lock is its live runner.
     func addWaitingJob(
         _ rawJobID: String, client: ClientKind = .agent, submittedAt: Date = submittedAt, waitingFor: [String]
     ) throws -> HeldLock {
-        let id = try makeJobID(rawJobID)
-        let request = JobRequest(
-            workspaceID: "0123456789abcdef", action: .test, platform: .macos, kind: .unit, subdir: nil,
-            workspaceFile: nil, project: nil, scheme: nil, device: nil, only: [], includePerformance: false,
-            client: client, lockWaitSeconds: 600, submittedAt: submittedAt)
-        try FileManager.default.createDirectory(at: store.files(for: id).directory, withIntermediateDirectories: true)
-        try ContractJSON.write(request, to: store.files(for: id).request)
-        try store.writeStatus(
-            JobStatus(state: .waitingForLock, message: "Waiting", updatedAt: submittedAt, waitingFor: waitingFor), for: id)
-        return try #require(try LockAcquisition.tryAcquire(store.runnerLock(for: id), holder: nil))
+        try environment.addWaitingJob(rawJobID, client: client, submittedAt: submittedAt, waitingFor: waitingFor)
+    }
+
+    func addWaitingSession(
+        _ rawSessionID: String, client: ClientKind = .agent, submittedAt: Date = submittedAt, waitingFor: [String]
+    ) throws -> HeldLock {
+        try environment.addWaitingSession(
+            rawSessionID, client: client, submittedAt: submittedAt, waitingFor: waitingFor)
     }
 
     func finishJob(_ rawJobID: String) throws {
-        try store.writeStatus(
-            JobStatus(
-                state: .finished, message: "Done", updatedAt: submittedAt, outcome: .passed, exitCode: 0),
-            for: try makeJobID(rawJobID))
+        try environment.finishJob(rawJobID)
     }
 
     func readWaiterIDs(for lockNames: [String]) throws -> [String] {
-        try line.readWaiters(for: lockNames).map(\.jobID.rawValue)
+        try line.readWaiters(for: lockNames).map(\.ownerID)
     }
 
     /// Tries to take the locks as `waiter` with a short budget; nil when the budget ran out.
     func tryAcquiring(_ candidates: [NamedLock], as waiter: LockWaiter) throws -> HeldLock? {
         do {
             return try line.acquire(
-                candidates, as: waiter, holder: LockHolder(jobID: waiter.jobID.rawValue, client: waiter.client, since: submittedAt),
+                candidates, as: waiter, holder: LockHolder(jobID: waiter.ownerID, client: waiter.client, since: submittedAt),
                 deadline: Date().addingTimeInterval(0.4), pollInterval: 0.05, onWaiting: { _ in })
         } catch LockError.timedOut {
             return nil
@@ -75,31 +66,31 @@ private struct LineFixture {
 
 @Suite struct LockLineOrderTests {
     @Test func theEarlierSubmissionGoesFirst() throws {
-        let earlier = try makeWaiter(submittedAt: submittedAt)
-        let later = try makeWaiter("20231114-221320-000000", submittedAt: submittedAt + 1)
+        let earlier = makeWaiter(submittedAt: submittedAt)
+        let later = makeWaiter("20231114-221320-000000", submittedAt: submittedAt + 1)
 
         #expect(earlier.isAhead(of: later))
         #expect(!later.isAhead(of: earlier))
     }
 
     @Test func aCiJobGoesBeforeAnEarlierAgentJob() throws {
-        let earlierAgent = try makeWaiter(client: .agent, submittedAt: submittedAt)
-        let laterCi = try makeWaiter(client: .ci, submittedAt: submittedAt + 100)
+        let earlierAgent = makeWaiter(client: .agent, submittedAt: submittedAt)
+        let laterCi = makeWaiter(client: .ci, submittedAt: submittedAt + 100)
 
         #expect(laterCi.isAhead(of: earlierAgent))
         #expect(!earlierAgent.isAhead(of: laterCi))
     }
 
     @Test func theJobIDBreaksATieInSubmissionTime() throws {
-        let smallerID = try makeWaiter("20231114-221320-aaaaaa")
-        let largerID = try makeWaiter("20231114-221320-bbbbbb")
+        let smallerID = makeWaiter("20231114-221320-aaaaaa")
+        let largerID = makeWaiter("20231114-221320-bbbbbb")
 
         #expect(smallerID.isAhead(of: largerID))
         #expect(!largerID.isAhead(of: smallerID))
     }
 
     @Test func aWaiterIsNotAheadOfItself() throws {
-        let waiter = try makeWaiter()
+        let waiter = makeWaiter()
 
         #expect(!waiter.isAhead(of: waiter))
     }
@@ -161,9 +152,93 @@ private struct LineFixture {
         defer { runner.release() }
         let id = try makeJobID("20231114-221320-aaaaaa")
 
-        try fixture.store.writeStatus(JobStatus(state: .building, message: "Building", updatedAt: submittedAt), for: id)
+        try fixture.environment.jobs.writeStatus(JobStatus(state: .building, message: "Building", updatedAt: submittedAt), for: id)
 
         #expect(try fixture.readWaiterIDs(for: ["build"]).isEmpty)
+    }
+}
+
+@Suite struct LockLineSessionTests {
+    @Test func aSessionIsOrderedWithJobsByClientThenTime() throws {
+        let fixture = try LineFixture()
+        defer { fixture.remove() }
+        let earlierJob = try fixture.addWaitingJob("20231114-221320-aaaaaa", submittedAt: submittedAt, waitingFor: ["mac-desktop"])
+        let session = try fixture.addWaitingSession("20231114-221320-bbbbbb", submittedAt: submittedAt + 5, waitingFor: ["mac-desktop"])
+        let laterCiJob = try fixture.addWaitingJob(
+            "20231114-221320-cccccc", client: .ci, submittedAt: submittedAt + 9, waitingFor: ["mac-desktop"])
+        defer { [earlierJob, session, laterCiJob].forEach { $0.release() } }
+
+        let waiters = try fixture.line.readWaiters(for: ["mac-desktop"])
+
+        #expect(
+            waiters.map(\.owner)
+                == [
+                    .job(id: "20231114-221320-cccccc"), .job(id: "20231114-221320-aaaaaa"),
+                    .session(id: "20231114-221320-bbbbbb"),
+                ])
+    }
+
+    @Test func readWaitersLeavesOutASessionWhoseKeeperIsGone() throws {
+        let fixture = try LineFixture()
+        defer { fixture.remove() }
+        let crashedKeeper = try fixture.addWaitingSession("20231114-221320-aaaaaa", waitingFor: ["mac-desktop"])
+
+        crashedKeeper.release()
+
+        #expect(try fixture.readWaiterIDs(for: ["mac-desktop"]).isEmpty)
+    }
+
+    @Test func readWaitersLeavesOutASessionThatIsNotWaiting() throws {
+        let fixture = try LineFixture()
+        defer { fixture.remove() }
+        let keeper = try fixture.addWaitingSession("20231114-221320-aaaaaa", waitingFor: ["mac-desktop"])
+        defer { keeper.release() }
+        let id = try #require(SessionID(validating: "20231114-221320-aaaaaa"))
+        var status = try fixture.environment.store.readStoredStatus(id)
+
+        status.state = .starting
+        status.waitingFor = nil
+        try fixture.environment.store.writeStatus(status, for: id)
+
+        #expect(try fixture.readWaiterIDs(for: ["mac-desktop"]).isEmpty)
+    }
+
+    @Test func aJobWaitsBehindALiveSessionAhead() throws {
+        let fixture = try LineFixture()
+        defer { fixture.remove() }
+        let desktop = fixture.locks.lock(for: .macDesktop)
+        let keeperAhead = try fixture.addWaitingSession("20231114-221320-aaaaaa", waitingFor: ["mac-desktop"])
+        defer { keeperAhead.release() }
+        let jobBehind = makeWaiter("20231114-221320-bbbbbb", submittedAt: submittedAt + 1)
+
+        #expect(try fixture.tryAcquiring([desktop], as: jobBehind) == nil)
+    }
+
+    @Test func waitersAreEncodedWithAJobIDOrASessionID() throws {
+        let jobWaiter = makeWaiter("20231114-221320-aaaaaa")
+        let sessionWaiter = LockWaiter(
+            owner: .session(id: "20231114-221320-bbbbbb"), client: .ci, submittedAt: submittedAt, lockNames: ["mac-desktop"])
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+
+        let jobJSON = try #require(JSONSerialization.jsonObject(with: encoder.encode(jobWaiter)) as? [String: Any])
+        let sessionJSON = try #require(JSONSerialization.jsonObject(with: encoder.encode(sessionWaiter)) as? [String: Any])
+
+        #expect(jobJSON["job_id"] as? String == "20231114-221320-aaaaaa")
+        #expect(jobJSON["session_id"] == nil)
+        #expect(sessionJSON["session_id"] as? String == "20231114-221320-bbbbbb")
+        #expect(sessionJSON["job_id"] == nil)
+        #expect(sessionJSON["client"] as? String == "ci")
+        #expect(sessionJSON["submitted_at"] as? String == "2023-11-14T22:13:20Z")
+        #expect(sessionJSON["lock_names"] == nil)
+    }
+
+    @Test func aWaiterNamesItsKindInTheSummary() throws {
+        let sessionWaiter = LockWaiter(
+            owner: .session(id: "20231114-221320-bbbbbb"), client: .agent, submittedAt: submittedAt, lockNames: [])
+
+        #expect(sessionWaiter.summary == "agent session 20231114-221320-bbbbbb")
+        #expect(makeWaiter("20231114-221320-aaaaaa", client: .ci).summary == "ci job 20231114-221320-aaaaaa")
     }
 }
 
@@ -174,7 +249,7 @@ private struct LineFixture {
         let build = fixture.locks.lock(for: .build)
         let runnerAhead = try fixture.addWaitingJob("20231114-221320-aaaaaa", waitingFor: ["build"])
         defer { runnerAhead.release() }
-        let waiterBehind = try makeWaiter("20231114-221320-bbbbbb", submittedAt: submittedAt + 1)
+        let waiterBehind = makeWaiter("20231114-221320-bbbbbb", submittedAt: submittedAt + 1)
 
         #expect(try fixture.tryAcquiring([build], as: waiterBehind) == nil)
         #expect(!LockAcquisition.isHeld(build))
@@ -186,7 +261,7 @@ private struct LineFixture {
         let build = fixture.locks.lock(for: .build)
         let runnerAhead = try fixture.addWaitingJob("20231114-221320-aaaaaa", waitingFor: ["build"])
         defer { runnerAhead.release() }
-        let waiterBehind = try makeWaiter("20231114-221320-bbbbbb", submittedAt: submittedAt + 1)
+        let waiterBehind = makeWaiter("20231114-221320-bbbbbb", submittedAt: submittedAt + 1)
 
         try fixture.finishJob("20231114-221320-aaaaaa")
 
@@ -198,7 +273,7 @@ private struct LineFixture {
         defer { fixture.remove() }
         let build = fixture.locks.lock(for: .build)
         let runnerAhead = try fixture.addWaitingJob("20231114-221320-aaaaaa", waitingFor: ["build"])
-        let waiterBehind = try makeWaiter("20231114-221320-bbbbbb", submittedAt: submittedAt + 1)
+        let waiterBehind = makeWaiter("20231114-221320-bbbbbb", submittedAt: submittedAt + 1)
 
         runnerAhead.release()
 
@@ -211,7 +286,7 @@ private struct LineFixture {
         let build = fixture.locks.lock(for: .build)
         let agentRunner = try fixture.addWaitingJob("20231114-221320-aaaaaa", waitingFor: ["build"])
         defer { agentRunner.release() }
-        let ciWaiter = try makeWaiter("20231114-221320-bbbbbb", client: .ci, submittedAt: submittedAt + 50)
+        let ciWaiter = makeWaiter("20231114-221320-bbbbbb", client: .ci, submittedAt: submittedAt + 50)
 
         #expect(try fixture.tryAcquiring([build], as: ciWaiter) != nil)
     }
@@ -222,7 +297,7 @@ private struct LineFixture {
         let slots = Resource.simSlots.map { fixture.locks.lock(for: $0) }
         let runnerAhead = try fixture.addWaitingJob("20231114-221320-aaaaaa", waitingFor: slots.map(\.name))
         defer { runnerAhead.release() }
-        let secondInLine = try makeWaiter("20231114-221320-bbbbbb", submittedAt: submittedAt + 1)
+        let secondInLine = makeWaiter("20231114-221320-bbbbbb", submittedAt: submittedAt + 1)
 
         let held = try #require(try fixture.tryAcquiring(slots, as: secondInLine))
 
@@ -237,7 +312,7 @@ private struct LineFixture {
         defer { runnerAhead.release() }
         let busySlot = try #require(try LockAcquisition.tryAcquire(slots[0], holder: nil))
         defer { busySlot.release() }
-        let secondInLine = try makeWaiter("20231114-221320-bbbbbb", submittedAt: submittedAt + 1)
+        let secondInLine = makeWaiter("20231114-221320-bbbbbb", submittedAt: submittedAt + 1)
 
         #expect(try fixture.tryAcquiring(slots, as: secondInLine) == nil)
         #expect(!LockAcquisition.isHeld(slots[1]))
@@ -250,14 +325,14 @@ private struct LineFixture {
         let firstRunner = try fixture.addWaitingJob("20231114-221320-aaaaaa", waitingFor: ["build"])
         let secondRunner = try fixture.addWaitingJob("20231114-221320-bbbbbb", submittedAt: submittedAt + 1, waitingFor: ["build"])
         defer { [firstRunner, secondRunner].forEach { $0.release() } }
-        let thirdInLine = try makeWaiter("20231114-221320-cccccc", submittedAt: submittedAt + 2)
+        let thirdInLine = makeWaiter("20231114-221320-cccccc", submittedAt: submittedAt + 2)
         var reportedPlace: WaitingPlace?
 
         _ = try? fixture.line.acquire(
-            [build], as: thirdInLine, holder: LockHolder(jobID: thirdInLine.jobID.rawValue, client: .agent, since: submittedAt),
+            [build], as: thirdInLine, holder: LockHolder(jobID: thirdInLine.ownerID, client: .agent, since: submittedAt),
             deadline: Date().addingTimeInterval(0.2), pollInterval: 0.05, onWaiting: { reportedPlace = $0 })
 
         #expect(reportedPlace?.position == 3)
-        #expect(reportedPlace?.waiterDirectlyAhead?.jobID.rawValue == "20231114-221320-bbbbbb")
+        #expect(reportedPlace?.waiterDirectlyAhead?.ownerID == "20231114-221320-bbbbbb")
     }
 }
