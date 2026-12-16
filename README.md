@@ -188,6 +188,8 @@ Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait l
 
 `ci/mac-app.yml` is the workflow template for a client repo. Its steps queue their jobs in the same `mac-run` queue as the agents.
 
+What runs on which event, on each platform leg: the UI tests run on push to main, on ready pull requests and on manual dispatch; the package tests (macOS leg only) run on push to main, on the nightly schedule and on manual dispatch; the plain build runs only on the nightly schedule, as the clean build, because the UI test step already builds the app with `build-for-testing`. Draft pull requests run nothing.
+
 The runners must live on the internal disk, in `/Users/builder/actions-runner` and `/Users/builder/actions-runner-2` (further instances: `-3` and so on), not in `/Volumes/Build`. Each is a launchd agent, and macOS privacy protection stops launchd processes from touching the removable volume `/Volumes/Build` while nobody can answer the prompt, so a step that ran `mac-run` or rsync into the volume as a child of the runner would be blocked. Processes started by `sshd` have the access, which is why agents' calls work. So every step reaches the Mac the way the VM does: `ssh mac-node-local mac-run <subcommand> ...`, and rsync over the same alias into the workspace's `src/` with the same options and skip list as the VM client. `mac-node-dispatch` applies its allowlist to these calls, and the runner's key can do nothing else.
 
 `sudo install/mac.sh authorize-runner` sets this up once per Mac, not per runner: every runner runs as builder, so all of them share the key and the alias. It does:
