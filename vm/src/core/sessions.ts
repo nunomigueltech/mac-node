@@ -156,7 +156,7 @@ function describeStartMessage(session: SessionStateResult): string {
     case "starting":
       return `${session.message}. Call screenshot shortly to see the app.`;
     case "waiting":
-      return `Session ${session.session_id} is waiting in line: ${session.message} Run \`mac-test wait-session ${session.session_id}\` as a background command: it keeps the place and exits 0 when the session is active; then call screenshot. Without a background command, any call with this session_id within 120 s also keeps the place.`;
+      return `Session ${session.session_id} is waiting in line: ${session.message} Run \`mac-test wait-session ${session.session_id}\` as a background command; when it exits 0, call screenshot.`;
     default:
       return session.message;
   }

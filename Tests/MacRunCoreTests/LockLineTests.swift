@@ -24,7 +24,7 @@ private struct LineFixture {
 
     init() throws {
         environment = try SessionTestEnvironment()
-        line = LockLine(jobs: environment.jobs, sessions: environment.store, now: { submittedAt + 60 })
+        line = LockLine(paths: environment.paths, now: { submittedAt + 60 })
     }
 
     func remove() {
@@ -49,14 +49,14 @@ private struct LineFixture {
     }
 
     func readWaiterIDs(for lockNames: [String]) throws -> [String] {
-        try line.readWaiters(for: lockNames).map(\.ownerID)
+        try line.readWaiters(for: lockNames).map(\.owner.id)
     }
 
     /// Tries to take the locks as `waiter` with a short budget; nil when the budget ran out.
     func tryAcquiring(_ candidates: [NamedLock], as waiter: LockWaiter) throws -> HeldLock? {
         do {
             return try line.acquire(
-                candidates, as: waiter, holder: LockHolder(jobID: waiter.ownerID, client: waiter.client, since: submittedAt),
+                candidates, as: waiter, holder: LockHolder(jobID: waiter.owner.id, client: waiter.client, since: submittedAt),
                 deadline: Date().addingTimeInterval(0.4), pollInterval: 0.05, onWaiting: { _ in })
         } catch LockError.timedOut {
             return nil
@@ -329,10 +329,10 @@ private struct LineFixture {
         var reportedPlace: WaitingPlace?
 
         _ = try? fixture.line.acquire(
-            [build], as: thirdInLine, holder: LockHolder(jobID: thirdInLine.ownerID, client: .agent, since: submittedAt),
+            [build], as: thirdInLine, holder: LockHolder(jobID: thirdInLine.owner.id, client: .agent, since: submittedAt),
             deadline: Date().addingTimeInterval(0.2), pollInterval: 0.05, onWaiting: { reportedPlace = $0 })
 
         #expect(reportedPlace?.position == 3)
-        #expect(reportedPlace?.waiterDirectlyAhead?.ownerID == "20231114-221320-bbbbbb")
+        #expect(reportedPlace?.waiterDirectlyAhead?.owner.id == "20231114-221320-bbbbbb")
     }
 }

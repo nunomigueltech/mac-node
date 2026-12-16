@@ -399,49 +399,30 @@ function formatBytes(bytes: number): string {
  * An unreachable Mac counts as busy until the timeout; the exit code then says which of the two the last check saw.
  */
 async function waitUntilSessionCouldStart(target: SessionTarget, timeoutSeconds: number, io: CliIo): Promise<number> {
-  const { node } = io;
-  const deadlineMs = node.now() + timeoutSeconds * 1000;
   let lastHoldersLine = "";
-  let unreachableReason: string | undefined;
-
-  while (true) {
-    try {
-      const resources = findSessionResources(await readMacStatus(node), target);
-      unreachableReason = undefined;
-      const freeResource = resources.find((resource) => resource.holder === null && (resource.waiting ?? []).length === 0);
-      if (freeResource !== undefined) {
-        io.out(`${freeResource.name} is free`);
-        return 0;
-      }
-      const holdersLine = resources.map(describeResource).join("; ");
-      if (holdersLine !== lastHoldersLine) {
-        lastHoldersLine = holdersLine;
-        io.out(`${formatLocalTime(node.now())} ${holdersLine}`);
-      }
-    } catch (error) {
-      if (!(error instanceof MacUnreachableError)) {
-        throw error;
-      }
-      if (unreachableReason === undefined) {
-        io.err(`Mac unreachable (${error.reason}), retrying`);
-      }
-      unreachableReason = error.reason;
-    }
-
-    const millisecondsLeft = deadlineMs - node.now();
-    if (millisecondsLeft <= 0) {
-      if (unreachableReason !== undefined) {
-        io.err(describeUnreachableAtTimeout(unreachableReason, "mac-test wait-free"));
-        return exitCodeUnreachable;
-      }
-      io.err(`Still busy after ${timeoutSeconds} s`);
-      return exitCodeBusy;
-    }
-    const pause = node.sleep(Math.min(waitFreePollIntervalMs, millisecondsLeft));
-    if ((await raceInterrupt(pause, io.interrupted)) === interrupted) {
-      return exitCodeInterrupted;
-    }
-  }
+  return pollMac(
+    {
+      timeoutSeconds,
+      pauseMs: waitFreePollIntervalMs,
+      rerunCommand: "mac-test wait-free",
+      timeoutMessage: `Still busy after ${timeoutSeconds} s`,
+      check: async () => {
+        const resources = findSessionResources(await readMacStatus(io.node), target);
+        const freeResource = resources.find((resource) => resource.holder === null && (resource.waiting ?? []).length === 0);
+        if (freeResource !== undefined) {
+          io.out(`${freeResource.name} is free`);
+          return 0;
+        }
+        const holdersLine = resources.map(describeResource).join("; ");
+        if (holdersLine !== lastHoldersLine) {
+          lastHoldersLine = holdersLine;
+          io.out(`${formatLocalTime(io.node.now())} ${holdersLine}`);
+        }
+        return undefined;
+      },
+    },
+    io,
+  );
 }
 
 /**
@@ -450,30 +431,62 @@ async function waitUntilSessionCouldStart(target: SessionTarget, timeoutSeconds:
  */
 async function waitUntilSessionActive(sessionId: string, timeoutSeconds: number, io: CliIo): Promise<number> {
   requireSessionId(sessionId);
-  const { node } = io;
-  const deadlineMs = node.now() + timeoutSeconds * 1000;
   let lastReport = "";
+  return pollMac(
+    {
+      timeoutSeconds,
+      pauseMs: waitSessionPauseMs,
+      rerunCommand: `mac-test wait-session ${sessionId}`,
+      timeoutMessage: `Session ${sessionId} is still not active after ${timeoutSeconds} s`,
+      check: async () => {
+        const answer = await raceInterrupt(io.node.macRun.session(sessionId, waitSessionPollSeconds), io.interrupted);
+        if (answer === interrupted) {
+          return exitCodeInterrupted;
+        }
+        if (answer.state === "active") {
+          io.out(`Session ${sessionId} is active`);
+          return 0;
+        }
+        if (answer.state === "ended") {
+          io.err(`Session ${sessionId} ended (${answer.end_reason ?? "unknown reason"}): ${answer.message}`);
+          return exitCodeInternal;
+        }
+        const report = `${answer.state}: ${answer.message}`;
+        if (report !== lastReport) {
+          lastReport = report;
+          io.out(`${formatLocalTime(io.node.now())} ${report}`);
+        }
+        return undefined;
+      },
+    },
+    io,
+  );
+}
+
+interface MacPoll {
+  timeoutSeconds: number;
+  /** The longest pause between two checks. */
+  pauseMs: number;
+  /** What the agent runs again when the Mac stays unreachable until the timeout. */
+  rerunCommand: string;
+  /** The last line when the timeout passes while the Mac was reachable. */
+  timeoutMessage: string;
+  /** One look at the Mac: the exit code once the command is done, undefined to go on. */
+  check: () => Promise<number | undefined>;
+}
+
+/** Runs `check` until it gives an exit code or the timeout passes; an unreachable Mac is retried until then. */
+async function pollMac(poll: MacPoll, io: CliIo): Promise<number> {
+  const { node } = io;
+  const deadlineMs = node.now() + poll.timeoutSeconds * 1000;
   let unreachableReason: string | undefined;
 
   while (true) {
     try {
-      const answer = await raceInterrupt(node.macRun.session(sessionId, waitSessionPollSeconds), io.interrupted);
-      if (answer === interrupted) {
-        return exitCodeInterrupted;
-      }
+      const exitCode = await poll.check();
       unreachableReason = undefined;
-      if (answer.state === "active") {
-        io.out(`Session ${sessionId} is active`);
-        return 0;
-      }
-      if (answer.state === "ended") {
-        io.err(`Session ${sessionId} ended (${answer.end_reason ?? "unknown reason"}): ${answer.message}`);
-        return exitCodeInternal;
-      }
-      const report = `${answer.state}: ${answer.message}`;
-      if (report !== lastReport) {
-        lastReport = report;
-        io.out(`${formatLocalTime(node.now())} ${report}`);
+      if (exitCode !== undefined) {
+        return exitCode;
       }
     } catch (error) {
       if (!(error instanceof MacUnreachableError)) {
@@ -488,13 +501,13 @@ async function waitUntilSessionActive(sessionId: string, timeoutSeconds: number,
     const millisecondsLeft = deadlineMs - node.now();
     if (millisecondsLeft <= 0) {
       if (unreachableReason !== undefined) {
-        io.err(describeUnreachableAtTimeout(unreachableReason, `mac-test wait-session ${sessionId}`));
+        io.err(describeUnreachableAtTimeout(unreachableReason, poll.rerunCommand));
         return exitCodeUnreachable;
       }
-      io.err(`Session ${sessionId} is still not active after ${timeoutSeconds} s`);
+      io.err(poll.timeoutMessage);
       return exitCodeBusy;
     }
-    if ((await raceInterrupt(node.sleep(Math.min(waitSessionPauseMs, millisecondsLeft)), io.interrupted)) === interrupted) {
+    if ((await raceInterrupt(node.sleep(Math.min(poll.pauseMs, millisecondsLeft)), io.interrupted)) === interrupted) {
       return exitCodeInterrupted;
     }
   }

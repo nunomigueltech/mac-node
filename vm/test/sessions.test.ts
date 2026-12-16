@@ -81,8 +81,7 @@ describe("startSession", () => {
     assert.equal(started.state, "waiting");
     assert.equal(started.screenshot, undefined);
     assert.ok(started.message.startsWith(`Session ${sessionId} is waiting in line: ${place} `));
-    assert.match(started.message, new RegExp(`Run \`mac-test wait-session ${sessionId}\` as a background command`));
-    assert.match(started.message, /any call with this session_id within 120 s also keeps the place/);
+    assert.ok(started.message.endsWith(`Run \`mac-test wait-session ${sessionId}\` as a background command; when it exits 0, call screenshot.`));
     assert.ok(fake.calls.every((words) => words[0] !== "ui"));
   });
 

@@ -494,7 +494,7 @@ final class JobExecution {
             owner: .job(id: id.rawValue), client: request.client, submittedAt: request.submittedAt, lockNames: candidates.map(\.name))
         defer { forgetWaitingReports() }
 
-        return try LockLine(jobs: store, sessions: SessionStore(paths: paths), now: now).acquire(
+        return try LockLine(paths: paths, now: now).acquire(
             candidates,
             as: waiter,
             holder: holder,

@@ -14,6 +14,20 @@ public struct LockHolder: Codable, Sendable, Equatable {
     public enum Owner: Sendable, Equatable {
         case job(id: String)
         case session(id: String)
+
+        public var id: String {
+            switch self {
+            case .job(let id), .session(let id): id
+            }
+        }
+
+        /// "job" or "session", for messages.
+        public var kind: String {
+            switch self {
+            case .job: "job"
+            case .session: "session"
+            }
+        }
     }
 
     public let owner: Owner
@@ -65,13 +79,7 @@ public struct LockHolder: Codable, Sendable, Equatable {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = .current
         formatter.dateFormat = "HH:mm"
-        let ownerKind: String
-        let ownerID: String
-        switch owner {
-        case .job(let id): (ownerKind, ownerID) = ("job", id)
-        case .session(let id): (ownerKind, ownerID) = ("session", id)
-        }
-        return "\(client.rawValue) \(ownerKind) \(ownerID) since \(formatter.string(from: since))"
+        return "\(client.rawValue) \(owner.kind) \(owner.id) since \(formatter.string(from: since))"
     }
 
     private enum CodingKeys: String, CodingKey {

@@ -26,8 +26,9 @@ struct ActiveSession {
     }
 }
 
-/// Turns a session id into an `ActiveSession` for one action: waits for a starting session, refuses a
-/// waiting one (counting the call as a poll that keeps its place), refuses an ended one, serialises actions on `action.lock` and counts the call as activity.
+/// Turns a session id into an `ActiveSession` for one action: waits for a starting session, refuses a waiting
+/// one (the call is a poll that keeps its place), refuses an ended one, serialises actions on `action.lock` and
+/// counts the call as activity.
 struct ActiveSessionResolver {
     let store: SessionStore
     let clock: @Sendable () -> Date
@@ -36,8 +37,8 @@ struct ActiveSessionResolver {
     var pollSeconds: TimeInterval = 0.5
 
     /// Throws `.busy` (exit 75) at once while the session waits for its resource, while it is still starting after
-    /// `startWaitSeconds`, or while another
-    /// action holds `action.lock` past `actionLockWaitSeconds`; `.invalidInput` (exit 65) for an ended session.
+    /// `startWaitSeconds`, or while another action holds `action.lock` past `actionLockWaitSeconds`;
+    /// `.invalidInput` (exit 65) for an ended session.
     func resolve(_ id: SessionID) throws -> ActiveSession {
         try waitUntilActive(id)
         let request = try store.readRequest(id)

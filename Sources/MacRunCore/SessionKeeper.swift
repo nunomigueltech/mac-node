@@ -112,9 +112,9 @@ struct SessionKeeper {
             submittedAt: session.request.submittedAt, lockNames: candidates.map(\.name))
         let holder = LockHolder(sessionID: session.id.rawValue, client: session.request.client, since: now())
 
-        let heldLock = try LockLine(jobs: JobStore(paths: paths), sessions: store, now: now).acquire(
+        let heldLock = try LockLine(paths: paths, now: now).acquire(
             candidates, as: waiter, holder: holder, deadline: .distantFuture, pollInterval: 0,
-            onWaiting: { try reportWaiting(at: $0, for: candidates, session) })
+            onWaiting: { try waitOnePass(at: $0, for: candidates, session) })
         guard let resource = Resource(rawValue: heldLock.lock.name) else {
             preconditionFailure("\(heldLock.lock.name) is not a resource")
         }
@@ -123,19 +123,23 @@ struct SessionKeeper {
         return resource
     }
 
-    /// One pass of the wait: ends it when the client asks, when nobody has polled the session or when the
-    /// time limit has passed; otherwise shows the session's place and sleeps one loop interval.
-    private func reportWaiting(at place: WaitingPlace, for candidates: [NamedLock], _ session: RunningSession) throws {
-        if store.isEndRequested(session.id) || isTerminationRequested() {
-            throw SessionKeeperError.endRequestedWhileWaiting
-        }
+    /// One pass of the wait: ends it as `SessionLimits.decideWhileWaiting` says; otherwise shows the session's
+    /// place and sleeps one loop interval.
+    private func waitOnePass(at place: WaitingPlace, for candidates: [NamedLock], _ session: RunningSession) throws {
+        let decision = SessionLimits.decideWhileWaiting(
+            now: now(),
+            submittedAt: session.request.submittedAt,
+            lastPollAt: store.readLastActivity(of: session.id) ?? session.request.submittedAt,
+            isEndRequested: store.isEndRequested(session.id),
+            isTerminationRequested: isTerminationRequested()
+        )
         let lockLabel = NamedLock.label(of: candidates)
-        if now().timeIntervalSince(session.request.submittedAt) >= SessionLimits.lockWaitSeconds {
+        switch decision {
+        case .keepRunning: break
+        case .end: throw SessionKeeperError.endRequestedWhileWaiting
+        case .giveUp(.waitedTooLong):
             throw SessionKeeperError.gaveUpWaiting(lockLabel: lockLabel, holder: place.firstCandidateHolder)
-        }
-        let lastPollAt = store.readLastActivity(of: session.id) ?? session.request.submittedAt
-        if now().timeIntervalSince(lastPollAt) >= SessionLimits.unpolledWaitSeconds {
-            throw SessionKeeperError.nobodyPolled(lockLabel: lockLabel)
+        case .giveUp(.nobodyPolled): throw SessionKeeperError.nobodyPolled(lockLabel: lockLabel)
         }
         let message = place.waitingMessage(for: candidates)
         if message != session.status.message {

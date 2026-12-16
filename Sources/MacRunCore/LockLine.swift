@@ -18,21 +18,12 @@ public struct LockWaiter: Sendable, Equatable, Encodable {
     public func isAhead(of other: LockWaiter) -> Bool {
         if client != other.client { return client == .ci }
         if submittedAt != other.submittedAt { return submittedAt < other.submittedAt }
-        return ownerID < other.ownerID
+        return owner.id < other.owner.id
     }
 
     /// For messages, e.g. "ci job 20261214-093000-a1b2c3" or "agent session 20261214-093000-d4e5f6".
     public var summary: String {
-        switch owner {
-        case .job(let id): "\(client.rawValue) job \(id)"
-        case .session(let id): "\(client.rawValue) session \(id)"
-        }
-    }
-
-    var ownerID: String {
-        switch owner {
-        case .job(let id), .session(let id): id
-        }
+        "\(client.rawValue) \(owner.kind) \(owner.id)"
     }
 
     /// The form `status` reports, like a lock holder: `job_id` or `session_id`, and the lock names left out.
@@ -101,9 +92,9 @@ struct LockLine: Sendable {
     private let sessions: SessionStore
     private let now: @Sendable () -> Date
 
-    init(jobs: JobStore, sessions: SessionStore, now: @escaping @Sendable () -> Date) {
-        self.jobs = jobs
-        self.sessions = sessions
+    init(paths: MacTestPaths, now: @escaping @Sendable () -> Date) {
+        jobs = JobStore(paths: paths)
+        sessions = SessionStore(paths: paths)
         self.now = now
     }
 
