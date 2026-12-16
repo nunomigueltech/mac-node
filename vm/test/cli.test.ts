@@ -444,7 +444,7 @@ describe("wait-free", () => {
       status: failTimes(1, new MacUnreachableError("Network is unreachable"), desktopHeldBy(jobHolder), new MacUnreachableError("Network is unreachable")),
     });
     assert.equal(exitCode, 4);
-    assert.equal(err.at(-1), "Still unreachable after 30 s");
+    assert.equal(err.at(-1), "Mac unreachable (Network is unreachable): call mac_status once to reopen the connection, then run mac-test wait-free again; do not loop.");
   });
 
   it("exits130WhenInterrupted", async () => {
@@ -545,7 +545,10 @@ describe("wait-session", () => {
 
     const unreachable = await run(["wait-session", sessionId, "--timeout", "3"], { session: () => { throw outage; } });
     assert.equal(unreachable.exitCode, 4);
-    assert.equal(unreachable.err.at(-1), `Session ${sessionId} is still unreachable after 3 s`);
+    assert.equal(
+      unreachable.err.at(-1),
+      `Mac unreachable (Network is unreachable): call mac_status once to reopen the connection, then run mac-test wait-session ${sessionId} again; do not loop.`,
+    );
   });
 
   it("exits65ForAMalformedSessionId", async () => {

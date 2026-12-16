@@ -402,12 +402,12 @@ async function waitUntilSessionCouldStart(target: SessionTarget, timeoutSeconds:
   const { node } = io;
   const deadlineMs = node.now() + timeoutSeconds * 1000;
   let lastHoldersLine = "";
-  let isMacUnreachable = false;
+  let unreachableReason: string | undefined;
 
   while (true) {
     try {
       const resources = findSessionResources(await readMacStatus(node), target);
-      isMacUnreachable = false;
+      unreachableReason = undefined;
       const freeResource = resources.find((resource) => resource.holder === null && (resource.waiting ?? []).length === 0);
       if (freeResource !== undefined) {
         io.out(`${freeResource.name} is free`);
@@ -422,16 +422,20 @@ async function waitUntilSessionCouldStart(target: SessionTarget, timeoutSeconds:
       if (!(error instanceof MacUnreachableError)) {
         throw error;
       }
-      if (!isMacUnreachable) {
+      if (unreachableReason === undefined) {
         io.err(`Mac unreachable (${error.reason}), retrying`);
       }
-      isMacUnreachable = true;
+      unreachableReason = error.reason;
     }
 
     const millisecondsLeft = deadlineMs - node.now();
     if (millisecondsLeft <= 0) {
-      io.err(`Still ${isMacUnreachable ? "unreachable" : "busy"} after ${timeoutSeconds} s`);
-      return isMacUnreachable ? exitCodeUnreachable : exitCodeBusy;
+      if (unreachableReason !== undefined) {
+        io.err(describeUnreachableAtTimeout(unreachableReason, "mac-test wait-free"));
+        return exitCodeUnreachable;
+      }
+      io.err(`Still busy after ${timeoutSeconds} s`);
+      return exitCodeBusy;
     }
     const pause = node.sleep(Math.min(waitFreePollIntervalMs, millisecondsLeft));
     if ((await raceInterrupt(pause, io.interrupted)) === interrupted) {
@@ -449,7 +453,7 @@ async function waitUntilSessionActive(sessionId: string, timeoutSeconds: number,
   const { node } = io;
   const deadlineMs = node.now() + timeoutSeconds * 1000;
   let lastReport = "";
-  let isMacUnreachable = false;
+  let unreachableReason: string | undefined;
 
   while (true) {
     try {
@@ -457,7 +461,7 @@ async function waitUntilSessionActive(sessionId: string, timeoutSeconds: number,
       if (answer === interrupted) {
         return exitCodeInterrupted;
       }
-      isMacUnreachable = false;
+      unreachableReason = undefined;
       if (answer.state === "active") {
         io.out(`Session ${sessionId} is active`);
         return 0;
@@ -475,21 +479,30 @@ async function waitUntilSessionActive(sessionId: string, timeoutSeconds: number,
       if (!(error instanceof MacUnreachableError)) {
         throw error;
       }
-      if (!isMacUnreachable) {
+      if (unreachableReason === undefined) {
         io.err(`Mac unreachable (${error.reason}), retrying`);
       }
-      isMacUnreachable = true;
+      unreachableReason = error.reason;
     }
 
     const millisecondsLeft = deadlineMs - node.now();
     if (millisecondsLeft <= 0) {
-      io.err(`Session ${sessionId} is still ${isMacUnreachable ? "unreachable" : "not active"} after ${timeoutSeconds} s`);
-      return isMacUnreachable ? exitCodeUnreachable : exitCodeBusy;
+      if (unreachableReason !== undefined) {
+        io.err(describeUnreachableAtTimeout(unreachableReason, `mac-test wait-session ${sessionId}`));
+        return exitCodeUnreachable;
+      }
+      io.err(`Session ${sessionId} is still not active after ${timeoutSeconds} s`);
+      return exitCodeBusy;
     }
     if ((await raceInterrupt(node.sleep(Math.min(waitSessionPauseMs, millisecondsLeft)), io.interrupted)) === interrupted) {
       return exitCodeInterrupted;
     }
   }
+}
+
+/** The agent's sandbox cannot open a connection to the Mac: the MCP tools open the one that mac-test reuses. */
+function describeUnreachableAtTimeout(reason: string, command: string): string {
+  return `Mac unreachable (${reason}): call mac_status once to reopen the connection, then run ${command} again; do not loop.`;
 }
 
 function findSessionResources(status: StatusResult, target: SessionTarget): ResourceStatus[] {
