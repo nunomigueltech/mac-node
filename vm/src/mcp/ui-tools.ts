@@ -13,7 +13,7 @@ import {
 import { respondTo, toolSuccess } from "./results.ts";
 
 const sessionRules =
-  "The session ends after 2 minutes without a call and always after 20 minutes, so always call ui_session_end when you are done. Interactive sessions never count as passing tests: use mac_test for that.";
+  "The session ends after 2 minutes without a call and always after 20 minutes, so always call ui_session_end when you are done. Interactive sessions never count as passing tests: use mac_test for that. A call on a session that still waits in line fails with mac_busy naming its place, and keeps the place.";
 const screenshotNote = "Returns a fresh screenshot of the app.";
 const coordinateNote = "x and y are pixels of the latest screenshot.";
 const iosOnly = "iOS simulator sessions only.";
@@ -82,7 +82,7 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
   server.registerTool(
     "ui_session_start",
     {
-      description: `Starts an interactive UI session: launches the app built by an earlier passing mac_build or mac_test job (app_job_id) on the Mac desktop (target mac) or on its own iOS simulator copy (target ios), and returns session_id with a first screenshot. If it fails with mac_busy, another job or session holds the Mac's desktop or simulator slots: retry later. If the state is still starting, call screenshot shortly. ${sessionRules}`,
+      description: `Starts an interactive UI session: launches the app built by an earlier passing mac_build or mac_test job (app_job_id) on the Mac desktop (target mac) or on its own iOS simulator copy (target ios), and returns session_id with a first screenshot. If another job or session holds the Mac's desktop or simulator slots, the session waits in line (CI jobs first) and the state is waiting: run \`mac-test wait-session <session_id>\` as a background command, which keeps the place and exits 0 when the session is active, then call screenshot. Without a background command, any call with the session_id within 120 s also keeps the place; the session gives up its place after 120 s without one. If the state is still starting, call screenshot shortly. ${sessionRules}`,
       inputSchema: z.object({
         target: z.enum(["mac", "ios"]).describe("mac: the app runs on the Mac desktop. ios: it runs in an iOS simulator."),
         app_job_id: z.string().describe("The job_id of a finished mac_build or mac_test job for the same platform (macos for mac, ios-sim for ios)."),

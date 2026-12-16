@@ -140,9 +140,7 @@ async function waitUntilActiveOrEnded(node: MacNode, sessionId: string, deadline
 }
 
 function describeStart(session: SessionStateResult): StartedSession {
-  const message = session.state === "starting"
-    ? `${session.message}. Call screenshot shortly to see the app.`
-    : session.message;
+  const message = describeStartMessage(session);
   return {
     session_id: session.session_id,
     state: session.state,
@@ -151,6 +149,17 @@ function describeStart(session: SessionStateResult): StartedSession {
     ends_at: session.ends_at,
     end_reason: session.end_reason,
   };
+}
+
+function describeStartMessage(session: SessionStateResult): string {
+  switch (session.state) {
+    case "starting":
+      return `${session.message}. Call screenshot shortly to see the app.`;
+    case "waiting":
+      return `Session ${session.session_id} is waiting in line: ${session.message} Run \`mac-test wait-session ${session.session_id}\` as a background command: it keeps the place and exits 0 when the session is active; then call screenshot. Without a background command, any call with this session_id within 120 s also keeps the place.`;
+    default:
+      return session.message;
+  }
 }
 
 /**

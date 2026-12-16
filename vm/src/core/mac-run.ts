@@ -114,7 +114,7 @@ export interface ResourceStatus {
   /** A job holder has job_id; a session holder has session_id. */
   holder: { job_id?: string; session_id?: string; client: ClientName; since: string } | null;
   /** The jobs waiting for this resource, next first. Missing from a mac-run older than the lock line. */
-  waiting?: { job_id: string; client: ClientName; submitted_at: string }[];
+  waiting?: { job_id?: string; session_id?: string; client: ClientName; submitted_at: string }[];
 }
 
 export interface QueuedJob {
@@ -138,7 +138,7 @@ export interface WifiStatus {
 export type MemoryPressure = "normal" | "warning" | "critical";
 
 export type SessionTarget = "mac" | "ios";
-export type SessionState = "starting" | "active" | "ending" | "ended";
+export type SessionState = "starting" | "waiting" | "active" | "ending" | "ended";
 export type SessionEndReason = "ended_by_client" | "idle" | "time_limit" | "start_failed" | "keeper_died";
 
 export interface SessionStartResult {
@@ -160,6 +160,8 @@ export interface SessionStateResult {
   app: { path: string; bundle_id: string; executable_name: string; pid?: number };
   simulator?: { udid: string; name: string; model: string };
   home_generation?: number;
+  /** The locks a waiting session waits for. */
+  waiting_for?: string[];
   last_activity_at: string;
 }
 
