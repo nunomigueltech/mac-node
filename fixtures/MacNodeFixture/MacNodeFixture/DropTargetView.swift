@@ -9,7 +9,7 @@ struct DropTargetView: View {
                 .multilineTextAlignment(.center)
                 .padding()
                 .frame(minWidth: 200, minHeight: 80)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.secondary, style: StrokeStyle(lineWidth: 1, dash: [4])))
                 .dropDestination(for: URL.self) { urls, _ in
                     droppedFileName = urls.first?.lastPathComponent
                     return droppedFileName != nil
