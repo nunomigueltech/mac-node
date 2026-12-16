@@ -4,7 +4,7 @@
 # The runners must live on the Mac's internal disk (/Users/builder/actions-runner, -2, ...), and the steps reach mac-run over
 # ssh to localhost: ssh alias mac-node-local, configured in ~/.ssh/mac_node_local.config. Before the first run the owner runs
 # `sudo install/mac.sh authorize-runner` on the Mac, once for all runners. Why, and how to add a runner: the README section "CI".
-# The job is a matrix of two platforms, so macOS and iOS run at the same time on separate runners.
+# The job is a matrix of two platforms, so macOS and iOS run at the same time, on separate runners when two are free.
 #   push to main         package tests (macOS leg only), builds and UI tests, when the push changes the app folder or this file
 #   pull_request         UI tests, for ready PRs that change the app folder or this file
 #                        (draft PRs are skipped; marking a PR ready for review starts the run)
@@ -33,8 +33,9 @@ permissions:
   contents: read
 
 concurrency:
-  # A run for a draft is skipped, and must not cancel the run of the same PR once it is ready.
-  group: mac-${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.draft && 'draft' || 'ready' }}
+  # A run for a draft is skipped, and must not cancel the run of the same PR once it is ready. A scheduled run has its own
+  # suffix, because it has the ref of main and a push to main would otherwise replace the pending 04:30 clean build.
+  group: mac-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || (github.event.pull_request.draft && 'draft' || 'ready') }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -47,7 +48,6 @@ env:
 
 jobs:
   mac:
-    name: mac (${{ matrix.platform }})
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, mac-builder]
     timeout-minutes: 90

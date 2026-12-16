@@ -188,7 +188,7 @@ Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait l
 
 `ci/mac-app.yml` is the workflow template for a client repo. Its steps queue their jobs in the same `mac-run` queue as the agents.
 
-The runners must live on the internal disk, in `/Users/builder/actions-runner` and `/Users/builder/actions-runner-2` (further instances: `-3` and so on), not in `/Volumes/Build`. It is a launchd agent, and macOS privacy protection stops launchd processes from touching the removable volume `/Volumes/Build` while nobody can answer the prompt, so a step that ran `mac-run` or rsync into the volume as a child of the runner would be blocked. Processes started by `sshd` have the access, which is why agents' calls work. So every step reaches the Mac the way the VM does: `ssh mac-node-local mac-run <subcommand> ...`, and rsync over the same alias into the workspace's `src/` with the same options and skip list as the VM client. `mac-node-dispatch` applies its allowlist to these calls, and the runner's key can do nothing else.
+The runners must live on the internal disk, in `/Users/builder/actions-runner` and `/Users/builder/actions-runner-2` (further instances: `-3` and so on), not in `/Volumes/Build`. Each is a launchd agent, and macOS privacy protection stops launchd processes from touching the removable volume `/Volumes/Build` while nobody can answer the prompt, so a step that ran `mac-run` or rsync into the volume as a child of the runner would be blocked. Processes started by `sshd` have the access, which is why agents' calls work. So every step reaches the Mac the way the VM does: `ssh mac-node-local mac-run <subcommand> ...`, and rsync over the same alias into the workspace's `src/` with the same options and skip list as the VM client. `mac-node-dispatch` applies its allowlist to these calls, and the runner's key can do nothing else.
 
 `sudo install/mac.sh authorize-runner` sets this up once per Mac, not per runner: every runner runs as builder, so all of them share the key and the alias. It does:
 
@@ -198,19 +198,17 @@ The runners must live on the internal disk, in `/Users/builder/actions-runner` a
 
 #### Several runners
 
-One runner runs one job at a time, and a step that waits for the `mac-desktop` lock holds it. The template therefore runs the macOS and the iOS UI tests as two matrix jobs, and a second runner lets both start at once and lets another PR start. Every instance has the labels `self-hosted`, `macOS`, `ARM64` and `mac-builder`, so any of them takes any job.
+One runner runs one job at a time, and a step that waits for the `mac-desktop` lock holds it. The template therefore runs the macOS and the iOS UI tests as two matrix jobs, and a second runner lets both legs start at once and lets another PR start. `mac-run` still runs one build at a time, so the test phases of the two legs overlap, not their builds. The check names become `mac (macos)` and `mac (ios-sim)`, so a client whose branch protection requires `mac` must update it. Every instance has the labels `self-hosted`, `macOS`, `ARM64` and `mac-builder`, so any of them takes any job.
 
 Two runs cannot collide in a workspace: `workspace-init --source-path "$GITHUB_WORKSPACE"` derives the workspace id from that path, and each instance has its own `_work` folder, so each instance gets its own workspace. The first run on a new instance is therefore a cold build, and the nightly cleanup deletes the `DerivedData` of every `client: ci` workspace (see `gc` in [docs/mac-run.md](docs/mac-run.md)), so each instance builds cold once a day.
 
 The template's `on.paths` lists cannot use expressions: set the literal `apple/**` in both lists to the folder that `PROJECT_SUBDIR` names.
 
-To add instance 2, the owner runs these in an SSH session as `rhif`, with `<owner>/<repo>` the repository and `gh` logged in with access to its runners. The registration token is fetched by the command, so nobody copies it.
+To add instance 2, the owner runs these on the Mac, as the admin user (`rhif`), with `<owner>/<repo>` the repository. `gh` must be installed there and logged in with access to the repository's runners. The registration token goes from `gh` through a pipe into the environment of `config.sh` (`ACTIONS_RUNNER_INPUT_TOKEN`), so nobody copies it and it appears in no command line.
 
 ```
-TOKEN=$(gh api -X POST repos/<owner>/<repo>/actions/runners/registration-token --jq .token)
-sudo -u builder -H mkdir /Users/builder/actions-runner-2
 sudo -u builder -H rsync -a --exclude=_work --exclude=_diag --exclude=.runner '--exclude=.credentials*' --exclude=.service /Users/builder/actions-runner/ /Users/builder/actions-runner-2/
-sudo -u builder -H sh -c 'cd /Users/builder/actions-runner-2 && ./config.sh --unattended --url https://github.com/<owner>/<repo> --token "$1" --name "$(hostname -s)-2" --labels mac-builder' sh "$TOKEN"
+gh api -X POST repos/<owner>/<repo>/actions/runners/registration-token --jq .token | sudo -u builder -H sh -c 'IFS= read -r ACTIONS_RUNNER_INPUT_TOKEN && export ACTIONS_RUNNER_INPUT_TOKEN && cd /Users/builder/actions-runner-2 && ./config.sh --unattended --url https://github.com/<owner>/<repo> --name "$(hostname -s)-2" --labels mac-builder'
 ```
 
 Then, in builder's Terminal over Screen Sharing (launchd's GUI domain needs builder's own session):
