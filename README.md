@@ -213,7 +213,7 @@ The template's `on.paths` lists cannot use expressions: set the literal `apple/*
 To add instance 2, the owner runs these on the Mac, as the admin user (`rhif`), with `<owner>/<repo>` the repository. `gh` must be installed there and logged in with access to the repository's runners. The registration token goes from `gh` through a pipe into the environment of `config.sh` (`ACTIONS_RUNNER_INPUT_TOKEN`), so nobody copies it and it appears in no command line.
 
 ```
-sudo -u builder -H rsync -a --exclude=_work --exclude=_diag --exclude=.runner '--exclude=.credentials*' --exclude=.service /Users/builder/actions-runner/ /Users/builder/actions-runner-2/
+sudo -u builder -H rsync -a --exclude=_work --exclude=_diag '--exclude=.runner*' '--exclude=.credentials*' --exclude=.service /Users/builder/actions-runner/ /Users/builder/actions-runner-2/
 gh api -X POST repos/<owner>/<repo>/actions/runners/registration-token --jq .token | sudo -u builder -H sh -c 'IFS= read -r ACTIONS_RUNNER_INPUT_TOKEN && export ACTIONS_RUNNER_INPUT_TOKEN && cd /Users/builder/actions-runner-2 && ./config.sh --unattended --url https://github.com/<owner>/<repo> --name "$(hostname -s)-2" --labels mac-builder'
 ```
 
@@ -227,6 +227,8 @@ cd /Users/builder/actions-runner-2
 ```
 
 The runner then shows as idle in the repository's Settings, Actions, Runners.
+
+If `config.sh` says the runner is already configured, do not run `./config.sh remove` in the copy, because it acts on the configuration copied from the first runner. Instead, delete the copied `.runner*` files from the new folder and run the registration step again: `sudo -u builder -H rm -f /Users/builder/actions-runner-2/.runner /Users/builder/actions-runner-2/.runner_migrated`.
 
 The template single-quotes every argument, because dispatch splits the command line again and refuses unquoted shell metacharacters.
 
