@@ -59,7 +59,7 @@ enum UIOperation: Equatable {
     func isSupported(on target: SessionTarget) -> Bool {
         switch self {
         case .menuSelect, .windowResize: target == .mac
-        case .swipe, .openURL, .setLocation, .push, .grant, .device: target == .ios
+        case .swipe, .openURL, .setLocation, .push, .grant, .device, .appearance: target == .ios
         default: true
         }
     }
@@ -315,7 +315,7 @@ extension Usage {
           window-resize --width 200..4000 --height 200..4000   macOS only
           open-url --url U | set-location --latitude -90..90 --longitude -180..180   iOS only
           push --payload <JSON object, at most 4096 bytes> | grant --service S | device --action home|lock|siri   iOS only
-          appearance --mode light|dark
+          appearance --mode light|dark   iOS only
 
         Values of --id, --label, --url, --item and --arg must not be empty, start with "-" or contain line breaks.
         Coordinates are pixels of the latest screenshot (0..10000). --service is one of: \

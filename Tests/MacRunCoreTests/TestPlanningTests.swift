@@ -299,3 +299,37 @@ func runsMacOSUITestsSerially(kind: TestKind, expectsSerial: Bool) {
 func runsEveryIOSSimulatorTestSerially(kind: TestKind) {
     #expect(TestPlanning.runsSerially(kind, platform: .iosSimulator))
 }
+
+@Test
+func findsTheProductFoldersAnXctestrunReadsFrom() throws {
+    let folders = try TestPlanning.productFolders(fromXctestrun: fixtureXctestrun(productsFolder: "Debug"))
+
+    #expect(folders == ["Debug"])
+}
+
+@Test
+func findsEveryFolderInPathListsAndNestedValues() throws {
+    let data = Data(
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0"><dict>
+            <key>App</key><dict>
+                <key>TestHostPath</key><string>__TESTROOT__/Release/App.app</string>
+                <key>EnvironmentVariables</key><dict>
+                    <key>DYLD_FRAMEWORK_PATH</key>
+                    <string>__TESTROOT__/Release:__TESTROOT__/Debug/PackageFrameworks</string>
+                </dict>
+                <key>DependentProductPaths</key><array><string>__TESTROOT__/Other/Helper.app</string></array>
+            </dict>
+        </dict></plist>
+        """.utf8)
+
+    #expect(try TestPlanning.productFolders(fromXctestrun: data) == ["Debug", "Other", "Release"])
+}
+
+@Test
+func rejectsXctestrunWithoutTestRootPaths() {
+    let data = Data("<plist version=\"1.0\"><dict><key>A</key><string>/abs/path</string></dict></plist>".utf8)
+
+    #expect(throws: TestPlanningError.self) { try TestPlanning.productFolders(fromXctestrun: data) }
+}

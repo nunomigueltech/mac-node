@@ -1,9 +1,22 @@
 import Foundation
 import Testing
+import UICore
 
 @testable import MacRunCore
 
 private let otherJob = "20261214-080000-deadbe"
+
+/// The text a scripted reaction saw, kept for the test to assert on.
+private final class ObservedText: @unchecked Sendable {
+    private let stateLock = NSLock()
+    private var recorded: String?
+
+    var value: String? { stateLock.withLock { recorded } }
+
+    func record(_ text: String) {
+        stateLock.withLock { recorded = text }
+    }
+}
 
 /// Counts the keeper's one-second ticks and runs scripted reactions on chosen ticks.
 private final class TickScript: @unchecked Sendable {
@@ -56,21 +69,89 @@ struct SessionKeeperTests {
         let environment = try SessionTestEnvironment()
         let id = try environment.createSession(target: .mac)
         let files = environment.store.files(for: id)
+        let appCopy = files.appCopy(named: "Fixture.app")
 
         _ = environment.makeKeeper().run(id)
 
         let launches = environment.tools.calls(of: "macui launch")
         #expect(launches.map(\.executable) == ["/opt/test-bin/macui"])
         #expect(launches.map(\.arguments) == [[
-            "launch", "--app", sessionTestApp.path, "--home", files.homeDirectory(generation: 1).path,
+            "launch", "--app", appCopy.path, "--home", files.homeDirectory(generation: 1).path,
             "--output-log", files.appOutputLog.path,
         ]])
         #expect(launches.map(\.timeoutSeconds) == [30])
         let terminations = environment.tools.calls(of: "macui terminate")
         #expect(terminations.map(\.arguments) == [[
-            "terminate", "--pid", "4321", "--bundle-id", "dev.macnode.fixture", "--app-path", sessionTestApp.path,
+            "terminate", "--pid", "4321", "--bundle-id", "dev.macnode.fixture", "--app-path", appCopy.path,
         ]])
         #expect(terminations.map(\.timeoutSeconds) == [15])
+    }
+
+    @Test func preparesTheDesktopAfterTheMacLaunchAndLogsItInTheSessionLog() throws {
+        let environment = try SessionTestEnvironment()
+        environment.desktop.setApps([makeDesktopApp("Terminal", pid: 996)])
+        let id = try environment.createSession(target: .mac)
+
+        _ = environment.makeKeeper().run(id)
+
+        let events = environment.events.events
+        #expect(Array(events.drop { $0 != "macui launch" }.prefix(5)) == ["macui launch", "hide 996", "pause", "activate 4321", "macui tree"])
+        let log = try String(contentsOf: environment.store.files(for: id).log, encoding: .utf8)
+        #expect(log.contains("[mac-run] Hid Terminal (pid 996)"))
+    }
+
+    @Test func runsAMacSessionFromACopyOfTheAppOnTheInternalDisk() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let files = environment.store.files(for: id)
+        let appCopy = files.appCopy(named: "Fixture.app")
+        let appPathWhileRunning = ObservedText()
+        let store = environment.store
+        let script = TickScript()
+        script.on(tick: 1) { appPathWhileRunning.record((try? store.readStoredStatus(id))?.app.path ?? "") }
+
+        _ = environment.makeKeeper(onSleep: script.tick).run(id)
+
+        #expect(environment.tools.calls(of: homebrewRsyncPath).map(\.arguments) == [[
+            "-a", "--delete", sessionTestApp.path + "/", appCopy.path + "/",
+        ]])
+        #expect(appPathWhileRunning.value == appCopy.path)
+        #expect(files.internalDirectory.path.hasPrefix(environment.paths.stageRoot.path + "/sessions/"))
+        #expect(files.appOutputLog.deletingLastPathComponent().path == files.internalDirectory.path)
+    }
+
+    @Test func endsAsStartFailedNamingTheAppWhenCopyingItFails() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        environment.tools.fail(homebrewRsyncPath, exitStatus: 23, standardError: "No space left on device")
+
+        _ = environment.makeKeeper().run(id)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.endReason == .startFailed)
+        #expect(status.message.contains(sessionTestApp.path))
+        #expect(status.message.contains("No space left on device"))
+        #expect(environment.tools.calls(of: "macui launch").isEmpty)
+    }
+
+    @Test(arguments: [SessionTarget.mac, SessionTarget.ios])
+    func deletesTheInternalFolderOfTheSessionAtTheEnd(target: SessionTarget) throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: target, device: target == .ios ? "iphone" : nil)
+        let files = environment.store.files(for: id)
+        let store = environment.store
+        let script = TickScript()
+        let wasThereWhileRunning = ObservedText()
+        script.on(tick: 1) {
+            wasThereWhileRunning.record(String(FileManager.default.fileExists(atPath: files.internalDirectory.path)))
+            try? store.requestEnd(id)
+        }
+
+        #expect(environment.makeKeeper(onSleep: script.tick).run(id) == 0)
+
+        #expect(wasThereWhileRunning.value == "true")
+        #expect(!FileManager.default.fileExists(atPath: files.internalDirectory.path))
+        #expect(FileManager.default.fileExists(atPath: files.directory.path))
     }
 
     @Test func holdsBothLocksWhileActiveAndReleasesThemAtTheEnd() throws {
@@ -227,7 +308,7 @@ struct SessionKeeperTests {
         #expect(status.endReason == .startFailed)
         #expect(status.message == "mac-desktop is held by \(holder.summary)")
         #expect(status.message.contains("ci job \(otherJob) since "))
-        #expect(environment.tools.calls.isEmpty)
+        #expect(environment.tools.calls(of: "macui launch").isEmpty)
         #expect(LockAcquisition.isHeld(environment.locks.lock(for: .macDesktop)))
     }
 
@@ -252,11 +333,24 @@ struct SessionKeeperTests {
 
         let status = try finalStatus(environment, id)
         #expect(status.endReason == .startFailed)
-        #expect(status.message.contains("macui lacks a permission"))
+        #expect(status.message.contains("remove the old macui entry first"))
         #expect(status.message.contains("Accessibility is not granted"))
         #expect(environment.tools.calls(of: "macui terminate").isEmpty)
         #expect(!LockAcquisition.isHeld(environment.locks.lock(for: .macDesktop)))
         #expect(!environment.store.isKeeperAlive(id))
+    }
+
+    @Test func endsAsStartFailedWithoutLaunchingWhileASystemDialogIsOnScreen() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        environment.desktop.setSystemDialogs([Frame(x: 100, y: 200, width: 400, height: 300)])
+
+        _ = environment.makeKeeper().run(id)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.endReason == .startFailed)
+        #expect(status.message.hasPrefix("A system dialog (UserNotificationCenter) is on builder's desktop at 100,200 400x300; someone at the Mac must answer it"))
+        #expect(environment.tools.calls(of: "macui launch").isEmpty)
     }
 
     @Test func endsAsStartFailedWhenMacUILaunchTimesOut() throws {
@@ -295,6 +389,68 @@ struct SessionKeeperTests {
         #expect(status.endReason == .endedByClient)
         let log = try String(contentsOf: store.files(for: id).log, encoding: .utf8)
         #expect(log.contains("Could not stop the app: Process 4321 is not running"))
+    }
+
+    @Test func stopsTheAppWithThePidAnActionStoredAfterTheKeeperLaunchedIt() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let store = environment.store
+        let script = TickScript()
+        script.on(tick: 1) {
+            guard var status = try? store.readStoredStatus(id) else { return }
+            status.app.pid = 5555
+            try? store.writeStatus(status, for: id)
+            try? store.requestEnd(id)
+        }
+
+        #expect(environment.makeKeeper(onSleep: script.tick).run(id) == 0)
+
+        let terminateCall = try #require(environment.tools.calls(of: "macui terminate").first)
+        #expect(Array(terminateCall.arguments.prefix(3)) == ["terminate", "--pid", "5555"])
+        #expect(try finalStatus(environment, id).app.pid == 5555)
+    }
+
+    @Test func stopsAProcessLeftRunningInsideTheInternalFolderBeforeDeletingIt() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let store = environment.store
+        let leftOver = store.files(for: id).appCopy(named: "Fixture.app").appending(path: "Contents/MacOS/Fixture")
+        environment.desktop.setProcesses([
+            RunningProcess(name: "Fixture", pid: 9001, executablePath: leftOver.path),
+            RunningProcess(name: "Terminal", pid: 996, executablePath: "/System/Terminal"),
+        ])
+        let script = TickScript()
+        script.on(tick: 1) { try? store.requestEnd(id) }
+
+        #expect(environment.makeKeeper(onSleep: script.tick).run(id) == 0)
+
+        #expect(environment.events.events.contains("quit 9001"))
+        #expect(!environment.events.events.contains("quit 996"))
+        let log = try String(contentsOf: store.files(for: id).log, encoding: .utf8)
+        #expect(log.contains("Stopped Fixture (pid 9001)"))
+    }
+
+    @Test func stopsAppsLeftInAnyStageFolderBeforeLaunchingAMacSession() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        let store = environment.store
+        let leftBySession = environment.paths.sessionStageDirectory(id: "20261215-201541-468b8b")
+            .appending(path: "app/Fixture.app/Contents/MacOS/Fixture")
+        let leftByJob = environment.paths.stageRoot.appending(path: "workspace/Debug/Fixture.app/Contents/MacOS/Fixture")
+        environment.desktop.setProcesses([
+            RunningProcess(name: "Fixture", pid: 27198, executablePath: leftBySession.path),
+            RunningProcess(name: "Fixture", pid: 22614, executablePath: leftByJob.path),
+            RunningProcess(name: "Fixture", pid: 7, executablePath: "/Applications/Fixture.app/Contents/MacOS/Fixture"),
+        ])
+        let script = TickScript()
+        script.on(tick: 1) { try? store.requestEnd(id) }
+
+        #expect(environment.makeKeeper(onSleep: script.tick).run(id) == 0)
+
+        let events = environment.events.events
+        #expect(events.contains("quit 27198"))
+        #expect(events.contains("quit 22614"))
+        #expect(!events.contains("quit 7"))
     }
 
     @Test func proceedsWithTeardownWhenAnActionKeepsTheActionLock() throws {
@@ -400,6 +556,36 @@ struct SessionKeeperTests {
         #expect(status.message.contains("expected version \(AXePin.version)"))
         #expect(environment.tools.simctlCalls.isEmpty)
         #expect(!LockAcquisition.isHeld(environment.locks.lock(for: .simSlot1)))
+    }
+
+    @Test func checksMacUIGrantsBeforeTakingTheDesktopOrLaunching() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+
+        _ = environment.makeKeeper().run(id)
+
+        #expect(environment.tools.calls.first?.arguments == ["permissions"])
+        #expect(environment.tools.calls(of: "macui permissions").count == 1)
+    }
+
+    @Test(arguments: [
+        (false, false, "macui lacks Accessibility and Screen Recording; "),
+        (false, true, "macui lacks Accessibility; "),
+        (true, false, "macui lacks Screen Recording; "),
+    ])
+    func refusesAMacSessionWithoutTheGrantsAndNamesTheOwnerStep(accessibility: Bool, screenRecording: Bool, expectedStart: String) throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        environment.tools.setMacUIGrants(accessibility: accessibility, screenRecording: screenRecording)
+
+        _ = environment.makeKeeper().run(id)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.endReason == .startFailed)
+        #expect(status.message.contains(expectedStart + "After every install of mac-node"))
+        #expect(status.message.contains("then add /opt/test-bin/macui again"))
+        #expect(environment.tools.calls(of: "macui launch").isEmpty)
+        #expect(!LockAcquisition.isHeld(environment.locks.lock(for: .macDesktop)))
     }
 
     @Test func usesTheSecondSlotWhenTheFirstIsBusy() throws {

@@ -1,0 +1,250 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import UICore
+
+/// A running app as the desktop shows it. `bundleID` is nil for a process without a bundle.
+struct DesktopApp: Equatable, Sendable {
+    let name: String
+    let pid: Int32
+    let bundleID: String?
+    let isRegular: Bool
+    let isHidden: Bool
+    /// Whether the app owns a normal window that is on screen now; an app without one, such as a Finder with
+    /// no windows, has nothing to hide.
+    let hasOnScreenWindow: Bool
+}
+
+/// A process as the system lists it, read fresh each time. `executablePath` has its symlinks resolved.
+struct RunningProcess: Equatable, Sendable {
+    let name: String
+    let pid: Int32
+    let executablePath: String
+}
+
+/// Clears builder's desktop for a macOS UI run: the other regular apps are hidden, never quit, and the app
+/// under test is brought to the front. The readings and actions are injected so that tests never touch a
+/// desktop; `live` is the only one that does.
+struct DesktopPreparation: Sendable {
+    static let hideSettleSeconds: TimeInterval = 1
+    static let finderBundleID = "com.apple.finder"
+    static let systemDialogOwnerName = "UserNotificationCenter"
+    static let quitGraceSeconds: TimeInterval = 5
+    static let quitPollSeconds: TimeInterval = 0.1
+    static let minimumWindowSide: CGFloat = 100
+
+    var readApps: @Sendable () -> [DesktopApp]
+    var readSystemDialogs: @Sendable () -> [Frame]
+    /// How many windows each app owns, hidden apps' windows included; see `readWindowCountsByOwner`.
+    var readWindowCounts: @Sendable () -> [String: Int]
+    var hideApp: @Sendable (Int32) -> Void
+    /// Asks the app itself, not the list from `readApps`. An app that has exited counts as hidden.
+    var isAppHidden: @Sendable (Int32) -> Bool
+    var activateApp: @Sendable (Int32) -> Void
+    var pause: @Sendable (TimeInterval) -> Void
+    /// Not `readApps`: that list is a snapshot this process never refreshes, so it misses apps launched later.
+    var readProcesses: @Sendable () -> [RunningProcess]
+    var requestQuit: @Sendable (Int32) -> Void
+    var forceQuit: @Sendable (Int32) -> Void
+    /// Asks the system, because `NSRunningApplication.isTerminated` only updates through the main run loop.
+    var isProcessRunning: @Sendable (Int32) -> Bool
+
+    /// Fails when a system dialog is on screen: it swallows clicks meant for the app, and mac-node must not
+    /// answer it. Never clicks or dismisses anything.
+    func requireNoSystemDialog() throws {
+        guard let dialog = readSystemDialogs().first else { return }
+        throw CommandLineError.internalFailure(
+            Self.describeSystemDialog(dialog)
+                + "; someone at the Mac must answer it (for macui's screen-capture alert: Allow). Nothing was clicked.")
+    }
+
+    /// Hides every visible regular app except the one with `bundleID`, and says what stayed visible.
+    /// Never fails: a line to `log` says what did not work.
+    func hideOtherApps(except bundleID: String?, log: (String) -> Void) {
+        let toHide = Self.chooseAppsToHide(from: readApps(), keeping: bundleID)
+        if !toHide.isEmpty {
+            toHide.forEach { hideApp($0.pid) }
+            pause(Self.hideSettleSeconds)
+            let hidden = toHide.filter { isAppHidden($0.pid) }
+            let notHidden = toHide.filter { !isAppHidden($0.pid) }
+            if !hidden.isEmpty { log(Self.describeHidden(hidden)) }
+            notHidden.forEach { log("Could not hide \(Self.describe($0))") }
+        }
+    }
+
+    /// Stops what is still running from the stage. With mac-desktop held, nothing in the stage is legitimately
+    /// running, and a leftover copy of the app under test would sit in front of the new one and take its clicks
+    /// or be found instead of it.
+    func stopLeftoversInStage(root: URL, log: (String) -> Void) {
+        stopProcesses(inside: root, log: log)
+    }
+
+    /// Stops every process whose executable is inside `directory`: the app a macOS UI test or a session
+    /// left running, which LaunchServices started and neither xcodebuild's exit nor a stale pid ends. Asks each to quit, waits up to
+    /// `quitGraceSeconds`, then forces the rest. Never fails.
+    func stopProcesses(inside directory: URL, log: (String) -> Void) {
+        let resolvedDirectory = directory.resolvingSymlinksInPath().path(percentEncoded: false)
+        let leftRunning = Self.chooseProcessesToStop(from: readProcesses(), insideDirectory: resolvedDirectory)
+        guard !leftRunning.isEmpty else { return }
+        leftRunning.forEach { requestQuit($0.pid) }
+        var waitedSeconds: TimeInterval = 0
+        while waitedSeconds < Self.quitGraceSeconds && leftRunning.contains(where: { isProcessRunning($0.pid) }) {
+            pause(Self.quitPollSeconds)
+            waitedSeconds += Self.quitPollSeconds
+        }
+        for process in leftRunning {
+            if isProcessRunning(process.pid) { forceQuit(process.pid) }
+            log("Stopped \(process.name) (pid \(process.pid)), still running from \(directory.lastPathComponent)")
+        }
+    }
+
+    /// The windows each app owns now that it did not own in `before`, one entry per app, as
+    /// `Windows left open by the tests: Finder +2`; nil when no app has more windows. Names the app, not its
+    /// windows: titles need Screen Recording.
+    func describeWindowsLeftOpen(since before: [String: Int]) -> String? {
+        Self.describeWindowsLeftOpen(before: before, after: readWindowCounts())
+    }
+
+    // MARK: Pure parts
+
+    static func describeWindowsLeftOpen(before: [String: Int], after: [String: Int]) -> String? {
+        let added = after.compactMap { owner, count -> String? in
+            let addedCount = count - before[owner, default: 0]
+            return addedCount > 0 ? "\(owner) +\(addedCount)" : nil
+        }
+        return added.isEmpty ? nil : "Windows left open by the tests: " + added.sorted().joined(separator: ", ")
+    }
+
+    static func chooseProcessesToStop(from processes: [RunningProcess], insideDirectory directory: String) -> [RunningProcess] {
+        let directoryPrefix = directory.hasSuffix("/") ? directory : directory + "/"
+        return processes.filter { $0.executablePath.hasPrefix(directoryPrefix) }
+    }
+
+    /// The executable path in a `KERN_PROCARGS2` buffer: a 4-byte argument count, then the path, then a NUL.
+    static func launchPath(fromProcessArguments arguments: some Collection<UInt8>) -> String? {
+        let pathBytes = arguments.dropFirst(MemoryLayout<Int32>.size).prefix { $0 != 0 }
+        return pathBytes.isEmpty ? nil : String(decoding: pathBytes, as: UTF8.self)
+    }
+
+    /// The regular apps that are not hidden yet and show a window, leaving out the app under test. Finder is one
+    /// of them: hiding it only takes its windows off the screen.
+    static func chooseAppsToHide(from apps: [DesktopApp], keeping bundleID: String?) -> [DesktopApp] {
+        apps.filter { $0.isRegular && !$0.isHidden && $0.hasOnScreenWindow && ($0.bundleID == nil || $0.bundleID != bundleID) }
+    }
+
+    static func describeHidden(_ apps: [DesktopApp]) -> String {
+        "Hid " + apps.map(describe).joined(separator: ", ")
+    }
+
+    static func describeUnanswerableDialog(_ dialog: Frame) -> String {
+        describeSystemDialog(dialog) + "; mac-node cannot dismiss it, and clicks under it do not reach the app"
+    }
+
+    private static func describeSystemDialog(_ dialog: Frame) -> String {
+        "A system dialog (\(systemDialogOwnerName)) is on builder's desktop at \(Int(dialog.x)),\(Int(dialog.y)) "
+            + "\(Int(dialog.width))x\(Int(dialog.height))"
+    }
+
+    private static func describe(_ app: DesktopApp) -> String {
+        "\(app.name) (pid \(app.pid))"
+    }
+}
+
+// MARK: - The real desktop
+
+extension DesktopPreparation {
+    static let live = DesktopPreparation(
+        readApps: readRunningApps, readSystemDialogs: readOnScreenSystemDialogs,
+        readWindowCounts: readWindowCountsByOwner,
+        // hide() returns false even when it worked, so `hideOtherApps` reads isHidden again instead.
+        hideApp: { _ = NSRunningApplication(processIdentifier: $0)?.hide() },
+        // NSWorkspace's app list is refreshed through the main run loop, which this process never runs, so it
+        // stays stale after hide(); a fresh NSRunningApplication reports the current state.
+        isAppHidden: { NSRunningApplication(processIdentifier: $0)?.isHidden ?? true },
+        activateApp: { _ = NSRunningApplication(processIdentifier: $0)?.activate() },
+        pause: { Thread.sleep(forTimeInterval: $0) },
+        readProcesses: readAllProcesses,
+        requestQuit: { pid in
+            if let app = NSRunningApplication(processIdentifier: pid) { _ = app.terminate() } else { kill(pid, SIGTERM) }
+        },
+        forceQuit: { pid in
+            if let app = NSRunningApplication(processIdentifier: pid) { _ = app.forceTerminate() } else { kill(pid, SIGKILL) }
+        },
+        isProcessRunning: { kill($0, 0) == 0 || errno != ESRCH })
+
+    private static func readAllProcesses() -> [RunningProcess] {
+        var pids = [Int32](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 64)
+        let pidCount = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<Int32>.size)))
+        return pids.prefix(max(pidCount, 0)).compactMap { pid in
+            guard pid > 0, let path = readExecutablePath(of: pid) else { return nil }
+            let executable = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+            return RunningProcess(name: executable.lastPathComponent, pid: pid, executablePath: executable.path(percentEncoded: false))
+        }
+    }
+
+    /// `proc_pidpath` fails with ENOENT once the executable's folder has been moved (the confined delete moves a
+    /// session into the stage's `.trash` while its app still runs), so the path the process was started with,
+    /// which `ps` shows too, is the fallback.
+    private static func readExecutablePath(of pid: Int32) -> String? {
+        var pathBuffer = [CChar](repeating: 0, count: 4096)
+        if proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count)) > 0 { return String(cString: pathBuffer) }
+        var argumentsSize = 0
+        var mib = [CTL_KERN, KERN_PROCARGS2, pid]
+        guard sysctl(&mib, UInt32(mib.count), nil, &argumentsSize, nil, 0) == 0, argumentsSize > 0 else { return nil }
+        var arguments = [UInt8](repeating: 0, count: argumentsSize)
+        guard sysctl(&mib, UInt32(mib.count), &arguments, &argumentsSize, nil, 0) == 0 else { return nil }
+        return launchPath(fromProcessArguments: arguments.prefix(argumentsSize))
+    }
+
+    private static func readRunningApps() -> [DesktopApp] {
+        let pidsWithOnScreenWindow = readOwnerPIDsOfNormalWindows(options: .optionOnScreenOnly)
+        return NSWorkspace.shared.runningApplications.map {
+            DesktopApp(
+                name: $0.localizedName ?? $0.bundleIdentifier ?? "pid \($0.processIdentifier)",
+                pid: $0.processIdentifier, bundleID: $0.bundleIdentifier,
+                isRegular: $0.activationPolicy == .regular, isHidden: $0.isHidden,
+                hasOnScreenWindow: pidsWithOnScreenWindow.contains($0.processIdentifier))
+        }
+    }
+
+    /// Counts normal windows (layer 0) per owner with `.optionAll`, which lists the windows of hidden apps and
+    /// minimized windows too; `.optionOnScreenOnly` would miss them once an app is hidden. Needs no permission,
+    /// but window titles are not readable without Screen Recording.
+    private static func readWindowCountsByOwner() -> [String: Int] {
+        var counts: [String: Int] = [:]
+        for window in readNormalWindows(options: .optionAll) {
+            guard let owner = window[kCGWindowOwnerName as String] as? String else { continue }
+            counts[owner, default: 0] += 1
+        }
+        return counts
+    }
+
+    private static func readOwnerPIDsOfNormalWindows(options: CGWindowListOption) -> Set<Int32> {
+        Set(readNormalWindows(options: options).compactMap { $0[kCGWindowOwnerPID as String] as? Int32 })
+    }
+
+    /// The windows on layer 0. The system also keeps small windows off screen (a menu bar strip, 64x64
+    /// helpers), so a window counts only when both sides are at least `minimumWindowSide`.
+    private static func readNormalWindows(options: CGWindowListOption) -> [[String: Any]] {
+        let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
+        return windows.filter { window in
+            guard window[kCGWindowLayer as String] as? Int == 0,
+                let boundsEntry = window[kCGWindowBounds as String] as? NSDictionary,
+                let bounds = CGRect(dictionaryRepresentation: boundsEntry as CFDictionary)
+            else { return false }
+            return min(bounds.width, bounds.height) >= minimumWindowSide
+        }
+    }
+
+    private static func readOnScreenSystemDialogs() -> [Frame] {
+        let windows =
+            CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        return windows.compactMap { window in
+            guard window[kCGWindowOwnerName as String] as? String == systemDialogOwnerName,
+                let boundsEntry = window[kCGWindowBounds as String] as? NSDictionary,
+                let bounds = CGRect(dictionaryRepresentation: boundsEntry as CFDictionary)
+            else { return nil }
+            return Frame(x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height)
+        }
+    }
+}

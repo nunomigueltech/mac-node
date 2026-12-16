@@ -61,6 +61,8 @@ public struct ResultSummary: Codable, Equatable, Sendable {
     public var failureScreenshots: [String]
     /// JPEG previews of the failure screenshots, relative to the results directory; nil when there are none.
     public var failurePreviews: [String]?
+    /// Things the user should know that did not fail the job; nil when there are none.
+    public var warnings: [String]?
 
     public init(
         counts: TestCounts? = nil,
@@ -68,7 +70,8 @@ public struct ResultSummary: Codable, Equatable, Sendable {
         buildErrors: [BuildIssue] = [],
         logExcerpt: [String] = [],
         failureScreenshots: [String] = [],
-        failurePreviews: [String]? = nil
+        failurePreviews: [String]? = nil,
+        warnings: [String]? = nil
     ) {
         self.counts = counts
         self.failures = failures
@@ -76,10 +79,11 @@ public struct ResultSummary: Codable, Equatable, Sendable {
         self.logExcerpt = logExcerpt
         self.failureScreenshots = failureScreenshots
         self.failurePreviews = failurePreviews
+        self.warnings = warnings
     }
 
     enum CodingKeys: String, CodingKey {
-        case counts, failures
+        case counts, failures, warnings
         case buildErrors = "build_errors"
         case logExcerpt = "log_excerpt"
         case failureScreenshots = "failure_screenshots"

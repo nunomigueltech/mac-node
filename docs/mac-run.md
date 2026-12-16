@@ -28,7 +28,7 @@ A session is run by a detached keeper process (`mac-run run-session <id>`), star
 
 Clients use SSH with a forced command, `mac-node-dispatch`. It allows exactly these commands:
 
-- `mac-run <subcommand>` with subcommand one of `workspace-init`, `submit`, `job`, `results`, `cancel`, `status`, `session-start`, `session`, `session-end`, `ui`. `run-job` and `run-session` (internal) and `sims-setup` (local only) are refused.
+- `mac-run <subcommand>` with subcommand one of `workspace-init`, `submit`, `job`, `results`, `cancel`, `status`, `session-start`, `session`, `session-end`, `ui`, `workspaces`, `gc`, `drain`, `reap`, `doctor`. `run-job` and `run-session` (internal) and `sims-setup` (local only) are refused.
 - `rsync --server ...`, executed through `rrsync` restricted to `<root>/workspaces/`. The rrsync is a copy configured to run Homebrew's rsync 3.5.2 (see `scripts/configure-rrsync.sh`; stock rrsync runs Apple's openrsync, which rejects options Homebrew clients send).
 
 `mac-run` is always the executable beside `mac-node-dispatch`; its path is never taken from argv or PATH.
@@ -49,7 +49,7 @@ Tools on the Mac: Xcode 27.2, Homebrew rsync 3.5.2, and for UI sessions `macui` 
 | 64 | Usage error: unknown subcommand or option, missing option or value, option given twice (unless repeatable), wrong number of positional arguments, missing `--kind` for a test |
 | 65 | Invalid or unknown input: a bad value (unsafe characters, wrong enum, number out of range), an inconsistent option combination, an unknown job or workspace |
 | 70 | Internal failure (disk errors, the runner could not be started, ...) |
-| 75 | Busy: trying again later may work. `ui` while the session is still starting (after waiting 20 s) or while another action runs in the session (after waiting 10 s); an AXe call that reports `busy` |
+| 75 | Busy: trying again later may work. `ui` while the session is still starting (after waiting 20 s) or while another action runs in the session (after waiting 10 s); an AXe call that reports `busy`; `submit` and `session-start` while the Mac is draining; `gc` while another `gc` runs |
 | 77 | Refused: `macui` refused to act because the target was not the app under test (wrong process, a point on another app's window, an element of another process) |
 
 `job --follow` is the exception: it exits with the job's exit code (see Outcomes). Exit code 4 is reserved for the client's own "Mac unreachable"; `mac-run` never uses it. The `ssh` client itself exits 255 when the connection fails.
@@ -65,9 +65,9 @@ Free-form values are `--scheme`, `--device`, each `--only`, `--workspace-file`, 
 
 ## Subcommands
 
-### `workspace-init --source-path <abs> [--branch <name>]`
+### `workspace-init --source-path <abs> [--branch <name>] [--client agent|ci]`
 
-Creates (or looks up) the workspace for a source directory on the VM. Idempotent: an existing workspace keeps its `created_at`, `last_result` and `source_path`; `last_used_at` is updated and `branch` is replaced when `--branch` is given.
+Creates (or looks up) the workspace for a source directory on the VM. Idempotent: an existing workspace keeps its `created_at`, `last_result` and `source_path`; `last_used_at` is updated, `branch` is replaced when `--branch` is given and `client` is replaced when `--client` is given. A new workspace without `--client` belongs to `agent`. `gc` treats the workspaces of `ci` differently (see `gc`).
 
 Output:
 
@@ -90,7 +90,7 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
        [--kind package|unit|ui|all] [--subdir <rel>]
        [--workspace-file <rel> | --project <rel>] [--scheme S] [--device D]
        [--only <Target[/Class[/method]]>]... [--include-performance]
-       [--client agent|ci] [--lock-wait-seconds N]
+       [--test-timeout N] [--client agent|ci] [--lock-wait-seconds N]
 ```
 
 | Option | Required | Default | Constraint |
@@ -106,12 +106,13 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 | `--device` | no | `iphone` | only with `--platform ios-sim`, and only used by iOS test jobs. `iphone`, `ipad`, a golden's model name (`iPhone 17`, `iPad (A16)`), or any other model the newest iOS runtime supports, which gets a fresh device instead of a clone of a golden. UDIDs are not accepted. Anything else fails the job with the list of accepted values. See Simulator pool |
 | `--only` | no | none | repeatable; `Target`, `Target/Class` or `Target/Class/method`. Overrides what `--kind` would select |
 | `--include-performance` | no | off | flag, takes no value |
+| `--test-timeout` | no | 300 | whole number 1 to 600: the time limit in seconds of each UI test. Only for `--kind ui` or `all`, else 65 |
 | `--client` | no | `agent` | `agent` or `ci` |
-| `--lock-wait-seconds` | no | 1200 | whole number 0 to 7200 |
+| `--lock-wait-seconds` | no | 1200 | whole number 0 to 7200. One budget for all of the job's lock waits, counted from submission (see Resources and locking) |
 
 `--kind package` runs `swift test` and requires `--platform macos` and none of `--workspace-file`, `--project`, `--scheme`, `--device`, `--only` (all 65). It passes `--parallel` because SwiftPM writes XCTest results to `--xunit-output` only in parallel mode; Swift Testing results go to `xunit-swift-testing.xml` next to it.
 
-Submit validates, checks that the workspace exists, creates the job (`queued`), and starts the runner process. If starting fails, the job is set to `failed` (outcome `error`, exit code 70, message containing the spawn error) and submit exits 70. A drain flag (`<root>/drain`, see Reserved) will make submit refuse; not implemented yet.
+Submit validates, checks that the workspace exists, creates the job (`queued`), and starts the runner process. If starting fails, the job is set to `failed` (outcome `error`, exit code 70, message containing the spawn error) and submit exits 70. While the Mac is draining (see `drain`) submit exits 75 before it creates anything.
 
 Output:
 
@@ -225,7 +226,9 @@ Output:
   "disk_free_bytes": 999787929600,
   "xcode_version": "Xcode 27.2",
   "wifi": { "rssi_dbm": -25, "noise_dbm": -95, "transmit_rate_mbps": 2401.0 },
-  "memory_pressure": "normal"
+  "memory_pressure": "normal",
+  "internal_disk_free_bytes": 104000000000,
+  "stage_bytes": 700000
 }
 ```
 
@@ -236,6 +239,8 @@ Output:
 - `xcode_version` (string or `null`): first line of `/usr/bin/xcodebuild -version`; `null` if it fails.
 - `wifi` (object or `null`): signal of the Mac's Wi-Fi interface from CoreWLAN, in dBm and Mbit/s; `null` when there is no Wi-Fi interface or it is not associated.
 - `memory_pressure` (string or `null`): the kernel's memory pressure level, read from the sysctl `kern.memorystatus_vm_pressure_level`: `normal` (green), `warning` (yellow) or `critical` (red). `null` when the sysctl cannot be read or reports an unknown level.
+- `internal_disk_free_bytes` (integer): space available on the internal disk, read from the volume of the stage root, or of builder's home folder while the stage root does not exist.
+- `stage_bytes` (integer): allocated size of all test stages together, not counting the session folders; 0 when there are none (see The test stage).
 
 ### `sims-setup`
 
@@ -269,7 +274,7 @@ Output:
 
 The app job must be terminal with outcome `passed`, or `tests_failed` for a test job of kind `unit`, `ui` or `all` (a failed test run still builds the app). A `package` test job builds no app and is refused. Its platform must match the target: `macos` for `mac`, `ios-sim` for `ios`. Anything else is 65 with a message saying what is wrong. The app is the one the job's workspace last built (see UI sessions, The app); no app there is 65 `No app in <dir>; build it with mac_build first`.
 
-Session-start then sweeps dead sessions (see UI sessions), creates the session as `starting`, starts the keeper and returns at once. It does not wait for the keeper: whether the resource could be taken and the app launched is learned by polling `session`. If the keeper cannot be started the session is set to `ended` / `start_failed` and session-start exits 70.
+While the Mac is draining (see `drain`) session-start exits 75 before it looks at the job. Otherwise it sweeps dead sessions (see UI sessions), creates the session as `starting`, starts the keeper and returns at once. It does not wait for the keeper: whether the resource could be taken and the app launched is learned by polling `session`. If the keeper cannot be started the session is set to `ended` / `start_failed` and session-start exits 70.
 
 Output:
 
@@ -303,7 +308,7 @@ Output:
 - `end_reason`: only when `ended`: `ended_by_client`, `idle`, `time_limit`, `start_failed` or `keeper_died`.
 - `started_at`: the time the session was created while `starting`, then the time it became `active`. `ends_at`: `started_at` plus 20 minutes, only once active.
 - `resource`: `mac-desktop` or `sim-slot-<n>`, once taken. `app.pid`: macOS only, while the app runs. `app.path` is a real path (symlinks resolved).
-- `simulator`: iOS only, once the copy exists. `home_generation`: macOS only, the `n` of the app data directory `home-<n>` in use. `appearance`: `light` or `dark`, macOS only, once a `ui appearance` action chose it.
+- `simulator`: iOS only, once the copy exists. `home_generation`: macOS only, the `n` of the app data directory `home-<n>` in use.
 - `last_activity_at`: the time of the last activity; `started_at` when there was none yet.
 
 ### `session-end <id>`
@@ -343,14 +348,14 @@ Option values are validated before anything runs (the rules in Value rules). Pid
 | `push` | `--payload <JSON object>` (at most 4096 bytes) | 65 iOS only | Writes the payload to `push.json`, sends it to the app with `simctl push` and removes the file again, also when the push fails | yes |
 | `grant` | `--service S` | 65 iOS only | `simctl privacy grant` for the app | yes |
 | `device` | `--action home\|lock\|siri` | 65 iOS only | Presses that hardware button | yes |
-| `appearance` | `--mode light\|dark` | Remembers the mode and restarts the app with `-AppleInterfaceStyle Dark` (light: no argument); later launches and resets keep it | `simctl ui appearance` | yes |
+| `appearance` | `--mode light\|dark` | iOS only: exit 65 on macOS, because a macOS app follows the system appearance, which builder's desktop shares and mac-node does not change (the app can read a launch argument and set its own) | `simctl ui appearance` | yes |
 
 - `--service` is one of `all`, `calendar`, `contacts-limited`, `contacts`, `location`, `location-always`, `photos-add`, `photos`, `media-library`, `microphone`, `motion`, `reminders`, `siri`.
 - `--key` is one of `return`, `escape`, `tab`, `space`, `delete`, `forward-delete`, `up`, `down`, `left`, `right`, `home`, `end`, `page-up`, `page-down`, `a` to `z`, `0` to `9`; `--modifier` (repeatable) is `cmd`, `shift`, `option` or `control`.
-- `--text` must not be empty and must not contain NUL or line breaks; press `return` with `key` instead. It may start with `-`. Typed text never travels as an argument: it is written to `type.txt` in the session directory (readable by the owner only) for the length of the call and removed on every path.
+- `--text` must not be empty and must not contain NUL or line breaks; press `return` with `key` instead. It may start with `-`. Typed text never travels as an argument: it is written to `type.txt` in the session's internal folder (readable by the owner only) for the length of the call and removed on every path.
 - `launch --arg` values are passed to the app and may start with `-`; they may not be empty or contain NUL or line breaks.
-- On macOS an action that needs the app to run (every target-bound one) fails with 65 `The app of this session is not running; launch it first` after `terminate`. `launch`, `terminate`, `reset`, `appearance`, `screenshot` and `logs` still work (a screenshot is then omitted).
-- Exit codes of the tools become mac-run's: `macui` 65 and 77 stay 65 and 77; a missing permission (macui 69) and every other failure is 70 with macui's message; AXe `elementNotFound` and `ambiguousElement` are 65, `busy` is 75, everything else is 70.
+- On macOS an action that needs the app to run (every target-bound one) fails with 65 `The app of this session is not running; launch it first` after `terminate`. `launch`, `terminate`, `reset`, `screenshot` and `logs` still work (a screenshot is then omitted).
+- Exit codes of the tools become mac-run's: `macui` 65 and 77 stay 65 and 77; a missing permission (macui 69) is 70 with macui's first line (which names the permission), `; ` and the owner step of session start (remove the old `macui` entries, add the `macui` beside `mac-run` again); every other macui failure is 70 with macui's message; AXe `elementNotFound` and `ambiguousElement` are 65, `busy` is 75, everything else is 70.
 
 Output: one object with `session_id`, `action` and the action's result. Interaction actions and `screenshot` add `screenshot`; `tree` adds `tree` (nodes `{role, subrole?, identifier?, label?, value?, frame: {x, y, width, height}, enabled, children}`), `coordinate_space` (`screenshot_pixels`) and `scale` (as in `screenshot`): every frame is in the pixels of the latest screenshot, the space `tap`, `scroll` and `swipe` take, so the centre of a frame can be tapped as it is (macOS: relative to the window, times `scale`; iOS: screen points times `scale`); macOS `tree` is refused (77) when the app has no window on screen; `logs` adds `logs` (string) and `truncated` (bool: more output is waiting).
 
@@ -361,6 +366,173 @@ Output: one object with `session_id`, `action` and the action's result. Interact
   "screenshot": { "mime_type": "image/jpeg", "data": "<base64>", "width": 402, "height": 874, "scale": 1.0 }
 }
 ```
+
+### `workspaces`
+
+Read-only. It takes no options and lists every workspace folder whose `meta.json` can be read, in id order. A workspace whose meta cannot be read (for example while it is being created) is left out and named in a line on stderr.
+
+```json
+{
+  "workspaces": [
+    {
+      "workspace_id": "1a2b3c4d5e6f7a8b", "source_path": "/home/agent/app", "client": "agent",
+      "branch": "main", "last_used_at": "2026-01-31T14:03:09Z"
+    }
+  ]
+}
+```
+
+`client` is `agent` when the workspace's `meta.json` has none. `branch` is omitted when absent.
+
+### `gc [--dry-run] [--nightly | --weekly] [--gone-workspace <id>]...`
+
+Deletes what the Mac no longer needs, so the volume keeps its free space. The VM runs it on a schedule (see below); an agent can also call it. All deletion goes through one routine (see The confined delete routine), under the mac-test root and, for test stages, the stage root.
+
+| Option | Meaning |
+| --- | --- |
+| `--dry-run` | Plans and reports; changes nothing (see Dry run) |
+| `--nightly` | The regular rules plus the nightly wipe. Exclusive with `--weekly` (64) |
+| `--weekly` | The regular rules plus the weekly wipe and reports. Exclusive with `--nightly` (64) |
+| `--gone-workspace <id>` | Repeatable. A workspace whose source directory no longer exists on the client. Each value must be 16 lowercase hex digits (65, naming the value, otherwise) |
+
+Without `--nightly` and `--weekly` the schedule is `regular`.
+
+#### Rules
+
+The regular rules run on every schedule, in this order:
+
+1. `gone-workspace`: delete each workspace named by `--gone-workspace`. It is re-checked first: the id must be an existing folder directly under `workspaces/` (not a link) and its client must not be `ci`; otherwise the action is a `skip` with the reason.
+2. `stale-workspace`: delete workspaces whose `last_used_at` is more than 7 days old. A workspace without a readable `meta.json` is never judged stale.
+3. `old-results`: in each remaining workspace keep the newest 5 `results/<job-id>` folders (job ids sort by time) and delete older ones, except a folder whose job did not end with outcome `passed` and finished less than 14 days ago, which is kept. A folder without a readable `result.json` counts as not a recent failure and is deleted when it is older than the newest 5.
+
+`--nightly` then adds `ci-derived-data`: delete `DerivedData` of every remaining workspace whose client is `ci`. `--weekly` adds `packages-wipe`: delete the contents (not the folder) of `packages/xcode` and `packages/swiftpm`; the action is a `skip` while the `build` lock is held, and the lock is held during the deletion. Then, on every schedule:
+
+4. `low-disk-derived-data`: while the estimated free space is below 150 GB (150 * 10^9 bytes), delete the `DerivedData` folder of the remaining workspaces, least recently used first, until the estimate reaches 150 GB. The estimate counts what the earlier rules free. A workspace whose `DerivedData` was already wiped is not counted twice.
+5. `old-records`: delete job folders under `jobs/` and session folders under `sessions/` that ended more than 14 days ago. A job has ended when its state is terminal and its `runner.lock` is not held; a session when its state is `ended` and its `session.lock` is not held. The age is the `updated_at` of its state. A record that is not ended, or whose state cannot be read, is never deleted.
+
+Then, on every schedule, the rules for test stages (see The test stage), which delete in the stage root on the internal disk. Their paths are the workspace id (rule 8: `sessions/<session-id>`), and their JSON actions carry `"root": "stage"`:
+
+6. `stage-of-removed-workspace`: delete the stage of a workspace that an earlier rule of this plan deletes, or whose folder under `workspaces/` no longer exists.
+7. `stale-stage`: delete a stage unused for more than 7 days (the same limit as `stale-workspace`). Its last use is the modification time of its `.last-used` file; a stage without that file counts as never used.
+
+8. `session-stage-of-ended-session`: delete a folder under `sessions/` of the stage root (see The session's internal folder), path `sessions/<session-id>`, whose session is ended or has no readable state, as a crash leftover. A session whose keeper holds `session.lock`, or whose state is readable and not `ended`, keeps its folder. It takes no lock.
+
+A workspace stage is planned by at most one of rules 6 and 7. Stage and session folder bytes are on another disk, so they do not count toward the estimate of free space. A stage is deleted under its workspace's `.job.lock`, taken without waiting; if a job holds it, the action is a `skip` (reason `a job holds the workspace lock`).
+
+Any deletion inside a workspace (the workspace itself, its `DerivedData` or a `results` folder) takes that workspace's `.job.lock` without waiting and holds it for the whole deletion; if a job holds it, the action is a `skip` (reason `a job holds the workspace lock`). A workspace that a live session uses (a session that is not ended whose keeper runs or is still starting, with its app inside that workspace) is also skipped. Records are deleted without a lock because the rule only touches ended ones.
+
+`client: ci` marks a workspace as one the CI owns: `workspace-init --client ci`, usually passed by CI. `--gone-workspace` never deletes a `ci` workspace (it skips it); the stale, results, low-disk and nightly rules still apply to it. `<root>/ci/` is never touched by gc at all, at any depth, and is never emptied.
+
+#### Output
+
+```json
+{
+  "dry_run": false,
+  "schedule": "nightly",
+  "free_bytes_before": 600000000000,
+  "free_bytes_after": 640000000000,
+  "actions": [
+    { "rule": "stale-workspace", "path": "workspaces/1a2b3c4d5e6f7a8b", "bytes": 12000000000, "action": "delete", "reason": "unused for 9 days" },
+    { "rule": "old-results", "path": "workspaces/0123456789abcdef/results/20260101-101010-abcdef", "bytes": 4096, "action": "skip", "reason": "a job holds the workspace lock" }
+  ],
+  "reports": [
+    { "name": "diagnostic-reports", "path": "/Users/builder/Library/Logs/DiagnosticReports", "bytes": 1048576, "count": 3 }
+  ]
+}
+```
+
+- `rule` is one of `gone-workspace`, `stale-workspace`, `old-results`, `ci-derived-data`, `packages-wipe`, `low-disk-derived-data`, `old-records`, `stage-of-removed-workspace`, `stale-stage`, `session-stage-of-ended-session`.
+- `path` is relative to the mac-test root, or, for an action with `"root": "stage"`, to the stage root. `root` is `"mac-test"` or `"stage"` on every action. For `packages-wipe` it names the package folder whose contents are deleted. `bytes` is the allocated size, measured without following links.
+- `action` is `delete` or `skip`. In a real run an action that could not be carried out (a lock was taken meanwhile, a deletion failed) is reported as a `skip` with the reason, and gc goes on with the next one.
+- `free_bytes_before` and `free_bytes_after` are the space available on the volume of the root. In a dry run `free_bytes_after` is an estimate: `free_bytes_before` plus the bytes of the `delete` actions.
+- `reports` is empty except with `--weekly`. It measures (bytes and number of direct entries; a missing folder is 0) four folders of builder's home and deletes nothing in them: `diagnostic-reports` (`~/Library/Logs/DiagnosticReports`), `xctest-devices` (`~/Library/Developer/XCTestDevices`), `xcode-derived-data` (`~/Library/Developer/Xcode/DerivedData`) and `coresimulator-caches` (`~/Library/Developer/CoreSimulator/Caches`). `path` is absolute here.
+
+Exit 75 when another `gc` holds `locks/gc.lock`: `mac-run: Another gc is running (it holds locks/gc.lock)`.
+
+#### Dry run
+
+`--dry-run` changes nothing under the root except `gc.log` and the lock file `locks/gc.lock`: nothing is moved or deleted, the trash is not emptied, and the locks on workspaces and `build` are only read, without taking them. A dry run therefore reports every action as it plans it and cannot show a `skip` that would only happen because a lock is taken meanwhile. It appends its summary line to `gc.log` with `dry_run=true`.
+
+#### The confined delete routine
+
+All of gc's deletion is one routine, `ConfinedDeletion` (the files `<root>/drain` and doctor's `.doctor-probe` are removed directly by `drain --resume` and `doctor`):
+
+- It resolves the root once with `realpath`. A target is a path relative to the root; absolute paths, empty paths and `.` or `..` components are refused, and so are the root, `.trash`, the folders `jobs`, `sessions`, `workspaces`, `locks` and `packages` themselves (only what is inside them may go), and `ci` and everything inside it.
+- It walks from a descriptor of the root to the target's parent one component at a time with `openat(O_DIRECTORY | O_NOFOLLOW)`. A symbolic link on the way fails the walk and the target is refused, so nothing behind a link is touched.
+- It does not delete in place. It renames the target into `<root>/.trash` as `<uuid>-<name>` with `renameat`, which moves a symbolic link itself and never what it points to. A rename across volumes (`EXDEV`) is refused. A target that is already gone is not an error.
+- It then empties `.trash` one descriptor-relative step at a time: entries are classified with `fstatat(AT_SYMLINK_NOFOLLOW)`, directories are opened with `O_NOFOLLOW` and emptied before `unlinkat(AT_REMOVEDIR)`, everything else, links included, is unlinked without being followed. `removefile(3)` is not used.
+- Every real run empties `.trash` first (leftovers of a crashed run) and again at the end. A dry run does neither.
+
+The stage root has its own instance of the routine with the same walk, rename and emptying; only its protected names differ: `.trash` is off limits and no folder is protected, because its entries are the workspace folders themselves. This is the one place outside `/Volumes/Build` where `mac-run` deletes. The owner approved the exception: a UI test runner built on the external volume asks macOS for access to a removable volume and hangs until someone answers, so macOS UI test products run from a copy on the internal disk (see The test stage), and that copy has to be pruned there. A real run empties the stage root's `.trash` at the same times as the mac-test one.
+
+The weekly reports measure sizes with the same no-follow walk, from builder's home.
+
+#### gc.log
+
+`<root>/gc.log` is append-only text, one line per event, starting with the ISO 8601 UTC time. In a real run each action is logged as it is decided, then the summary line:
+
+```
+2026-01-31T03:00:01Z delete rule=stale-workspace path=workspaces/1a2b3c4d5e6f7a8b bytes=12000000000 reason=unused for 9 days
+2026-01-31T03:00:02Z skip rule=old-results path=workspaces/0123456789abcdef/results/20260101-101010-abcdef bytes=4096 reason=a job holds the workspace lock
+2026-01-31T03:00:02Z delete rule=stale-stage path=stage/0123456789abcdef bytes=700000 reason=unused for 9 days
+2026-01-31T03:00:03Z gc finished schedule=nightly dry_run=false deleted=1 skipped=1 freed_bytes=12000000000
+```
+
+Stage actions are logged with the path `stage/<workspace-id>`. A dry run writes only the summary line. `freed_bytes` is the sum of the `delete` actions. `doctor`'s `last-cleanup` check looks for a `schedule=nightly dry_run=false` line.
+
+#### Locking
+
+`gc` takes `locks/gc.lock` (flock, never deleted) without waiting, so two runs never overlap, and holds it to the end. Jobs and sessions need no knowledge of gc: gc only takes a workspace's `.job.lock` or the `build` lock for the time of one deletion, never both a workspace and a global resource at once.
+
+#### Schedule
+
+The VM runs `reap` every 10 minutes, `gc --nightly` at 03:00 and `gc --weekly` on Sundays at 04:00 from timers, and passes `--gone-workspace` for workspaces whose source directory it no longer has. The thresholds (7 days, 5 results, 14 days, 150 GB) are fixed.
+
+### `drain [--resume]`
+
+Prepares the Mac for maintenance (a restart, an update). `drain` creates the file `<root>/drain` (atomically; already existing is fine); while it exists, `submit` and `session-start` exit 75 with `The Mac is draining for maintenance; run 'mac-test drain --resume' when done`. Jobs and sessions that already exist keep running. `drain --resume` removes the file (a missing file is fine). Both print the state after the change:
+
+```json
+{ "draining": true, "running_jobs": ["20260131-140309-a1b2c3"], "active_sessions": [], "safe_to_restart": false }
+```
+
+- `draining`: true after `drain`, false after `--resume`.
+- `running_jobs`: ids of the jobs that are not terminal (the queue `status` lists, oldest first). `active_sessions`: ids of the sessions that are not `ended`.
+- `safe_to_restart`: true when both lists are empty. Poll `drain` again until it is true.
+
+The only thing `drain --resume` removes is the one file `<root>/drain`, with `unlink`; it is not part of gc. `doctor` warns while the file exists.
+
+### `reap`
+
+Housekeeping the VM runs every 10 minutes. It takes no options.
+
+1. Sweeps dead sessions of every session (see UI sessions, Dead sessions): marks each one whose keeper died as `ended` / `keeper_died`, stops its macOS app when it is certainly the session's and deletes its folder on the internal disk.
+2. Removes stale simulator copies (see Simulator pool, Stale copies). This runs `simctl`, like an iOS checkout does; a stuck simulator service makes `reap` exit 70 after the sessions were swept.
+
+```json
+{ "sessions_ended": ["20260131-141000-d4e5f6"], "simulator_copies_removed": ["mac-node copy sim-slot-1 job 20260131-140309-a1b2c3"] }
+```
+
+`sessions_ended` lists the sessions this call ended; `simulator_copies_removed` the names of the copies it deleted. Both are empty when there was nothing to do.
+
+### `doctor [--interactive]`
+
+Checks that the Mac is set up as the install expects and reports every check; the client decides what to do with a failure. Output, exit 0 whatever the results:
+
+```json
+{
+  "checks": [
+    { "name": "mac-ip", "status": "pass", "detail": "The Mac is at 192.168.1.210", "fix": "" },
+    { "name": "wifi", "status": "warn", "detail": "...", "fix": "..." }
+  ]
+}
+```
+
+`status` is `pass`, `warn`, `fail` or `skip` (a check that does not apply: only `ssd-temperature` when `smartctl` is not installed). `fix` says what to do and is the empty string for a pass. The checks, in this order: `mac-ip`, `build-volume`, `folders`, `console-user`, `screen-awake`, `display`, `automation-mode`, `wifi`, `xcode`, `ios-runtime`, `simulators`, `installed-tools`, `macui-permissions`, `authorized-key`, `ssd-temperature`, `memory-pressure`, `free-disk`, `internal-disk`, `desktop`, `last-cleanup`, `drain`. `internal-disk` passes with `<free> free on the internal disk; test stages use <total>` and warns when the internal disk has less than 20 GB free (the floor of the test stage), with a fix that names what to free and `mac-test gc`. `desktop` warns when regular apps other than Finder are visible on builder's desktop (macOS UI runs and sessions hide them; see [Desktop preparation](#desktop-preparation)) and, separately, when a `UserNotificationCenter` window is on screen (someone at the Mac must answer it); otherwise it passes.
+
+`macui-permissions` runs four probes and reports each problem it finds. (1) The permissions and the disclaim, as `macui permissions` prints them. A missing Accessibility or Screen Recording is a fail whose fix is the owner step: after every install, in System Settings › Privacy & Security under Accessibility and under Screen Recording, remove the old `macui` entry first (a stale entry for the same path silently does nothing), then add the path of the `macui` checked again; at its first screen capture answer Allow once on the alert; check with `mac-test doctor` (or `--interactive` at the Mac's console). When the system TCC database (read by probe 3) has a row for that path with `auth_value` 2 for `kTCCServiceAccessibility` or `kTCCServiceScreenCapture` and `macui permissions` still reports the permission as false, the detail is `System Settings lists macui for <Accessibility or Screen Recording>, but the entry belongs to an earlier build: remove it, then add <path> again.` If the database cannot be read, the plain `macui has no <permission> permission` detail is used. (2) How the installed `macui` is signed, from `codesign -dvv`: a `Signature=adhoc` binary warns (`macui is signed ad hoc, so macOS ties its grants to this exact build`) with a fix saying to approve again after every install (the owner step above) or to install a Developer ID signed `macui` (`make dist SIGN_IDENTITY=...`); an `Authority=` line (the first one, the signing certificate) is accepted, and the pass detail then reads `signed by <authority>, team <TeamIdentifier>`. (3) File-access requests: it reads the system TCC database `/Library/Application Support/com.apple.TCC/TCC.db` with `/usr/bin/sqlite3 -readonly` and warns once for each row of `macui` (matched by the real path of the `macui` beside `mac-run`; the same query also returns the Accessibility and Screen Recording rows of probe 1) for `kTCCServiceSystemPolicyAllFiles` or `kTCCServiceSystemPolicyRemovableVolumes`: `macui asked for file access (<service>, <time>): something handed it a path on /Volumes/Build. mac-node keeps macui's files on the internal disk; if a dialog for macui is on screen, either answer is fine.` The query is fixed and the path is compared in Swift, so it is never put into SQL. When the database cannot be read (the reader needs Full Disk Access, which remote users have over SSH), this probe warns `could not check: ...`; it never fails the check. The warning does not go away by itself: it stays while the row is in the database. (4) The screen-capture approval (see [macui](macui.md#permissions-and-the-responsibility-disclaim)): it reads `~/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist` of the user running the doctor, which has one entry per executable path, and looks up the real path of the `macui` beside `mac-run`. With no entry (or no file) it warns `macOS will ask once to let macui capture the screen without the picker; at its first capture someone at the Mac must answer Allow`. When the entry's `kScreenCapturePrivacyHintDate` is in the past it warns `macOS will show macui's screen-capture alert again at its next capture; answer Allow at the Mac`. Otherwise the pass detail ends with `; next screen-capture reminder <date>` (UTC date). A file that exists but cannot be read or parsed is reported as unreadable, like any other probe.
+
+Doctor only reads the system: it never runs `simctl` and never talks to CoreSimulator (the runtimes and the device set are found on disk), and changes nothing except a short-lived probe file `.doctor-probe` in the root, created and removed to see that the volume is writable. `--interactive` additionally asks `macui` to prompt for its Accessibility and Screen Recording permissions; run it only at the Mac's console.
 
 ### `run-job <id>` (internal)
 
@@ -403,7 +575,7 @@ A UI session lets a client drive the app that a job built: the app runs on the M
 | --- | --- |
 | `starting` | Created by `session-start`; the keeper is taking its resource and launching the app |
 | `active` | The app runs; `ui` actions are accepted |
-| `ending` | The keeper is tearing the session down (stopping the app, giving back the simulator copy) |
+| `ending` | The keeper is tearing the session down (stopping the app, deleting the session's folder on the internal disk, giving back the simulator copy) |
 | `ended` | Terminal. `end_reason` says why |
 
 | End reason | When |
@@ -411,10 +583,12 @@ A UI session lets a client drive the app that a job built: the app runs on the M
 | `ended_by_client` | `session-end` was called, or the keeper received SIGTERM |
 | `idle` | No activity for 120 s |
 | `time_limit` | 20 minutes since the session became `active` |
-| `start_failed` | The session could not start: the resource is held by someone else, `macui` or the pinned AXe is missing or wrong, the simulator or the app failed to launch. `message` has the reason |
+| `start_failed` | The session could not start: the resource is held by someone else, `macui` or the pinned AXe is missing or wrong, the app could not be copied (macOS), the simulator or the app failed to launch. `message` has the reason |
 | `keeper_died` | The keeper exited without recording the end (a crash, SIGKILL, a reboot) |
 
 A session that ended is never reused; start a new one.
+
+On macOS, every launch of the app in a session prepares the desktop first and waits for the app's window; see [Desktop preparation](#desktop-preparation).
 
 ### Limits
 
@@ -427,19 +601,19 @@ A session that ended is never reused; start a new one.
 `mac-run run-session <id>` is started by `session-start` as its own session leader with output appended to the session's `log.txt`, like a job runner, so it runs whether or not a client is connected. It ignores SIGHUP and SIGPIPE and treats SIGTERM as a request to end. Its liveness is the flock on `session.lock` (the kernel drops it when the process dies), and it holds the resource lock beside it.
 
 1. Takes `session.lock`.
-2. iOS: checks the pinned AXe (see Tools beside mac-run).
+2. macOS: runs `macui permissions` (20 s timeout) and ends with `start_failed` unless macui has both Accessibility and Screen Recording, with the message `macui lacks Accessibility; `, `macui lacks Screen Recording; ` or `macui lacks Accessibility and Screen Recording; ` followed by the owner step (see `macui-permissions` in `doctor`). Without the check a session would start, because `macui launch` needs no permission and a failing `macui tree` while waiting for the window is only logged, and then every screenshot and action would fail with exit 70. iOS: checks the pinned AXe (see Tools beside mac-run).
 3. Takes the resource (see Locks).
-4. macOS: launches the app with `macui launch`. iOS: checks a simulator copy out of the pool, installs the app and launches it.
+4. Creates the session's folder on the internal disk (see The session's internal folder). macOS: copies the app into it (see The app), then launches the copy with `macui launch`. iOS: checks a simulator copy out of the pool, installs the app and launches it.
 5. Becomes `active`, and every second checks the limits.
-6. Teardown: takes the session's `action.lock` so no action is running (waits at most 60 s, then goes on anyway), state `ending`, stops the app (macOS: `macui terminate`; iOS: the simulator copy is checked in to the pool, which removes it and never fails the session), releases the resource, writes `ended`, then releases `session.lock`. A client that sees `ended` can therefore start a new session at once.
+6. Teardown: takes the session's `action.lock` so no action is running (waits at most 60 s, then goes on anyway), state `ending`, stops the app (macOS: first reads the app's pid from `state.json`, because `ui launch` and `ui reset` start the app again with a new pid that only they store; then `macui terminate`, then every process whose executable is inside the session's internal folder is stopped as after a test run, see Desktop preparation), deletes the session's folder on the internal disk, checks the simulator copy in to the pool (iOS; the pool removes it), releases the resource, writes `ended`, then releases `session.lock`. A client that sees `ended` can therefore start a new session at once.
 
-Any failure while starting goes through the same teardown with `start_failed`.
+Any failure while starting goes through the same teardown with `start_failed`. A failure to stop the app, to delete the internal folder or to check the copy in is logged in `log.txt` and does not fail the teardown.
 
 If the keeper dies without writing the end, every reader (`session`, `status`, `ui`, the pool) reports the session as `ended` with `end_reason` `keeper_died` and message `Session keeper exited without finishing`, derived from `session.lock` not being held. Reading never writes that state; the dead-session sweep does (below). A freshly created `starting` session is given 30 s to get its keeper running before that applies.
 
 ### Dead sessions
 
-`session-start` (for every session) and `session-end` (for the session it ends) sweep dead sessions: sessions not recorded as `ended` whose keeper is gone. The sweep writes `ended` / `keeper_died` and, for a macOS session whose state has an app pid, terminates that process only when all three hold: the pid is running, its enclosing app's bundle identifier equals the recorded one, and its executable is inside the recorded app path. Any mismatch leaves the process alone (the pid may have been reused) and is reported on stderr. iOS copies are not touched by the sweep: the copy's name carries the session id and the pool's stale sweep removes it at the next iOS checkout, because its session lock is not held. The flock on the resource is dropped by the kernel with the keeper, so the resource is free at once.
+`session-start` (for every session) and `session-end` (for the session it ends) sweep dead sessions: sessions not recorded as `ended` whose keeper is gone. The sweep writes `ended` / `keeper_died` and, for a macOS session whose state has an app pid, terminates that process only when all three hold: the pid is running, its enclosing app's bundle identifier equals the recorded one, and its executable is inside the recorded app path. Any mismatch leaves the process alone (the pid may have been reused) and is reported on stderr. After that step, for every dead session it ends (macOS or iOS), the sweep deletes the session's folder on the internal disk; a failure is reported on stderr and does not stop the sweep. iOS copies are not touched by the sweep: the copy's name carries the session id and the pool's stale sweep removes it at the next iOS checkout, because its session lock is not held. The flock on the resource is dropped by the kernel with the keeper, so the resource is free at once.
 
 ### Locks
 
@@ -447,19 +621,23 @@ A session holds one resource for its whole life: `mac-desktop` for `mac`, the fi
 
 ### The app
 
-`session-start` finds the app in the job's workspace, in `<workspace>/DerivedData/Build/Products/Debug` (macOS) or `.../Debug-iphonesimulator` (iOS): the `*.app` directories there, ignoring names ending in `-Runner.app` (UI test runners). One candidate is used. Several: the one named `<scheme>.app` when the job's request has a scheme, otherwise 65 listing the candidates. Its bundle identifier and executable name are read from `Contents/Info.plist` (macOS) or `Info.plist` (iOS). The session drives the workspace's current product, not a copy: a later build in the same workspace replaces it, so build again and start a new session after changing the code. A session does not take the workspace lock, so a build that runs in the workspace meanwhile can replace the app under it.
+`session-start` finds the app in the job's workspace, in `<workspace>/DerivedData/Build/Products/Debug` (macOS) or `.../Debug-iphonesimulator` (iOS): the `*.app` directories there, ignoring names ending in `-Runner.app` (UI test runners). One candidate is used. Several: the one named `<scheme>.app` when the job's request has a scheme, otherwise 65 listing the candidates. Its bundle identifier and executable name are read from `Contents/Info.plist` (macOS) or `Info.plist` (iOS). macOS: the keeper then copies the app to `<internal>/app/<Name>.app` with Homebrew `rsync -a --delete` (the copy mechanism of The test stage) and the session runs that copy: the copy's path is the app path in `state.json`, in every `macui` call and in the dead-session sweep's check that the executable is inside the app. If the copy fails, the session ends with `start_failed` and a message naming the app's path and the destination. A later build in the workspace therefore does not replace the app under a running session: build again and start a new session after changing the code. iOS: the session installs the workspace's current product from the workspace, as before; a build that runs in the workspace meanwhile can replace it before the install. A session does not take the workspace lock.
+
+### The session's internal folder
+
+`macui` re-executes itself with responsibility disclaimed, so it does not inherit sshd's Full Disk Access; anything it or the app it launches touches on the external volume raises a "removable volume" prompt that nobody answers, and the call blocks. So everything of a session that they touch is in `~/Library/Caches/mac-node/stage/sessions/<session-id>/` on the internal disk (`MacTestPaths.sessionStageDirectory`), which the keeper (which has sshd's access) creates before it launches the app: `app-output.log`, `home-<n>/`, `screen.png`, `type.txt` and, on macOS, `app/<Name>.app`. This holds for both targets except the app copy, which only macOS has. Everything else of the session (`state.json`, locks, `log.txt`, `request.json`, `activity`, `logs-cursor`, `push.json`, `keeper.pid`) stays in `sessions/<session-id>/` on the build volume. The folder has no size cap and no eviction. It is deleted with `ConfinedDeletion` on the stage root: by the keeper at teardown after the app is stopped, by the dead-session sweep for each dead session it ends, and by `gc` (rule 8) for a crash leftover. Because it is deleted at the end of the session, `app-output.log` and the old `home-<n>/` folders are gone once the session has ended.
 
 ### The macOS data home
 
-The app starts with its home directory redirected to `<session>/home-<n>/` (`CFFIXED_USER_HOME`), so its data is kept apart from builder's. `n` is 1 at start and is shown as `home_generation`. `launch` and `appearance` keep the same home; `reset` terminates the app, switches to `home-<n+1>` (new and empty) and launches. Old homes are left on disk. Which files an app keeps there depends on how it finds its data directory.
+The app starts with its home directory redirected to `<internal>/home-<n>/` (`CFFIXED_USER_HOME`; `<internal>` is the session's internal folder), so its data is kept apart from builder's. `n` is 1 at start and is shown as `home_generation`. `launch` keeps the same home; `reset` terminates the app, switches to `home-<n+1>` (new and empty) and launches. Old homes stay in the internal folder until the session ends. Which files an app keeps there depends on how it finds its data directory.
 
 ### Screenshots
 
-A screenshot is a JPEG (quality 0.7), base64 in `screenshot.data`, with `mime_type` `image/jpeg`, `width`, `height` and `scale`. There is one image pixel per point, and the long edge is capped at 1280 pixels; `scale` is image pixels per point (1.0 unless capped). macOS: the app's frontmost normal on-screen window (that window only, without the cursor), in window points. iOS: the simulator screen in screen points (for example 402x874). Coordinates for `tap`, `scroll` and `swipe` are pixels of the screenshot, converted to points with the scale; a pixel outside the image is 65. The geometry is read at the time of the call, so after a resize read a new screenshot first.
+The screenshot is first written as a PNG, `screen.png` in the session's internal folder, and encoded from there. A screenshot is a JPEG (quality 0.7), base64 in `screenshot.data`, with `mime_type` `image/jpeg`, `width`, `height` and `scale`. There is one image pixel per point, and the long edge is capped at 1280 pixels; `scale` is image pixels per point (1.0 unless capped). macOS: the app's frontmost normal on-screen window (that window only, without the cursor), in window points. iOS: the simulator screen in screen points (for example 402x874). Coordinates for `tap`, `scroll` and `swipe` are pixels of the screenshot, converted to points with the scale; a pixel outside the image is 65. The geometry is read at the time of the call, so after a resize read a new screenshot first.
 
 ### Logs
 
-`logs` returns what the app itself wrote to standard output and standard error since the last `logs` call, plus its `os_log`/`Logger` messages, which are mirrored to standard error (`OS_ACTIVITY_DT_MODE=YES`; iOS: `SIMCTL_CHILD_OS_ACTIVITY_DT_MODE`), all while launched by the session (also after a `launch`, `reset` or `appearance`). Not included: system logs, crash reports, anything another process wrote. The system log is not used because `log show` is denied for the builder user. The text is in `<session>/app-output.log`; `logs-cursor` holds the byte offset already returned. `--max-bytes` (default 65536) limits one call to that many bytes, cut at a character boundary; `truncated` is true when more is waiting. If the log is shorter than the cursor (it was emptied), reading starts again at 0.
+`logs` returns what the app itself wrote to standard output and standard error since the last `logs` call, plus its `os_log`/`Logger` messages, which are mirrored to standard error (`OS_ACTIVITY_DT_MODE=YES`; iOS: `SIMCTL_CHILD_OS_ACTIVITY_DT_MODE`), all while launched by the session (also after a `launch` or `reset`). Not included: system logs, crash reports, anything another process wrote. The system log is not used because `log show` is denied for the builder user. The text is in `<internal>/app-output.log` (the session's internal folder); `logs-cursor`, in the session directory, holds the byte offset already returned. `--max-bytes` (default 65536) limits one call to that many bytes, cut at a character boundary; `truncated` is true when more is waiting. If the log is shorter than the cursor (it was emptied), reading starts again at 0.
 
 ### Target enforcement
 
@@ -477,29 +655,38 @@ The session's state records the app's path, bundle identifier, executable and, o
     runner.pid  runner.lock  cancel-requested
   sessions/<session-id>/
     request.json  state.json  log.txt  session.lock  action.lock
-    keeper.pid  activity  end-requested  logs-cursor  app-output.log
-    screen.png  push.json  type.txt  home-<n>/
+    keeper.pid  activity  end-requested  logs-cursor  push.json
   workspaces/<workspace-id>/
     src/  DerivedData/  results/<job-id>/  meta.json  .job.lock
   locks/
-    build.lock  mac-desktop.lock  sim-slot-1.lock  sim-slot-2.lock
+    build.lock  mac-desktop.lock  sim-slot-1.lock  sim-slot-2.lock  gc.lock
   packages/
     xcode/  swiftpm/
-  drain          (reserved)
+  drain          (exists only while draining)
+  gc.log
+  .trash/        (gc moves what it deletes here, then empties it)
+  ci/            (never touched by gc)
 /Volumes/Build/sims/
   Devices/       (builder's simulator device set; not under <root>, see Simulator pool)
+~/Library/Caches/mac-node/stage/      (the stage root, on the internal disk; see The test stage)
+  <workspace-id>/
+    <product folder>/  <name>.xctestrun  .last-used
+  sessions/<session-id>/
+    app-output.log  screen.png  type.txt  home-<n>/  app/<Name>.app
+  .trash/        (gc and eviction move what they delete here, then empty it)
 ```
 
 All files are written atomically as JSON with sorted keys and ISO 8601 dates. Clients should read through `mac-run`, not these files.
 
 - `request.json`, `status.json`, `log.txt` are created by submit; `result.json` when the job ends (by the runner, or by `cancel` when no runner is left); `runner.pid` (the runner's process id) by submit; `runner.lock` is held (flock) by the live runner; `cancel-requested` is an empty marker.
-- `sessions/<id>/` files (session directories are never deleted):
+- `sessions/<id>/` files (`gc` deletes the directory of a session that ended more than 14 days ago, and the folder of a job likewise: see `gc`):
   - `request.json`: `{target, app_job_id, device?, client, submitted_at}`, written at creation.
-  - `state.json`: the `session` output without `session_id` and `last_activity_at`, plus `appearance` (`light` or `dark`, macOS, once chosen); written by the keeper and by `ui` actions that change the app (its pid, the home generation).
+  - `state.json`: the `session` output without `session_id` and `last_activity_at`; written by the keeper and by `ui` actions that change the app (its pid, the home generation).
   - `log.txt`: the keeper's own lines and its output. It never contains typed text or payloads.
   - `session.lock`: flock held by the live keeper, with the holder JSON; its liveness. `action.lock`: held by one `ui` call at a time and by the keeper during teardown. `keeper.pid`: the keeper's process id.
   - `activity`: empty; its modification time is the last activity. `end-requested`: empty marker written by `session-end`.
-  - `app-output.log` and `logs-cursor`: see Logs. `home-<n>/`: macOS app data homes. `screen.png`: the latest screenshot before JPEG encoding. `push.json`: exists only during a `push` call. `type.txt`: exists only during a `type` call.
+  - `logs-cursor`: see Logs. `push.json`: exists only during a `push` call.
+  - Not here but in the session's internal folder under the stage root (see The session's internal folder): `app-output.log` (see Logs), `home-<n>/` (macOS app data homes), `screen.png` (the latest screenshot before JPEG encoding), `type.txt` (exists only during a `type` call) and `app/<Name>.app` (the macOS app copy).
 - `locks/*.lock` carry the holder JSON while held; lock files are never deleted.
 - `src/` is the rsync target. `DerivedData/` and `results/` are runner outputs. `.job.lock` is the workspace lock.
 
@@ -514,12 +701,12 @@ All files are written atomically as JSON with sorted keys and ISO 8601 dates. Cl
 {
   "workspace_id": "1a2b3c4d5e6f7a8b", "action": "test", "platform": "macos", "kind": "unit",
   "subdir": "App", "scheme": "App",
-  "only": ["AppTests/Login"], "include_performance": false, "client": "agent",
+  "only": ["AppTests/Login"], "include_performance": false, "test_timeout_seconds": 120, "client": "agent",
   "lock_wait_seconds": 1200, "submitted_at": "2026-01-31T14:03:09Z"
 }
 ```
 
-`kind`, `subdir`, `workspace_file`, `project`, `scheme`, `device` are omitted when not given. `only` is always an array.
+`kind`, `subdir`, `workspace_file`, `project`, `scheme`, `device`, `test_timeout_seconds` are omitted when not given. `only` is always an array.
 
 ### status.json
 
@@ -541,11 +728,12 @@ All files are written atomically as JSON with sorted keys and ISO 8601 dates. Cl
 {
   "source_path": "/home/agent/app", "branch": "main",
   "created_at": "2026-01-30T09:00:00Z", "last_used_at": "2026-01-31T14:03:09Z",
-  "last_result": { "job_id": "...", "action": "test", "platform": "macos", "kind": "unit", "outcome": "passed", "finished_at": "2026-01-31T09:10:00Z" }
+  "last_result": { "job_id": "...", "action": "test", "platform": "macos", "kind": "unit", "outcome": "passed", "finished_at": "2026-01-31T09:10:00Z" },
+  "client": "ci"
 }
 ```
 
-`branch`, `last_result` and `last_result.kind` are omitted when absent.
+`branch`, `last_result`, `last_result.kind` and `client` are omitted when absent; a workspace without `client` belongs to `agent`.
 
 ### Results directory
 
@@ -560,7 +748,8 @@ All files are written atomically as JSON with sorted keys and ISO 8601 dates. Cl
   "build_errors": [ { "message": "...", "file": "File.swift", "line": 3 } ],
   "log_excerpt": [ "line", "line" ],
   "failure_screenshots": [ "attachments/shot.png" ],
-  "failure_previews": [ "attachments/previews/1.jpg" ]
+  "failure_previews": [ "attachments/previews/1.jpg" ],
+  "warnings": [ "Windows left open by the tests: Finder +2" ]
 }
 ```
 
@@ -568,6 +757,7 @@ All files are written atomically as JSON with sorted keys and ISO 8601 dates. Cl
 - In `failures`, `target`, `file`, `line` are optional; in `build_errors`, `file` and `line` are optional.
 - `failure_screenshots` are paths relative to the results directory. For UI tests these are usually screen recordings (`.mp4`), since Xcode records the screen during UI tests; images (`.png`, `.jpg`, `.heic`) appear when a test attaches them.
 - `failure_previews` are JPEG previews of the first failure screenshots, at most 4, long edge at most 1024 pixels (the last frame for recordings), as paths relative to the results directory. Omitted when there are none.
+- `warnings` are lines about things that did not fail the job. Today only one exists: `Windows left open by the tests: Finder +2` (see [Desktop preparation](#desktop-preparation)). Omitted when there are none. `mac_results` returns it inside `summary`; the CLI prints each as `WARNING <line>`.
 
 ## Resources and locking
 
@@ -578,11 +768,39 @@ Locks are flock files under `locks/` (the kernel drops them when a process dies)
 - For the test phase the job releases `build` and takes `mac-desktop` (every macOS `xcodebuild` test kind) or a free `sim-slot` (iOS simulator).
 - A job never holds two global resources at once. (`sims-setup` is the exception: it holds both sim slots.)
 - A UI session keeper holds one global resource for the whole session (`mac-desktop` or a `sim-slot`), without waiting for it (see UI sessions, Locks). A job and a session therefore exclude each other on `mac-desktop` and on a slot.
-- A job that cannot get a lock waits up to `lock_wait_seconds`, setting its message to `Waiting for <lock>: <client> job <id> since HH:MM…` (naming the current holder), then ends with outcome `lock_timeout`.
+- A job that cannot get a lock polls for it, setting its message to `Waiting for <lock>: <client> job <id> since HH:MM…` (naming the current holder). The wait is one budget: every lock the job takes (the workspace lock, `build`, then `mac-desktop` or a `sim-slot`) shares the deadline `submitted_at + lock_wait_seconds`, so time spent waiting for one lock, or queued before the runner started, is not available to the next. When the deadline has passed, the job ends with outcome `lock_timeout`.
 - Performance tests (test names containing `Performance`) are skipped unless `--include-performance` is given.
+- UI tests (`--kind ui` and the UI part of `all`, on both platforms) run with a per-test time limit: `-test-timeouts-enabled YES -default-test-execution-time-allowance <N> -maximum-test-execution-time-allowance 600`, where N is `--test-timeout` (default 300). A test that runs longer fails by name in the results summary, with xcresult's timeout message as the failure message. xcodebuild rounds the allowance up to whole minutes. `all` runs unit and UI tests in one xcodebuild invocation, so its limit covers the unit tests too. `unit` and `package` runs get no limit: a hanging unit test is rare, and a one-minute granularity suits UI tests.
 - macOS UI and `all` test kinds run serially (no parallel testing); macOS unit tests may run in parallel. iOS simulator tests always run serially (`-parallel-testing-enabled NO`): parallel testing would clone the destination into `~/Library/Developer/XCTestDevices`, outside the simulator pool.
 - An iOS test job holds its sim slot for the whole test phase, and runs on a simulator copy that the pool creates after the slot is taken and removes before the slot is released (see Simulator pool).
+- `build-for-testing` on `macos` (every test kind, so the workspace's test builds stay incremental with each other) also passes `GCC_GENERATE_DEBUGGING_SYMBOLS=NO`, so the products carry no debug map. Otherwise the UI test runner, which runs from the internal stage, would read the object files in `DerivedData` on `/Volumes/Build` to symbolicate the call stack of a failure, and macOS would show a removable-volume prompt that nobody answers. Failure files and lines in the results come from the paths XCTest records, not from debug info. As a result crash logs of macOS UI test runs lack line numbers. iOS test builds and `--action build` do not get the setting.
 - xcodebuild runs with signing overridden: macOS ad-hoc (`CODE_SIGN_IDENTITY=-`, manual style, empty team and provisioning profile), iOS simulator `CODE_SIGNING_ALLOWED=NO`.
+
+## Desktop preparation
+
+macOS UI work runs on builder's real desktop, so other apps and their windows can be in the way (a Terminal in front, a Settings window over the app's). Before such work `mac-run` hides them.
+
+- What: every regular app (activation policy `.regular`) that is not hidden yet and owns a normal window (layer 0, at least 100 points on a side) on screen, Finder included when it has one, is hidden with `NSRunningApplication.hide()`. The app under test is skipped when it is known (matched by bundle identifier). After 1 s `mac-run` reads each app's `isHidden` again, because `hide()`'s return value is not reliable. It logs `Hid Terminal (pid 996), System Settings (pid 17843)` and, for an app that is still visible, `Could not hide <name> (pid <n>)`. Nothing is logged when there is nothing to hide.
+- When, in a test run: for `ui` and `all` jobs on `macos`, once, after the job holds `mac-desktop` and before `test-without-building`. The app under test is not running yet, so nothing is skipped. Nothing is done while the tests run, so a window a test opens itself is not hidden. The lines go to the job log.
+- When, in a session (`--target mac`): after every `macui launch`, that is at session start and in the relaunch done by `ui launch` and `ui reset`. After hiding, `mac-run` activates the app (brings it to the front), then polls `macui tree` every 0.5 s for up to 10 s until the app has a window on screen, so the next screenshot shows it. On timeout it logs `<bundle id> had no window on screen after 10 s; continuing`, and if macui cannot be asked it logs why; either way the launch carries on. The lines go to the session log.
+- Before the tests, in a macOS UI test run, and at macOS session start (after the keeper holds `mac-desktop`, before it launches the app): every process whose executable (symlinks resolved) is anywhere inside the stage root `~/Library/Caches/mac-node/stage/` (every workspace stage and every session folder) is stopped the same way (asked to quit, forced after 5 s, logged as `Stopped <name> (pid <n>), still running from stage`). With `mac-desktop` held, nothing there can legitimately be running, and a leftover copy of the app under test (from an earlier run or session) would sit in front of the new one and take the clicks. Nothing outside the stage root is touched and a failure to stop is never a failure of the job or session.
+- After the tests, in a macOS UI test run: every process whose executable (symlinks resolved) is inside the job's test stage is asked to quit, forced after 5 s, and logged as `Stopped MacNodeFixture (pid 22469), still running from <the stage folder name>`. XCUITest starts the app through LaunchServices, so it would otherwise outlive the run. This happens on pass, fail, error and cancel (SIGTERM) but not when `cancel` has to send SIGKILL; nothing outside the stage is touched and a failure to stop is never a job failure.
+- Windows left open, in a macOS UI test run: `mac-run` reads how many normal windows (layer 0) each app owns, with `CGWindowListCopyWindowInfo` and `.optionAll` (no permission needed), once before it hides the other apps and once after the tests, after the app under test was stopped. `.optionAll` also lists the windows of hidden apps and minimized windows, which `.optionOnScreenOnly` would not; windows under 100 points on a side are ignored because the system keeps menu-bar strips and 64x64 helpers off screen. An app that owns more windows after than before is named with the difference, one entry per app, sorted by name: `Windows left open by the tests: Finder +2`. The line goes to the job log and to `warnings` in `summary.json`. Window titles are not readable without Screen Recording, so only the app and the count are known. `mac-run` never closes another app's windows, and a run that ends by an error before the tests finish reports nothing.
+- Never: apart from that, an app is never quit, and nothing is unhidden afterwards. Hiding apps never fails a job or a session; what goes wrong there is logged. Only a system dialog fails the work, as described next.
+- A system dialog (a privacy prompt shown by `UserNotificationCenter`) cannot be hidden, and `mac-run` never clicks or dismisses it. It swallows clicks meant for the app, so work fails fast instead: before the desktop is prepared in a macOS UI test run, and before every `macui launch` of a session (start, `ui launch`, `ui reset`), a `UserNotificationCenter` window on screen fails the job with outcome `error` (exit 70, tests not started), or the session start or the action (exit 70), with `A system dialog (UserNotificationCenter) is on builder's desktop at <x>,<y> <w>x<h>; someone at the Mac must answer it (for macui's screen-capture alert: Allow). Nothing was clicked.` Nothing is launched. Someone at the Mac must answer it; `doctor` warns about it too.
+
+## The test stage
+
+A macOS UI test runner built into `DerivedData` on `/Volumes/Build` asks macOS for access to a removable volume once per build and hangs until someone answers. A runner copied to the internal disk does not ask. So for macOS `ui` and `all` test jobs, the runner copies the test products to a stage and runs the tests from there. Unit and package tests and iOS simulator tests run in place.
+
+- Where: `~/Library/Caches/mac-node/stage/<workspace-id>/`, one stage per workspace. It holds the product folders that the `.xctestrun` names (for example `Debug/`), the `.xctestrun`, and an empty `.last-used` file whose modification time is the stage's last use.
+- When: after the build, inside the job's workspace lock. Both the test enumeration and `test-without-building` use the staged `.xctestrun`.
+- Desktop: on the same jobs the runner hides the other apps before the tests start; see [Desktop preparation](#desktop-preparation).
+- Kept and synced: the stage stays after the job and the next job updates it with Homebrew `rsync -a --delete --delete-excluded`, so unchanged files are not copied again and product folders or `.xctestrun` files that the new build no longer has are removed. `.last-used` is rewritten after each copy.
+- Eviction: before copying, the runner evicts the stages of other workspaces, least recently used first (a stage without `.last-used` is the oldest), until staging leaves at least 20 GB free on the internal disk and all stages together are at most 20 GB. A stage whose workspace lock is held is left out of the plan; one whose lock is taken after the plan is made is kept and logged. Each eviction is logged in the job log and in `gc.log` (`rule=stage-eviction`).
+- Refusals: the job ends with outcome `error` when the products alone are larger than the 20 GB cap, or when evicting every other stage still would not leave 20 GB free. The message names the free space and the floor.
+- The stage root also holds `sessions/`, one folder per UI session (see The session's internal folder). It is not a workspace stage: eviction, the stage rules of `gc` and `stage_bytes` consider only folders named like a workspace id, so they ignore it.
+- `gc` also prunes stages (see `gc`, rules 6 and 7) and removes the session folders of ended sessions (rule 8); `status` reports `internal_disk_free_bytes` and `stage_bytes`; `doctor` has the `internal-disk` check.
 
 ## Simulator pool
 
@@ -617,7 +835,7 @@ slot lock, sweep stale copies, clone (or create), boot, test, shutdown, delete, 
 
 ### Stale copies
 
-A copy is stale when its owner is gone: for a job copy, the runner lock of the job in its name is not held (the runner was killed by SIGKILL from `cancel`, a crash, a reboot); for a session copy, `session.lock` of the session in its name is not held (its keeper died). The sweep is best-effort: a stale copy that cannot be deleted is logged and left for the next sweep, and the checkout goes on (a timeout of the simulator service still fails it). The sweep removes stale copies at the start of every checkout on either slot, so a copy left by a killed job disappears at the next iOS test job. `cancel` does not sweep, because a stuck simulator service would overrun its time limit. A scheduled cleanup (M5) will also remove stale copies.
+A copy is stale when its owner is gone: for a job copy, the runner lock of the job in its name is not held (the runner was killed by SIGKILL from `cancel`, a crash, a reboot); for a session copy, `session.lock` of the session in its name is not held (its keeper died). The sweep is best-effort: a stale copy that cannot be deleted is logged and left for the next sweep, and the checkout goes on (a timeout of the simulator service still fails it). The sweep removes stale copies at the start of every checkout on either slot, so a copy left by a killed job disappears at the next iOS test job. `cancel` does not sweep, because a stuck simulator service would overrun its time limit. `reap`, which the VM runs every 10 minutes, removes them too.
 
 ### Erase
 
@@ -639,5 +857,4 @@ The AXe release that iOS sessions use is pinned in `Sources/MacRunCore/AXePin.sw
 
 ## Reserved
 
-- A drain flag file `<root>/drain` will make `submit` refuse new jobs (for maintenance). Not implemented; the check belongs in `submit`.
 - Exit code 4 belongs to the client ("Mac unreachable").

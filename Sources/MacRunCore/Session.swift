@@ -134,8 +134,6 @@ struct SessionStatus: Codable, Sendable, Equatable {
     var simulator: SessionSimulator?
     /// The number of the app data directory `home-<n>` in use (macOS).
     var homeGeneration: Int?
-    /// The appearance a `ui appearance` action chose for the macOS app; later launches keep it.
-    var appearance: AppearanceMode?
 
     private enum CodingKeys: String, CodingKey {
         case state
@@ -149,6 +147,5 @@ struct SessionStatus: Codable, Sendable, Equatable {
         case app
         case simulator
         case homeGeneration = "home_generation"
-        case appearance
     }
 }

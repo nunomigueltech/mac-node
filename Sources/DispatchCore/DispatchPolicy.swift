@@ -12,6 +12,7 @@ public struct DispatchPolicy {
     public static let allowedMacRunSubcommands = [
         "workspace-init", "submit", "job", "results", "cancel", "status",
         "session-start", "session", "session-end", "ui",
+        "workspaces", "gc", "drain", "reap", "doctor",
     ]
 
     public let executableDirectory: URL

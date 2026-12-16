@@ -57,6 +57,7 @@ struct MacRun {
     let readMemoryPressure: @Sendable () -> MemoryPressure?
     let simulatorPoolConfiguration: SimulatorPoolConfiguration
     let tools: any ToolRunning
+    let desktop: DesktopPreparation
 
     var jobStore: JobStore { JobStore(paths: paths) }
     var sessionStore: SessionStore { SessionStore(paths: paths) }
@@ -86,6 +87,8 @@ struct MacRun {
             throw CommandLineError.invalidInput(error.description)
         } catch let error as BuiltAppError {
             throw CommandLineError.invalidInput(error.description)
+        } catch let error as GarbageCollectionError {
+            throw CommandLineError.busy(error.description)
         } catch {
             throw CommandLineError.internalFailure(describeForUser(error))
         }
@@ -94,7 +97,9 @@ struct MacRun {
     private func execute(_ command: Command) throws -> CommandResult {
         switch command {
         case .help(let usage): return .output(usage)
-        case .workspaceInit(let sourcePath, let branch): return try encode(initializeWorkspace(sourcePath, branch))
+        case .workspaceInit(let sourcePath, let branch, let client):
+            return try encode(initializeWorkspace(sourcePath, branch, client))
+        case .workspaces: return try encode(listWorkspaces())
         case .submit(let workspace, let request): return try encode(submit(request, in: workspace))
         case .job(let query): return try encode(showJob(query))
         case .followJob(let id, let logOffset): return .exitCode(try followJob(id, fromOffset: logOffset))
@@ -108,13 +113,19 @@ struct MacRun {
         case .sessionEnd(let id): return try encode(endSession(id))
         case .runSession(let id): return .exitCode(try runSessionKeeper(id))
         case .ui(let request): return try encode(performUI(request))
+        case .gc(let request): return try encode(collectGarbage(request))
+        case .drain(let isResume): return try encode(drain(isResume: isResume))
+        case .reap: return try encode(reap())
+        case .doctor(let isInteractive): return try encode(Doctor(paths: paths, isInteractive: isInteractive).run())
         }
     }
 
     // MARK: workspace-init
 
-    private func initializeWorkspace(_ sourcePath: String, _ branch: String?) throws -> WorkspaceInitOutput {
-        let id = try workspaceStore.initialize(sourcePath: sourcePath, branch: branch, now: clock())
+    private func initializeWorkspace(
+        _ sourcePath: String, _ branch: String?, _ client: ClientKind?
+    ) throws -> WorkspaceInitOutput {
+        let id = try workspaceStore.initialize(sourcePath: sourcePath, branch: branch, client: client, now: clock())
         return WorkspaceInitOutput(
             workspaceID: id.rawValue,
             srcPath: "\(id.rawValue)/src/",
@@ -122,9 +133,30 @@ struct MacRun {
         )
     }
 
+    // MARK: workspaces
+
+    private func listWorkspaces() throws -> WorkspacesOutput {
+        var entries: [WorkspacesOutput.Entry] = []
+        for id in try workspaceStore.listWorkspaceIDs() {
+            do {
+                entries.append(WorkspacesOutput.Entry(id: id, meta: try workspaceStore.readMeta(id)))
+            } catch {
+                reportOnStandardError("mac-run: Skipping workspace \(id): \(describeForUser(error))")
+            }
+        }
+        return WorkspacesOutput(workspaces: entries)
+    }
+
     // MARK: submit
 
+    /// Checked before a job or session is created, so a draining Mac leaves nothing behind.
+    func refuseWhileDraining() throws {
+        guard FileManager.default.fileExists(atPath: paths.drainFile.path) else { return }
+        throw CommandLineError.busy("The Mac is draining for maintenance; run 'mac-test drain --resume' when done")
+    }
+
     private func submit(_ request: JobRequest, in workspace: WorkspaceID) throws -> SubmitOutput {
+        try refuseWhileDraining()
         _ = try workspaceStore.readMeta(workspace)
         try rejectPathsEscapingSource(of: request, in: workspaceStore.layout(for: workspace).sourceDirectory)
 
@@ -283,10 +315,12 @@ struct MacRun {
             resources: resources,
             jobs: try listQueuedJobs(),
             sessions: try listActiveSessions(),
-            diskFreeBytes: try readFreeDiskBytes(),
+            diskFreeBytes: try GarbageCollector.readFreeDiskBytes(of: paths.root),
             xcodeVersion: readXcodeVersion(),
             wifi: readWifiStatus(),
-            memoryPressure: readMemoryPressure()
+            memoryPressure: readMemoryPressure(),
+            internalDiskFreeBytes: try InternalDisk.readFreeBytes(stageRoot: paths.stageRoot),
+            stageBytes: try InternalDisk.readStageBytes(paths: paths)
         )
     }
 
@@ -302,15 +336,6 @@ struct MacRun {
             }
         }
         return queuedJobs
-    }
-
-    private func readFreeDiskBytes() throws -> Int {
-        let key = URLResourceKey.volumeAvailableCapacityForImportantUsageKey
-        let capacity = try paths.root.resourceValues(forKeys: [key]).volumeAvailableCapacityForImportantUsage
-        guard let capacity else {
-            throw CommandLineError.internalFailure("Cannot read the free disk space of \(paths.root.path)")
-        }
-        return Int(capacity)
     }
 
     private func readXcodeVersion() -> String? {
@@ -342,6 +367,44 @@ struct MacRun {
         )
     }
 
+    // MARK: gc
+
+    private func collectGarbage(_ request: GarbageCollectionRequest) throws -> GarbageCollectionReport {
+        try GarbageCollector(paths: paths, now: clock).run(
+            schedule: request.schedule, isDryRun: request.isDryRun, goneWorkspaces: request.goneWorkspaces)
+    }
+
+    // MARK: drain
+
+    private func drain(isResume: Bool) throws -> DrainOutput {
+        if isResume {
+            try removeDrainFile()
+        } else {
+            try Data().write(to: paths.drainFile, options: .atomic)
+        }
+        let runningJobs = try listQueuedJobs().map(\.jobID)
+        let activeSessions = try listActiveSessions().map(\.sessionID)
+        return DrainOutput(
+            isDraining: !isResume, runningJobs: runningJobs, activeSessions: activeSessions,
+            isSafeToRestart: runningJobs.isEmpty && activeSessions.isEmpty)
+    }
+
+    /// Unlinks exactly the one fixed file, so a directory or link put there is never followed or emptied.
+    private func removeDrainFile() throws {
+        let path = paths.drainFile.path
+        guard unlink(path) == 0 || errno == ENOENT else {
+            throw CommandLineError.internalFailure("Cannot remove \(path): \(String(cString: strerror(errno)))")
+        }
+    }
+
+    // MARK: reap
+
+    private func reap() throws -> ReapOutput {
+        let endedSessions = try makeDeadSessionSweeper().sweepAll()
+        return ReapOutput(
+            endedSessions: endedSessions.map(\.rawValue), removedSimulatorCopies: try simulatorPool.removeStaleCopies())
+    }
+
     // MARK: helpers
 
     /// Returns whether `isDone` became true before `timeoutSeconds` passed. Always checks once.
@@ -370,7 +433,7 @@ public enum MacRunMain {
             sessionLaunching: .detachedProcess(paths: paths),
             executableDirectory: ExecutableLocation.currentExecutableDirectory,
             readWifiStatus: WifiStatus.readFromCoreWLAN, readMemoryPressure: MemoryPressure.readFromKernel,
-            simulatorPoolConfiguration: .production, tools: SystemTools()
+            simulatorPoolConfiguration: .production, tools: SystemTools(), desktop: .live
         )
         do {
             switch try macRun.run(arguments: arguments) {
@@ -398,6 +461,57 @@ struct WorkspaceInitOutput: Encodable {
         case workspaceID = "workspace_id"
         case srcPath = "src_path"
         case meta
+    }
+}
+
+struct WorkspacesOutput: Encodable {
+    struct Entry: Encodable {
+        let workspaceID: String
+        let sourcePath: String
+        let client: ClientKind
+        let branch: String?
+        let lastUsedAt: Date
+
+        init(id: WorkspaceID, meta: WorkspaceMeta) {
+            workspaceID = id.rawValue
+            sourcePath = meta.sourcePath
+            client = meta.recordedClient
+            branch = meta.branch
+            lastUsedAt = meta.lastUsedAt
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case workspaceID = "workspace_id"
+            case sourcePath = "source_path"
+            case client, branch
+            case lastUsedAt = "last_used_at"
+        }
+    }
+
+    let workspaces: [Entry]
+}
+
+struct DrainOutput: Encodable {
+    let isDraining: Bool
+    let runningJobs: [String]
+    let activeSessions: [String]
+    let isSafeToRestart: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case isDraining = "draining"
+        case runningJobs = "running_jobs"
+        case activeSessions = "active_sessions"
+        case isSafeToRestart = "safe_to_restart"
+    }
+}
+
+struct ReapOutput: Encodable {
+    let endedSessions: [String]
+    let removedSimulatorCopies: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case endedSessions = "sessions_ended"
+        case removedSimulatorCopies = "simulator_copies_removed"
     }
 }
 
@@ -550,6 +664,8 @@ struct StatusOutput: Encodable {
     let xcodeVersion: String?
     let wifi: WifiStatus?
     let memoryPressure: MemoryPressure?
+    let internalDiskFreeBytes: Int
+    let stageBytes: Int
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
@@ -560,6 +676,8 @@ struct StatusOutput: Encodable {
         try container.encode(xcodeVersion, forKey: .xcodeVersion)  // null when xcodebuild fails, never omitted
         try container.encode(wifi, forKey: .wifi)  // null without an associated Wi-Fi interface, never omitted
         try container.encode(memoryPressure, forKey: .memoryPressure)  // null when the sysctl is unreadable, never omitted
+        try container.encode(internalDiskFreeBytes, forKey: .internalDiskFreeBytes)
+        try container.encode(stageBytes, forKey: .stageBytes)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -567,6 +685,8 @@ struct StatusOutput: Encodable {
         case diskFreeBytes = "disk_free_bytes"
         case xcodeVersion = "xcode_version"
         case memoryPressure = "memory_pressure"
+        case internalDiskFreeBytes = "internal_disk_free_bytes"
+        case stageBytes = "stage_bytes"
     }
 }
 

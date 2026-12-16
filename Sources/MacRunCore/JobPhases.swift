@@ -130,13 +130,23 @@ extension JobExecution {
 
 extension JobExecution {
     func runXcodeTests(of project: XcodeProject, kind: TestKind) throws -> JobVerdict {
-        let xctestrun = try buildForTesting(project)
-        let targets = try TestPlanning.testTargets(fromXctestrun: Data(contentsOf: xctestrun))
+        let builtXctestrun = try buildForTesting(project)
+        let targets = try TestPlanning.testTargets(fromXctestrun: Data(contentsOf: builtXctestrun))
         let onlyTesting = try TestPlanning.onlyTesting(kind: kind, targets: targets, only: request.only)
+        let xctestrun = isMacUITestRun(kind) ? try stageTestProducts(forXctestrun: builtXctestrun) : builtXctestrun
 
         let testLock = try acquireLock(testResourceLocks())
         defer { testLock.release() }
         try setState(.testing, "Running \(kind.rawValue) tests")
+        // XCUITest starts the app through LaunchServices, so it outlives xcodebuild, a failed run and a cancel.
+        defer { if isMacUITestRun(kind) { desktop.stopProcesses(inside: stageDirectory, log: log) } }
+        var windowCountsBeforeTests: [String: Int] = [:]
+        if isMacUITestRun(kind) {
+            desktop.stopLeftoversInStage(root: paths.stageRoot, log: log)
+            try desktop.requireNoSystemDialog()
+            windowCountsBeforeTests = desktop.readWindowCounts()
+            desktop.hideOtherApps(except: nil, log: log)
+        }
 
         let destination = try chooseDestination(holding: testLock)
         defer { destination.simulatorCopy.map(simulatorPool.checkIn) }
@@ -149,11 +159,23 @@ extension JobExecution {
             resultBundle: resultBundle,
             onlyTesting: onlyTesting,
             skipTesting: skipTesting,
-            isSerial: TestPlanning.runsSerially(kind, platform: request.platform)
+            isSerial: TestPlanning.runsSerially(kind, platform: request.platform),
+            testTimeoutSeconds: kind.includesUITests
+                ? request.testTimeoutSeconds ?? XcodebuildInvocation.defaultTestTimeoutSeconds : nil
         )
         let exitStatus = try runLogged(XcodebuildInvocation.xcodebuildPath, arguments, in: project.directory)
-        let summary = summarizeTestRun(resultBundle: resultBundle)
+        var summary = summarizeTestRun(resultBundle: resultBundle)
+        if isMacUITestRun(kind) { summary.warnings = warnAboutWindowsLeftOpen(since: windowCountsBeforeTests) }
         return makeTestVerdict(exitStatus: exitStatus, summary: summary)
+    }
+
+    /// Stops the app under test first, so its own windows are not counted, then logs and returns a warning for
+    /// every app that has more windows than before the tests (a Finder window a drag test never closed).
+    private func warnAboutWindowsLeftOpen(since countsBefore: [String: Int]) -> [String]? {
+        desktop.stopProcesses(inside: stageDirectory, log: log)
+        guard let warning = desktop.describeWindowsLeftOpen(since: countsBefore) else { return nil }
+        log(warning)
+        return [warning]
     }
 
     /// Builds under the build lock, which is released before the test resource is taken.

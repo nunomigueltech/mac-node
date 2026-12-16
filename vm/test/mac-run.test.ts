@@ -24,6 +24,7 @@ test("submitPassesEveryOptionAsSeparateWords", async () => {
     scheme: "My App",
     device: "iPhone 17",
     only: ["AppTests/Login", "AppTests/Logout/testOut()"],
+    testTimeoutSeconds: 90,
   });
 
   assert.equal(result.state, "queued");
@@ -32,6 +33,7 @@ test("submitPassesEveryOptionAsSeparateWords", async () => {
       "submit", "--workspace", "1a2b3c4d5e6f7a8b", "--action", "test", "--platform", "ios-sim",
       "--kind", "ui", "--subdir", "App Dir", "--scheme", "My App", "--device", "iPhone 17",
       "--only", "AppTests/Login", "--only", "AppTests/Logout/testOut()",
+      "--test-timeout", "90",
     ],
     timeoutMs: 60_000,
   });
@@ -152,5 +154,33 @@ test("uiTurnsCamelCaseOptionsIntoKebabCaseFlags", async () => {
   assert.deepEqual(calls[0]?.words, [
     "ui", "swipe", "--session", "20260131-140309-a1b2c3",
     "--from-x", "1", "--to-x", "2", "--timeout-seconds", "3", "--max-bytes", "4",
+  ]);
+});
+
+test("gcBuildsFlagsAndRepeatsGoneWorkspaces", async () => {
+  const { client, calls } = createRecordingClient("{}");
+
+  await client.gc({ isDryRun: true, schedule: "weekly", goneWorkspaceIds: ["0123456789abcdef", "fedcba9876543210"] });
+  await client.gc({ isDryRun: false, goneWorkspaceIds: [] });
+
+  assert.deepEqual(calls.map((call) => call.words), [
+    ["gc", "--dry-run", "--weekly", "--gone-workspace", "0123456789abcdef", "--gone-workspace", "fedcba9876543210"],
+    ["gc"],
+  ]);
+  assert.equal(calls[0]?.timeoutMs, 600_000);
+});
+
+test("drainReapDoctorAndWorkspacesBuildTheirWords", async () => {
+  const { client, calls } = createRecordingClient("{}");
+
+  await client.workspaces();
+  await client.drain({ isResume: false });
+  await client.drain({ isResume: true });
+  await client.reap();
+  await client.doctor({ isInteractive: false });
+  await client.doctor({ isInteractive: true });
+
+  assert.deepEqual(calls.map((call) => call.words), [
+    ["workspaces"], ["drain"], ["drain", "--resume"], ["reap"], ["doctor"], ["doctor", "--interactive"],
   ]);
 });

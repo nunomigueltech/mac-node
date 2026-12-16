@@ -46,7 +46,8 @@ import Testing
         let arguments = XcodebuildInvocation.buildForTesting(makeContext(platform: .macos), resultBundle: resultBundle)
 
         #expect(arguments == expectedBuild(
-            action: "build-for-testing", destination: "platform=macOS,arch=arm64", signing: macSigning))
+            action: "build-for-testing", destination: "platform=macOS,arch=arm64",
+            signing: macSigning + ["GCC_GENERATE_DEBUGGING_SYMBOLS=NO"]))
     }
 
     @Test func buildsForTestingOnIOSSimulator() {
@@ -77,7 +78,7 @@ import Testing
     @Test func runsTestsSeriallyWithOnlyAndSkipFilters() {
         let arguments = XcodebuildInvocation.testWithoutBuilding(
             xctestrun: URL(filePath: "/job/App.xctestrun"), destination: "id=U", resultBundle: resultBundle,
-            onlyTesting: ["T/A", "T/B"], skipTesting: ["T/C"], isSerial: true)
+            onlyTesting: ["T/A", "T/B"], skipTesting: ["T/C"], isSerial: true, testTimeoutSeconds: nil)
 
         #expect(arguments == [
             "test-without-building", "-xctestrun", "/job/App.xctestrun", "-destination", "id=U",
@@ -90,11 +91,23 @@ import Testing
     @Test func runsTestsInParallelWithoutFilters() {
         let arguments = XcodebuildInvocation.testWithoutBuilding(
             xctestrun: URL(filePath: "/job/App.xctestrun"), destination: "id=U", resultBundle: resultBundle,
-            onlyTesting: [], skipTesting: [], isSerial: false)
+            onlyTesting: [], skipTesting: [], isSerial: false, testTimeoutSeconds: nil)
 
         #expect(arguments == [
             "test-without-building", "-xctestrun", "/job/App.xctestrun", "-destination", "id=U",
             "-resultBundlePath", "/job/build.xcresult", "-collect-test-diagnostics", "never",
+        ])
+    }
+
+    @Test(arguments: [300, 45])
+    func addsTheTestTimeoutFlagsWhenALimitIsGiven(limitSeconds: Int) {
+        let arguments = XcodebuildInvocation.testWithoutBuilding(
+            xctestrun: URL(filePath: "/job/App.xctestrun"), destination: "id=U", resultBundle: resultBundle,
+            onlyTesting: [], skipTesting: [], isSerial: true, testTimeoutSeconds: limitSeconds)
+
+        #expect(arguments.suffix(6) == [
+            "-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", String(limitSeconds),
+            "-maximum-test-execution-time-allowance", "600",
         ])
     }
 

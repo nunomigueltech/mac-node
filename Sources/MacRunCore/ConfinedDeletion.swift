@@ -1,0 +1,255 @@
+import Foundation
+
+public enum ConfinedDeletionError: Error, Equatable, CustomStringConvertible {
+    case refusedPath(path: String, reason: String)
+    case systemCall(operation: String, path: String, code: Int32)
+
+    public var description: String {
+        switch self {
+        case .refusedPath(let path, let reason):
+            "Refusing to touch '\(path)': \(reason)"
+        case .systemCall(let operation, let path, let code):
+            "\(operation) failed for '\(path)': \(String(cString: strerror(code)))"
+        }
+    }
+}
+
+/// The only code that deletes what gc and stage eviction remove, under the mac-test root and the stage root.
+/// The two fixed files `drain` and `.doctor-probe` are removed directly by `drain --resume` and by doctor.
+///
+/// A target is a path relative to the root. Every parent component is opened with `O_NOFOLLOW` from a
+/// descriptor of the root, so a symbolic link anywhere on the way is refused and nothing behind it is touched.
+/// Deleting means renaming into `<root>/.trash`, which moves a symbolic link itself and never what it points to;
+/// `emptyTrash` then unlinks the trash entries one descriptor-relative step at a time without following links.
+public struct ConfinedDeletion: Sendable {
+    public enum MoveOutcome: Equatable, Sendable {
+        case moved
+        case alreadyGone
+    }
+
+    private static let trashName = ".trash"
+    private static let trashPermissions: mode_t = 0o700
+    private static let allocationBlockBytes = 512
+    private static let directoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+
+    private let rootPath: String
+    /// Never touched, at any depth.
+    private let untouchableTopLevelNames: Set<String>
+    /// Folders that must exist; only what is inside them may be deleted.
+    private let protectedFolderNames: Set<String>
+
+    /// The mac-test root, with its `ci`, job, session, workspace, lock and package folders protected.
+    public static func macTestRoot(_ root: URL) throws -> ConfinedDeletion {
+        try ConfinedDeletion(
+            root: root, untouchableTopLevelNames: ["ci", trashName],
+            protectedFolderNames: ["jobs", "sessions", "workspaces", "locks", "packages"])
+    }
+
+    /// A root where only the trash is off limits and no folder is protected, such as the stage root, whose
+    /// entries are the workspace folders themselves. The root is resolved once, so a link in the root's own path
+    /// is followed here and nowhere else.
+    public init(root: URL) throws {
+        try self.init(root: root, untouchableTopLevelNames: [Self.trashName], protectedFolderNames: [])
+    }
+
+    private init(root: URL, untouchableTopLevelNames: Set<String>, protectedFolderNames: Set<String>) throws {
+        guard let resolvedPath = realpath(root.path, nil) else {
+            throw ConfinedDeletionError.systemCall(operation: "realpath", path: root.path, code: errno)
+        }
+        defer { free(resolvedPath) }
+        rootPath = String(cString: resolvedPath)
+        self.untouchableTopLevelNames = untouchableTopLevelNames
+        self.protectedFolderNames = protectedFolderNames
+    }
+
+    /// Renames the target into the trash under a unique name. A target that does not exist, or whose parent
+    /// folder does not exist, is already gone.
+    public func moveToTrash(_ relativePath: String) throws -> MoveOutcome {
+        let components = try validatedComponents(of: relativePath)
+        guard let parent = try openParentDirectory(of: components, relativePath: relativePath) else {
+            return .alreadyGone
+        }
+        defer { close(parent) }
+        let trash = try openTrash()
+        defer { close(trash) }
+
+        let name = components[components.count - 1]
+        guard renameat(parent, name, trash, "\(UUID().uuidString)-\(name)") == 0 else {
+            let code = errno
+            switch code {
+            case ENOENT: return .alreadyGone
+            case EXDEV: throw refused(relativePath, "it is on another volume than the trash")
+            default: throw systemCall("renameat", relativePath, code)
+            }
+        }
+        return .moved
+    }
+
+    /// Unlinks everything in the trash. Keeps going after a failure and reports the first one at the end.
+    public func emptyTrash() throws {
+        let trash = try openTrash()
+        defer { close(trash) }
+        try removeEntries(inDirectory: trash, path: Self.trashName)
+    }
+
+    /// Bytes allocated on disk by the target and everything below it, links counted as links.
+    /// Zero when the target does not exist.
+    public func allocatedSize(of relativePath: String) throws -> Int {
+        let components = try validatedComponents(of: relativePath)
+        guard let parent = try openParentDirectory(of: components, relativePath: relativePath) else { return 0 }
+        defer { close(parent) }
+        return try allocatedBytes(ofEntry: components[components.count - 1], in: parent, path: relativePath)
+    }
+
+    // MARK: Validation
+
+    private func validatedComponents(of relativePath: String) throws -> [String] {
+        guard !relativePath.isEmpty else { throw refused(relativePath, "the path is empty") }
+        guard !relativePath.hasPrefix("/") else { throw refused(relativePath, "the path is absolute") }
+        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let hasUnsafeComponent = components.contains { $0.isEmpty || $0 == "." || $0 == ".." }
+        guard !hasUnsafeComponent else {
+            throw refused(relativePath, "the path has an empty, '.' or '..' component")
+        }
+        guard !untouchableTopLevelNames.contains(components[0]) else {
+            throw refused(relativePath, "'\(components[0])' is never touched")
+        }
+        guard components.count > 1 || !protectedFolderNames.contains(components[0]) else {
+            throw refused(relativePath, "'\(components[0])' is a protected folder")
+        }
+        return components
+    }
+
+    // MARK: Walking
+
+    private func openRoot() throws -> Int32 {
+        let descriptor = open(rootPath, Self.directoryFlags)
+        guard descriptor >= 0 else { throw systemCall("open", rootPath, errno) }
+        return descriptor
+    }
+
+    /// The directory that holds the target, or nil when a folder on the way does not exist.
+    private func openParentDirectory(of components: [String], relativePath: String) throws -> Int32? {
+        var current = try openRoot()
+        for name in components.dropLast() {
+            let next = openat(current, name, Self.directoryFlags)
+            let code = errno
+            close(current)
+            guard next >= 0 else {
+                switch code {
+                case ENOENT: return nil
+                case ELOOP, ENOTDIR: throw refused(relativePath, "'\(name)' is a symbolic link or not a directory")
+                default: throw systemCall("openat", relativePath, code)
+                }
+            }
+            current = next
+        }
+        return current
+    }
+
+    private func openTrash() throws -> Int32 {
+        let root = try openRoot()
+        defer { close(root) }
+        if mkdirat(root, Self.trashName, Self.trashPermissions) != 0 && errno != EEXIST {
+            throw systemCall("mkdirat", Self.trashName, errno)
+        }
+        let trash = openat(root, Self.trashName, Self.directoryFlags)
+        guard trash >= 0 else { throw systemCall("openat", Self.trashName, errno) }
+        return trash
+    }
+
+    private func withSubdirectory<Result>(
+        named name: String, in directory: Int32, path: String, _ body: (Int32) throws -> Result
+    ) throws -> Result {
+        let descriptor = openat(directory, name, Self.directoryFlags)
+        guard descriptor >= 0 else { throw systemCall("openat", path, errno) }
+        defer { close(descriptor) }
+        return try body(descriptor)
+    }
+
+    private func listEntryNames(inDirectory directory: Int32, path: String) throws -> [String] {
+        let duplicate = dup(directory)
+        guard duplicate >= 0 else { throw systemCall("dup", path, errno) }
+        guard let stream = fdopendir(duplicate) else {
+            let code = errno
+            close(duplicate)
+            throw systemCall("fdopendir", path, code)
+        }
+        defer { closedir(stream) }
+
+        var names: [String] = []
+        while let entry = readdir(stream) {
+            let name = withUnsafePointer(to: &entry.pointee.d_name) { namePointer in
+                namePointer.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(cString: $0) }
+            }
+            if name != "." && name != ".." { names.append(name) }
+        }
+        return names
+    }
+
+    private func readEntryStatus(named name: String, in directory: Int32, path: String) throws -> stat? {
+        var status = stat()
+        guard fstatat(directory, name, &status, AT_SYMLINK_NOFOLLOW) == 0 else {
+            if errno == ENOENT { return nil }
+            throw systemCall("fstatat", path, errno)
+        }
+        return status
+    }
+
+    private func isDirectory(_ status: stat) -> Bool {
+        status.st_mode & S_IFMT == S_IFDIR
+    }
+
+    // MARK: Emptying and measuring
+
+    private func removeEntries(inDirectory directory: Int32, path: String) throws {
+        var firstError: Error?
+        for name in try listEntryNames(inDirectory: directory, path: path) {
+            do {
+                try removeEntry(named: name, in: directory, path: "\(path)/\(name)")
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        if let firstError { throw firstError }
+    }
+
+    private func removeEntry(named name: String, in directory: Int32, path: String) throws {
+        guard let status = try readEntryStatus(named: name, in: directory, path: path) else { return }
+        guard isDirectory(status) else {
+            guard unlinkat(directory, name, 0) == 0 else { throw systemCall("unlinkat", path, errno) }
+            return
+        }
+        try withSubdirectory(named: name, in: directory, path: path) { child in
+            try removeEntries(inDirectory: child, path: path)
+        }
+        guard unlinkat(directory, name, AT_REMOVEDIR) == 0 else { throw systemCall("unlinkat", path, errno) }
+    }
+
+    private func allocatedBytes(ofEntry name: String, in directory: Int32, path: String) throws -> Int {
+        guard let status = try readEntryStatus(named: name, in: directory, path: path) else { return 0 }
+        let ownBytes = Int(status.st_blocks) * Self.allocationBlockBytes
+        guard isDirectory(status) else { return ownBytes }
+        do {
+            return try withSubdirectory(named: name, in: directory, path: path) { child in
+                var total = ownBytes
+                for entryName in try listEntryNames(inDirectory: child, path: path) {
+                    total += try allocatedBytes(ofEntry: entryName, in: child, path: "\(path)/\(entryName)")
+                }
+                return total
+            }
+        } catch ConfinedDeletionError.systemCall(_, _, ENOENT) {
+            return ownBytes  // The folder vanished while it was measured.
+        }
+    }
+
+    // MARK: Errors
+
+    private func refused(_ path: String, _ reason: String) -> ConfinedDeletionError {
+        .refusedPath(path: path, reason: reason)
+    }
+
+    private func systemCall(_ operation: String, _ path: String, _ code: Int32) -> ConfinedDeletionError {
+        .systemCall(operation: operation, path: path, code: code)
+    }
+}

@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 
+import UICore
+
 @testable import MacRunCore
 
 struct AppControlTests {
@@ -12,14 +14,37 @@ struct AppControlTests {
         let log = environment.root.appending(path: "app-output.log")
 
         let pid = try environment.appControl.launchMacApp(
-            app, homeDirectory: home, outputLog: log, arguments: ["-AppleInterfaceStyle", "Dark"])
+            app, homeDirectory: home, outputLog: log, arguments: ["-AppleInterfaceStyle", "Dark"], log: { _ in })
 
         #expect(pid == 4321)
-        #expect(environment.tools.calls.map(\.arguments) == [[
+        #expect(environment.tools.calls(of: "macui launch").map(\.arguments) == [[
             "launch", "--app", app.path, "--home", home.path, "--output-log", log.path,
             "--arg", "-AppleInterfaceStyle", "--arg", "Dark",
         ]])
         #expect(FileManager.default.fileExists(atPath: home.path))
+    }
+
+    @Test func copiesTheAppWithRsyncAndReturnsTheAppRecordedForTheCopy() throws {
+        let environment = try SessionTestEnvironment()
+        let copy = environment.root.appending(path: "app/Fixture.app", directoryHint: .isDirectory)
+
+        let copied = try environment.appControl.copyMacApp(app, to: copy)
+
+        #expect(copied.path == copy.path)
+        #expect(copied.bundleID == app.bundleID)
+        #expect(copied.pid == app.pid)
+        #expect(environment.tools.calls.map(\.arguments) == [["-a", "--delete", app.path + "/", copy.path + "/"]])
+        #expect(FileManager.default.fileExists(atPath: copy.deletingLastPathComponent().path))
+    }
+
+    @Test func refusesWhenRsyncFailsAndNamesTheAppAndItsDestination() throws {
+        let environment = try SessionTestEnvironment()
+        let copy = environment.root.appending(path: "app/Fixture.app", directoryHint: .isDirectory)
+        environment.tools.fail(homebrewRsyncPath, exitStatus: 11, standardError: "disk full")
+
+        #expect(throws: CommandLineError.self) {
+            try environment.appControl.copyMacApp(app, to: copy)
+        }
     }
 
     @Test func terminatesWithTheRecordedIdentityAndDoesNothingWithoutAPid() throws {
@@ -54,7 +79,7 @@ struct AppControlTests {
 
         #expect(error?.exitCode == mappedExitCode)
         #expect(error?.description.contains("the reason") == true)
-        if kind == "permission" { #expect(error?.description.contains("lacks a permission") == true) }
+        if kind == "permission" { #expect(error?.description.contains("remove the old macui entry first") == true) }
     }
 
     @Test func aTimedOutMacUICallPropagatesTheTimeout() throws {
@@ -71,8 +96,63 @@ struct AppControlTests {
         #expect(throws: CommandLineError.self) {
             try environment.appControl.launchMacApp(
                 app, homeDirectory: environment.root.appending(path: "h"), outputLog: environment.root.appending(path: "l"),
-                arguments: [])
+                arguments: [], log: { _ in })
         }
+    }
+
+    // MARK: Preparing the desktop for a macOS launch
+
+    private func launchMacApp(_ environment: SessionTestEnvironment, log: (String) -> Void = { _ in }) throws {
+        _ = try environment.appControl.launchMacApp(
+            app, homeDirectory: environment.root.appending(path: "h"), outputLog: environment.root.appending(path: "l"),
+            arguments: [], log: log)
+    }
+
+    @Test func launchPreparesTheDesktopThenActivatesTheAppThenWaitsForItsWindow() throws {
+        let environment = try SessionTestEnvironment()
+        environment.desktop.setApps([
+            makeDesktopApp("Terminal", pid: 996), makeDesktopApp("Fixture", pid: 4321, bundleID: app.bundleID),
+        ])
+        var logged: [String] = []
+
+        try launchMacApp(environment) { logged.append($0) }
+
+        #expect(environment.events.events == ["macui launch", "hide 996", "pause", "activate 4321", "macui tree"])
+        #expect(logged == ["Hid Terminal (pid 996)"])
+    }
+
+    @Test func launchPollsForAWindowEveryHalfSecondUntilItAppears() throws {
+        let environment = try SessionTestEnvironment()
+        environment.tools.setWindowlessTreeAnswers(2)
+        let start = environment.clock.now
+
+        try launchMacApp(environment) { _ in Issue.record("The window appeared in time") }
+
+        #expect(environment.tools.calls(of: "macui tree").count == 3)
+        #expect(environment.clock.now.timeIntervalSince(start) == 2 * AppControl.frontmostPollSeconds)
+    }
+
+    @Test func launchContinuesAndLogsOnceWhenTheAppNeverGetsAWindow() throws {
+        let environment = try SessionTestEnvironment()
+        environment.tools.setWindowlessTreeAnswers(.max)
+        let start = environment.clock.now
+        var logged: [String] = []
+
+        try launchMacApp(environment) { logged.append($0) }
+
+        #expect(environment.clock.now.timeIntervalSince(start) == AppControl.frontmostTimeoutSeconds)
+        #expect(logged == ["dev.macnode.fixture had no window on screen after 10 s; continuing"])
+    }
+
+    @Test func launchContinuesWhenMacUICannotReadTheWindow() throws {
+        let environment = try SessionTestEnvironment()
+        environment.tools.fail("macui tree", exitStatus: 77, standardError: "gone")
+        var logged: [String] = []
+
+        try launchMacApp(environment) { logged.append($0) }
+
+        #expect(environment.tools.calls(of: "macui tree").count == 1)
+        #expect(logged.count == 1 && logged[0].hasPrefix("Could not check whether dev.macnode.fixture has a window: "))
     }
 
     @Test func acceptsTheVersionAmongOtherWords() throws {
@@ -84,7 +164,14 @@ struct AppControlTests {
         #expect(environment.tools.calls.map(\.executable) == ["/opt/test-bin/AXe/axe"])
     }
 
-    @Test(arguments: ["", "2.1.9", "12.2.0", "garbage"])
+    @Test func acceptsTheVersionWithAVPrefixAsAXePrintsIt() throws {
+        let environment = try SessionTestEnvironment()
+        environment.tools.setAXeVersionOutput("v\(AXePin.version)")
+
+        try environment.appControl.requireInstalledAXe()
+    }
+
+    @Test(arguments: ["", "2.1.9", "12.2.0", "v2.2.01", "vv2.2.0", "garbage"])
     func rejectsAnyOtherAXeVersion(printed: String) throws {
         let environment = try SessionTestEnvironment()
         environment.tools.setAXeVersionOutput(printed)
@@ -107,7 +194,7 @@ struct AppControlTests {
         let log = environment.root.appending(path: "app-output.log")
 
         try environment.appControl.installIOSApp(app, on: simulator)
-        try environment.appControl.launchIOSApp(app, on: simulator, outputLog: log, arguments: ["--flag", "x"])
+        try environment.appControl.launchIOSApp(app, on: simulator, outputLog: log, arguments: ["--flag", "x"], log: { _ in })
 
         let calls = environment.tools.calls
         #expect(calls[0].arguments == ["simctl", "install", "UDID-7", app.path])
@@ -117,6 +204,62 @@ struct AppControlTests {
             "UDID-7", "dev.macnode.fixture", "--flag", "x",
         ])
         #expect(calls[1].environment == ["SIMCTL_CHILD_OS_ACTIVITY_DT_MODE": "YES"])
+    }
+
+    // MARK: Waiting for the iOS app to be frontmost
+
+    private func launchOnSimulator(_ environment: SessionTestEnvironment, log: (String) -> Void = { _ in }) throws {
+        let copy = try environment.pool.checkOut(device: nil, slot: .simSlot1, owner: .session(try environment.createSession(target: .ios)))
+        try environment.appControl.launchIOSApp(
+            app, on: copy, outputLog: environment.root.appending(path: "app-output.log"), arguments: [], log: log)
+    }
+
+    @Test func isFrontmostWhenTheRootLabelIsTheAppName() {
+        func root(labeled label: String?) -> AccessibilityNode { AccessibilityNode(role: "AXApplication", label: label) }
+
+        #expect(AppControl.isFrontmost(root: root(labeled: "Fixture"), appName: "Fixture"))
+        #expect(!AppControl.isFrontmost(root: root(labeled: " "), appName: "Fixture"))
+        #expect(!AppControl.isFrontmost(root: root(labeled: nil), appName: "Fixture"))
+        #expect(!AppControl.isFrontmost(root: nil, appName: "Fixture"))
+    }
+
+    @Test func displayNameComesFromTheInfoPlistBeforeTheBundleNameAndTheExecutable() throws {
+        let environment = try SessionTestEnvironment()
+        func readName(infoPlist: [String: String]) throws -> String {
+            let bundle = environment.root.appending(path: "\(UUID().uuidString).app", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+            try (infoPlist as NSDictionary).write(to: bundle.appending(path: "Info.plist"))
+            return AppControl.readDisplayName(
+                of: SessionApp(path: bundle.path, bundleID: "b", executableName: "Executable"))
+        }
+
+        #expect(try readName(infoPlist: ["CFBundleDisplayName": "Shown", "CFBundleName": "Named"]) == "Shown")
+        #expect(try readName(infoPlist: ["CFBundleName": "Named"]) == "Named")
+        #expect(try readName(infoPlist: [:]) == "Executable")
+        #expect(AppControl.readDisplayName(of: app) == "Fixture")  // no Info.plist at all
+    }
+
+    @Test func launchPollsUntilTheAppIsFrontmost() throws {
+        let environment = try SessionTestEnvironment()
+        environment.tools.setDescribeUIRootLabels([" ", " ", "Fixture"])
+        let start = environment.clock.now
+
+        try launchOnSimulator(environment) { _ in Issue.record("The app became frontmost in time") }
+
+        #expect(environment.tools.calls.filter { $0.arguments.contains("describe-ui") }.count == 3)
+        #expect(environment.clock.now.timeIntervalSince(start) == 2 * AppControl.frontmostPollSeconds)
+    }
+
+    @Test func launchContinuesAndLogsOnceWhenTheAppIsNeverFrontmost() throws {
+        let environment = try SessionTestEnvironment()
+        environment.tools.setDescribeUIRootLabels([" "])
+        let start = environment.clock.now
+        var logged: [String] = []
+
+        try launchOnSimulator(environment) { logged.append($0) }
+
+        #expect(environment.clock.now.timeIntervalSince(start) == AppControl.frontmostTimeoutSeconds)
+        #expect(logged == ["dev.macnode.fixture was not the frontmost app after 10 s; continuing"])
     }
 }
 

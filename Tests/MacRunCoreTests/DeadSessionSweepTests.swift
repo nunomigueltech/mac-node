@@ -125,6 +125,34 @@ struct DeadSessionSweeperTests {
         #expect(status.endReason == .keeperDied)
     }
 
+    @Test func deletesTheInternalFolderOfADeadSessionAfterStoppingItsApp() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try createDeadMacSession(environment, pid: 4321)
+        let internalDirectory = environment.store.files(for: id).internalDirectory
+        try FileManager.default.createDirectory(
+            at: internalDirectory.appending(path: "app"), withIntermediateDirectories: true)
+        try Data("log".utf8).write(to: internalDirectory.appending(path: "app-output.log"))
+        let observed = ObservedProcess(pid: 4321, bundleID: "dev.macnode.fixture", executablePath: "\(appPath)/Contents/MacOS/Fixture")
+
+        try makeSweeper(environment, observed: observed, reports: ReportBox()).sweepAll()
+
+        #expect(!FileManager.default.fileExists(atPath: internalDirectory.path))
+        #expect(FileManager.default.fileExists(atPath: environment.store.files(for: id).state.path))
+    }
+
+    @Test func leavesTheInternalFolderOfALiveSessionAlone() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try createDeadMacSession(environment, pid: nil)
+        let internalDirectory = environment.store.files(for: id).internalDirectory
+        try FileManager.default.createDirectory(at: internalDirectory, withIntermediateDirectories: true)
+        let keeperLock = try #require(try LockAcquisition.tryAcquire(environment.store.sessionLock(for: id), holder: nil))
+        defer { keeperLock.release() }
+
+        try makeSweeper(environment, observed: nil, reports: ReportBox()).sweepAll()
+
+        #expect(FileManager.default.fileExists(atPath: internalDirectory.path))
+    }
+
     @Test func doesNotTouchAProcessThatIsNotTheApp() throws {
         let environment = try SessionTestEnvironment()
         let id = try createDeadMacSession(environment, pid: 4321)

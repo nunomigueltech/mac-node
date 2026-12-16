@@ -3,10 +3,22 @@ import Foundation
 public struct MacTestPaths: Sendable {
     public let root: URL
 
-    public static let production = MacTestPaths(root: URL(filePath: "/Volumes/Build/mac-test"))
+    /// Where macOS UI test products are copied to run, one folder per workspace id. It is on the internal disk,
+    /// because a UI test runner built on the external volume asks for access to a removable volume and hangs.
+    public let stageRoot: URL
 
-    public init(root: URL) {
+    public static let production = MacTestPaths(
+        root: URL(filePath: "/Volumes/Build/mac-test"),
+        stageRoot: FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: "Library/Caches/mac-node/stage", directoryHint: .isDirectory))
+
+    /// The folder of the stage root that holds one folder per UI session. It is not a workspace stage, and
+    /// its name is not a workspace id.
+    public static let sessionStagesFolderName = "sessions"
+
+    public init(root: URL, stageRoot: URL) {
         self.root = root
+        self.stageRoot = stageRoot
     }
 
     public var jobsDirectory: URL { root.appending(path: "jobs", directoryHint: .isDirectory) }
@@ -16,12 +28,27 @@ public struct MacTestPaths: Sendable {
     public var xcodePackagesDirectory: URL { root.appending(path: "packages/xcode", directoryHint: .isDirectory) }
     public var swiftPMCacheDirectory: URL { root.appending(path: "packages/swiftpm", directoryHint: .isDirectory) }
 
+    public var gcLogFile: URL { root.appending(path: "gc.log") }
+    public var gcLockFile: URL { locksDirectory.appending(path: "gc.lock") }
+    /// While this file exists the Mac is draining: no new jobs or sessions start.
+    public var drainFile: URL { root.appending(path: "drain") }
+
     public func jobDirectory(id: String) -> URL {
         jobsDirectory.appending(path: id, directoryHint: .isDirectory)
     }
 
     public func sessionDirectory(id: String) -> URL {
         sessionsDirectory.appending(path: id, directoryHint: .isDirectory)
+    }
+
+    /// Where the files of a session that `macui` or the app touch live, on the internal disk.
+    public func sessionStageDirectory(id: String) -> URL {
+        stageRoot.appending(path: Self.sessionStageRelativePath(id: id), directoryHint: .isDirectory)
+    }
+
+    /// The session's stage folder relative to `stageRoot`, the form `ConfinedDeletion` takes.
+    public static func sessionStageRelativePath(id: String) -> String {
+        "\(sessionStagesFolderName)/\(id)"
     }
 
     public func workspaceDirectory(id: String) -> URL {

@@ -23,24 +23,41 @@ const screenshotJson = JSON.stringify({
   action: "screenshot",
   screenshot: { mime_type: "image/jpeg", data: jpegBase64, width: 402, height: 874, scale: 1 },
 });
+const workspacesJson = JSON.stringify({
+  workspaces: [
+    { workspace_id: "0123456789abcdef", source_path: "SOURCE_GONE", client: "agent", last_used_at: "2026-01-01T00:00:00Z" },
+    { workspace_id: "fedcba9876543210", source_path: "SOURCE_KEPT", client: "agent", last_used_at: "2026-01-01T00:00:00Z" },
+  ],
+});
+const gcJson = JSON.stringify({
+  dry_run: true, schedule: "regular", free_bytes_before: 5, free_bytes_after: 9,
+  actions: [{ rule: "gone-workspace", path: "workspaces/0123456789abcdef", bytes: 4, action: "delete", reason: "gone" }],
+  reports: [],
+});
 const unreachableMessage = "ssh: connect to host 192.168.1.210 port 22: Network is unreachable";
 
 let tempDir: string;
 let modeFile: string;
 let sshCallsFile: string;
+let sshWordsFile: string;
 let client: Client;
 
 /** The fake ssh behaves as the Mac according to the first word in the mode file. */
-const fakeSsh = (modePath: string, callsPath: string) => `#!/bin/sh
+const fakeSsh = (modePath: string, callsPath: string, wordsPath: string, sourceGone: string, sourceKept: string) => `#!/bin/sh
 echo call >> '${callsPath}'
+echo "$*" >> '${wordsPath}'
 case "$(cat '${modePath}')" in
   unreachable) echo '${unreachableMessage}' >&2; exit 255 ;;
   job) printf '%s\n' '${jobJson}' ;;
   screenshot) printf '%s\n' '${screenshotJson}' ;;
+  gc) case "$*" in
+    *workspaces*) printf '%s\n' '${workspacesJson}' | sed -e 's|SOURCE_GONE|${sourceGone}|' -e 's|SOURCE_KEPT|${sourceKept}|' ;;
+    *) printf '%s\n' '${gcJson}' ;;
+  esac ;;
 esac
 `;
 
-async function setMacMode(mode: "unreachable" | "job" | "screenshot"): Promise<void> {
+async function setMacMode(mode: "unreachable" | "job" | "screenshot" | "gc"): Promise<void> {
   await fs.writeFile(modeFile, mode);
 }
 
@@ -59,8 +76,14 @@ before(async () => {
   modeFile = path.join(tempDir, "mode");
   sshCallsFile = path.join(tempDir, "ssh-calls");
   await fs.mkdir(binDir);
-  await fs.mkdir(path.join(tempDir, "home", "dev"), { recursive: true });
-  await fs.writeFile(path.join(binDir, "ssh"), fakeSsh(modeFile, sshCallsFile), { mode: 0o755 });
+  sshWordsFile = path.join(tempDir, "ssh-words");
+  const projectsDir = path.join(tempDir, "home", "dev");
+  await fs.mkdir(path.join(projectsDir, "kept"), { recursive: true });
+  await fs.writeFile(
+    path.join(binDir, "ssh"),
+    fakeSsh(modeFile, sshCallsFile, sshWordsFile, path.join(projectsDir, "gone"), path.join(projectsDir, "kept")),
+    { mode: 0o755 },
+  );
   await setMacMode("unreachable");
 
   const env = {
@@ -77,12 +100,12 @@ after(async () => {
 });
 
 describe("mac-node-mcp server", () => {
-  it("lists the six job tools and the twenty-three UI tools", async () => {
+  it("lists the seven job and cleanup tools and the twenty-three UI tools", async () => {
     const { tools } = await client.listTools();
 
     assert.deepEqual(tools.map((tool) => tool.name).sort(), [
       "app_launch", "app_reset", "app_terminate", "click", "device", "grant_permission", "logs",
-      "mac_build", "mac_cancel", "mac_job", "mac_results", "mac_status", "mac_test",
+      "mac_build", "mac_cancel", "mac_gc", "mac_job", "mac_results", "mac_status", "mac_test",
       "menu_select", "open_url", "press_key", "push_notification", "screenshot", "scroll", "set_appearance",
       "set_location", "swipe", "tap", "type_text", "ui_session_end", "ui_session_start", "ui_tree",
       "wait_for", "window_resize",
@@ -131,6 +154,13 @@ describe("mac-node-mcp server", () => {
     assert.equal(output.error, "path_not_allowed");
   });
 
+  it("rejectsATestTimeoutOutsideOneToSixHundredSeconds", async () => {
+    for (const test_timeout_seconds of [0, 601, 1.5]) {
+      const { isError } = await callTool("mac_test", { path: "/x", platform: "macos", kind: "ui", test_timeout_seconds });
+      assert.equal(isError, true);
+    }
+  });
+
   it("reports an unreachable Mac in mac_status without an error", async () => {
     await setMacMode("unreachable");
 
@@ -155,5 +185,30 @@ describe("mac-node-mcp server", () => {
     assert.equal(retrying.isError, false);
     assert.equal(retrying.output.state, "unreachable_retrying");
     assert.equal(retrying.output.last_known_state, "building");
+  });
+
+  it("runsMacGcAsADryRunByDefaultNamingTheGoneWorkspace", async () => {
+    await setMacMode("gc");
+    await fs.writeFile(sshWordsFile, "");
+
+    const { isError, output } = await callTool("mac_gc", {});
+
+    assert.equal(isError, false);
+    assert.equal(output.dry_run, true);
+    assert.deepEqual(output.gone_workspace_ids, ["0123456789abcdef"]);
+    assert.deepEqual(output.warnings, []);
+    assert.equal((output.actions as unknown[]).length, 1);
+    const gcWords = (await fs.readFile(sshWordsFile, "utf8")).split("\n").find((line) => line.includes("'gc'"));
+    assert.match(gcWords ?? "", /'gc' '--dry-run' '--gone-workspace' '0123456789abcdef'$/);
+  });
+
+  it("runsMacGcForRealWhenDryRunIsFalse", async () => {
+    await setMacMode("gc");
+    await fs.writeFile(sshWordsFile, "");
+
+    await callTool("mac_gc", { dry_run: false });
+
+    const gcWords = (await fs.readFile(sshWordsFile, "utf8")).split("\n").find((line) => line.includes("'gc'"));
+    assert.match(gcWords ?? "", /'gc' '--gone-workspace' '0123456789abcdef'$/);
   });
 });

@@ -10,8 +10,13 @@ func makeTemporaryDirectory() throws -> URL {
     return directory
 }
 
+/// The stage root is inside the temporary root, so no test touches the real home folder.
+func makeTestPaths(root: URL) -> MacTestPaths {
+    MacTestPaths(root: root, stageRoot: root.appending(path: "stage", directoryHint: .isDirectory))
+}
+
 private func makeLockTable(in root: URL) -> LockTable {
-    LockTable(paths: MacTestPaths(root: root))
+    LockTable(paths: makeTestPaths(root: root))
 }
 
 private let sampleHolder = LockHolder(
@@ -197,7 +202,7 @@ struct LockHolderCodingTests {
     @Test func aSessionHolderSurvivesTheLockFile() throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let lock = LockTable(paths: MacTestPaths(root: root)).lock(for: .macDesktop)
+        let lock = LockTable(paths: makeTestPaths(root: root)).lock(for: .macDesktop)
         let holder = LockHolder(sessionID: "s1", client: .ci, since: since)
         let held = try #require(try LockAcquisition.tryAcquire(lock, holder: holder))
         defer { held.release() }

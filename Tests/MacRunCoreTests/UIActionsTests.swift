@@ -12,7 +12,7 @@ private final class ScriptedUITools: ToolRunning, @unchecked Sendable {
     private var recordedCalls: [RecordedToolCall] = []
     private var recordedTypedFiles: [TypedFile] = []
     private var failureEnvelope: String?
-    private var failingMacUICommand: String?
+    private var failingMacUICommand: (name: String, exitStatus: Int32, standardError: String)?
     var windowSize = Size(width: 400, height: 300)
     var screenSize = Size(width: 402, height: 874)
 
@@ -39,9 +39,11 @@ private final class ScriptedUITools: ToolRunning, @unchecked Sendable {
         }
     }
 
-    /// Makes `macui <command>` exit with status 77 (refused).
-    func refuseMacUI(_ command: String) {
-        stateLock.withLock { failingMacUICommand = command }
+    /// Makes `macui <command>` exit with `exitStatus` (77, refused, by default).
+    func failMacUI(
+        _ command: String, exitStatus: Int32 = 77, standardError: String = "refused"
+    ) {
+        stateLock.withLock { failingMacUICommand = (command, exitStatus, standardError) }
     }
 
     func failAXe(code: String, message: String) {
@@ -80,8 +82,9 @@ private final class ScriptedUITools: ToolRunning, @unchecked Sendable {
 
     private func answerMacUI(_ arguments: [String]) throws -> ProcessOutput {
         recordTypedFile(after: "--text-file", in: arguments)
-        if stateLock.withLock({ failingMacUICommand }) == arguments.first {
-            return ProcessOutput(exitStatus: 77, standardOutput: Data(), standardError: Data("refused".utf8))
+        if let failure = stateLock.withLock({ failingMacUICommand }), failure.name == arguments.first {
+            return ProcessOutput(
+                exitStatus: failure.exitStatus, standardOutput: Data(), standardError: Data(failure.standardError.utf8))
         }
         switch arguments.first {
         case "capture":
@@ -102,7 +105,7 @@ private final class ScriptedUITools: ToolRunning, @unchecked Sendable {
         }
         switch arguments[2] {
         case "describe-ui":
-            let root = #"{"type":"Application","frame":{"x":0,"y":0,"width":\#(screenSize.width),"height":\#(screenSize.height)},"children":[{"type":"Button","AXLabel":"Save","AXUniqueId":"save","frame":{"x":1,"y":2,"width":3,"height":4},"children":[]}]}"#
+            let root = #"{"type":"Application","AXLabel":"Fixture","frame":{"x":0,"y":0,"width":\#(screenSize.width),"height":\#(screenSize.height)},"children":[{"type":"Button","AXLabel":"Save","AXUniqueId":"save","frame":{"x":1,"y":2,"width":3,"height":4},"children":[]}]}"#
             return success(#"{"didError":false,"data":{"result":[\#(root)]}}"#)
         case "screenshot":
             try writeScreenshot(after: "--output", in: Array(arguments.dropFirst(2)), size: screenSize)
@@ -160,7 +163,8 @@ private final class UIScenario: @unchecked Sendable {
             sessionLaunching: SessionLaunching(launch: { _ in }, stop: { _, _ in }),
             executableDirectory: { environment.executableDirectory },
             readWifiStatus: { nil }, readMemoryPressure: { nil },
-            simulatorPoolConfiguration: environment.poolConfiguration, tools: tools)
+            simulatorPoolConfiguration: environment.poolConfiguration, tools: tools,
+            desktop: environment.desktop.preparation)
         id = try environment.createSession(target: target)
         keeperLock = try #require(try LockAcquisition.tryAcquire(environment.store.sessionLock(for: id), holder: nil))
 
@@ -175,6 +179,7 @@ private final class UIScenario: @unchecked Sendable {
             status.simulator = SessionSimulator(udid: copy.udid, name: copy.name, model: copy.modelName)
         }
         try environment.store.writeStatus(status, for: id)
+        try FileManager.default.createDirectory(at: files.internalDirectory, withIntermediateDirectories: true)
     }
 
     deinit { keeperLock.release() }
@@ -280,9 +285,32 @@ struct MacUIActionTests {
         #expect(!FileManager.default.fileExists(atPath: scenario.files.typedText.path))
     }
 
+    @Test func addsTheOwnerStepWhenMacuiLacksAPermission() throws {
+        let scenario = try UIScenario(target: .mac)
+        scenario.tools.failMacUI(
+            "press", exitStatus: 69, standardError: "Accessibility permission is missing\nsecond line")
+
+        let error = scenario.uiFailure("tap", ["--id", "ok"])
+
+        #expect(error?.exitCode == 70)
+        #expect(error?.description.hasPrefix("Accessibility permission is missing; After every install") == true)
+        #expect(error?.description.contains("macui again") == true)
+        #expect(error?.description.contains("second line") == false)
+    }
+
+    @Test func keepsOtherMacuiExitCodesWithoutTheOwnerStep() throws {
+        let scenario = try UIScenario(target: .mac)
+        scenario.tools.failMacUI("press", exitStatus: 1, standardError: "boom")
+
+        let error = scenario.uiFailure("tap", ["--id", "ok"])
+
+        #expect(error?.exitCode == 70)
+        #expect(error?.description == "macui failed with exit status 1: boom")
+    }
+
     @Test func removesTheTextFileWhenTheDriverFails() throws {
         let scenario = try UIScenario(target: .mac)
-        scenario.tools.refuseMacUI("type")
+        scenario.tools.failMacUI("type")
 
         let error = scenario.uiFailure("type", ["--text", "secret"])
 
@@ -338,22 +366,15 @@ struct MacUIActionTests {
         #expect(try scenario.status.app.pid == 4321)
     }
 
-    @Test func darkAppearanceRelaunchesWithTheStyleAndLaterLaunchesKeepIt() throws {
+    @Test(arguments: [["launch"], ["reset"]])
+    func relaunchFailsWithoutLaunchingWhileASystemDialogIsOnScreen(action: [String]) throws {
         let scenario = try UIScenario(target: .mac)
+        scenario.environment.desktop.setSystemDialogs([Frame(x: 100, y: 200, width: 400, height: 300)])
 
-        try scenario.ui("appearance", ["--mode", "dark"])
-        try scenario.ui("launch", ["--arg", "one"])
+        let error = scenario.uiFailure(action[0], Array(action.dropFirst()))
 
-        let launches = scenario.tools.calls("launch")
-        #expect(Array(launches[0].suffix(4)) == ["--arg", "-AppleInterfaceStyle", "--arg", "Dark"])
-        #expect(Array(launches[1].suffix(6)) == ["--arg", "-AppleInterfaceStyle", "--arg", "Dark", "--arg", "one"])
-        #expect(try scenario.status.appearance == .dark)
-
-        try scenario.ui("appearance", ["--mode", "light"])
-
-        let lightLaunch = try #require(scenario.tools.calls("launch").last)
-        #expect(!lightLaunch.contains("-AppleInterfaceStyle"))
-        #expect(try scenario.status.appearance == .light)
+        #expect(error?.description.hasPrefix("A system dialog (UserNotificationCenter) is on builder's desktop at 100,200 400x300; someone at the Mac must answer it") == true)
+        #expect(scenario.tools.calls("launch").isEmpty)
     }
 
     @Test func terminateClearsThePidAndReturnsNoScreenshot() throws {
@@ -441,6 +462,16 @@ struct MacUIActionTests {
         #expect(scenario.uiFailure("open-url", ["--url", "https://example.com"])?.exitCode == 65)
         #expect(scenario.uiFailure("grant", ["--service", "photos"])?.exitCode == 65)
         #expect(scenario.uiFailure("device", ["--action", "home"])?.exitCode == 65)
+    }
+
+    @Test func refusesAppearanceWithoutRelaunchingTheApp() throws {
+        let scenario = try UIScenario(target: .mac)
+
+        let error = scenario.uiFailure("appearance", ["--mode", "dark"])
+
+        #expect(error?.exitCode == 65)
+        #expect(error?.description.hasPrefix("appearance is iOS only; a macOS app follows the system appearance") == true)
+        #expect(scenario.tools.calls("launch").isEmpty)
     }
 
     @Test func logsReturnTheNewOutputAndAdvanceTheCursor() throws {

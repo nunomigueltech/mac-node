@@ -63,7 +63,7 @@ struct UIOutput: Encodable {
 /// and in what they accept; the rest of an action is the same.
 protocol UIDriver {
     var files: SessionFiles { get }
-    /// The session's status including what the actions changed (pid, home generation, appearance).
+    /// The session's status including what the actions changed (pid, home generation).
     var status: SessionStatus { get }
 
     mutating func perform(_ operation: UIOperation) throws -> UIResult
@@ -72,9 +72,13 @@ protocol UIDriver {
 }
 
 extension SessionFiles {
-    var screenshotPNG: URL { directory.appending(path: "screen.png") }
+    var screenshotPNG: URL { internalDirectory.appending(path: "screen.png") }
     /// The text of a `ui type` call, for the length of that call only.
-    var typedText: URL { directory.appending(path: "type.txt") }
+    var typedText: URL { internalDirectory.appending(path: "type.txt") }
+
+    func appendToLog(_ text: String) {
+        try? LogFile.appendLine("[mac-run] \(text)", to: log)
+    }
 }
 
 extension MacRun {
@@ -96,7 +100,15 @@ extension MacRun {
     private func requireSupported(_ request: UIRequest, on target: SessionTarget) throws {
         guard !request.operation.isSupported(on: target) else { return }
         let supportedPlatform = target == .mac ? "iOS" : "macOS"
-        let hint = request.action == .swipe ? "; use scroll" : ""
+        let hint =
+            switch request.action {
+            case .swipe: "; use scroll"
+            case .appearance:
+                "; a macOS app follows the system appearance, which is shared by builder's desktop and not changed "
+                    + "by mac-node. To test dark mode, have the app read a launch argument (app_launch arguments) "
+                    + "and apply .preferredColorScheme or NSApp.appearance itself"
+            default: ""
+            }
         throw CommandLineError.invalidInput("\(request.action.rawValue) is \(supportedPlatform) only\(hint)")
     }
 

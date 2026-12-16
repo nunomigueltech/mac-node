@@ -14,12 +14,14 @@ import {
   type MacNode,
   type StartJobRequest,
 } from "../core/jobs.ts";
+import { runCleanup } from "../core/maintenance.ts";
 import { jobCallMarginSeconds, type JobState } from "../core/mac-run.ts";
 import { respondTo, toolSuccess, type ImageContent } from "./results.ts";
 import { registerUiTools } from "./ui-tools.ts";
 
 const startCallBudgetMs = 60_000;
 const finishCallBudgetMs = 50_000;
+const gcCallBudgetMs = 40_000;
 /** MCP clients such as Codex time a tool call out after 60 s; the wait plus the job call margin must stay below that. */
 const maxEffectiveWaitSeconds = 40;
 const maxLogBytesPerPoll = 16384;
@@ -69,6 +71,8 @@ export function createMacNodeServer(node: MacNode): McpServer {
           xcode_version: status.xcode_version,
           wifi: status.wifi,
           memory_pressure: status.memory_pressure,
+          internal_disk_free_bytes: status.internal_disk_free_bytes,
+          stage_bytes: status.stage_bytes,
         };
       } catch (error) {
         if (error instanceof MacUnreachableError) return { reachable: false, reason: error.reason };
@@ -99,10 +103,11 @@ export function createMacNodeServer(node: MacNode): McpServer {
         ...startJobShape,
         kind: z.enum(["package", "unit", "ui", "all"]).describe("Which tests to run."),
         only: z.array(z.string()).optional().describe("Test identifiers to run instead of the whole kind."),
+        test_timeout_seconds: z.number().int().min(1).max(600).optional().describe("ui and all only: the time limit of each UI test in seconds, default 300; a test that runs longer fails by name."),
       }),
     },
-    respondTo(({ path, kind, platform, scheme, device, only }) =>
-      startJobOnMac({ path, action: "test", kind, platform, scheme, device, only }),
+    respondTo(({ path, kind, platform, scheme, device, only, test_timeout_seconds }) =>
+      startJobOnMac({ path, action: "test", kind, platform, scheme, device, only, testTimeoutSeconds: test_timeout_seconds }),
     ),
   );
 
@@ -161,7 +166,7 @@ export function createMacNodeServer(node: MacNode): McpServer {
   server.registerTool(
     "mac_results",
     {
-      description: `Returns the results of a finished, failed or cancelled job: outcome, a summary (test counts, failures with file and line, build errors, log excerpt) and failure_screenshots. Screenshots are returned as absolute local file paths (often .mp4 screen recordings for UI tests); open image files with your file-reading tool. For UI test failures, small JPEG previews of up to 4 failure screenshots (the last frame of a recording) are attached inline as images; their paths are in failure_previews. ${retryAdvice}`,
+      description: `Returns the results of a finished, failed or cancelled job: outcome, a summary (test counts, failures with file and line, build errors, log excerpt, and warnings such as windows a UI test left open on the Mac) and failure_screenshots. Screenshots are returned as absolute local file paths (often .mp4 screen recordings for UI tests); open image files with your file-reading tool. For UI test failures, small JPEG previews of up to 4 failure screenshots (the last frame of a recording) are attached inline as images; their paths are in failure_previews. ${retryAdvice}`,
       inputSchema: z.object({ job_id: jobIdSchema }),
     },
     respondTo(async ({ job_id: jobId }) => {
@@ -190,6 +195,20 @@ export function createMacNodeServer(node: MacNode): McpServer {
       inputSchema: z.object({ job_id: jobIdSchema }),
     },
     respondTo(({ job_id: jobId }) => cancelJob(node, jobId, { deadlineMs: node.now() + finishCallBudgetMs })),
+  );
+
+  server.registerTool(
+    "mac_gc",
+    {
+      description: `Runs the regular cleanup rules on the Mac (workspaces of deleted worktrees or unused for 7 days, old results, build folders when disk space is low, old job records) and returns each action with its rule, path, size and reason; keep dry_run true to only list what would be deleted. ${retryAdvice}`,
+      inputSchema: z.object({
+        dry_run: z.boolean().default(true).describe("When true (the default) nothing is deleted."),
+      }),
+    },
+    respondTo(async ({ dry_run: isDryRun }) => {
+      const report = await runCleanup(node, { isDryRun }, { deadlineMs: node.now() + gcCallBudgetMs });
+      return { ...report.gc, gone_workspace_ids: report.goneWorkspaceIds, warnings: report.warnings };
+    }),
   );
 
   registerUiTools(server, node);

@@ -72,8 +72,15 @@ struct SessionKeeper {
 
     private func start(_ session: RunningSession) throws {
         log("Starting \(session.request.target.rawValue) session for \(session.status.app.bundleID)", session)
-        if session.request.target == .ios { try appControl.requireInstalledAXe() }
+        switch session.request.target {
+        case .mac: try appControl.requireMacUIPermissions()
+        case .ios: try appControl.requireInstalledAXe()
+        }
         let resource = try takeResource(for: session)
+        if session.request.target == .mac {
+            appControl.stopLeftoversInStage(root: paths.stageRoot, log: { log($0, session) })
+        }
+        try prepareInternalFiles(of: session)
         try record(session, state: .starting, message: "Launching \(session.status.app.bundleID)")
 
         switch session.request.target {
@@ -112,12 +119,24 @@ struct SessionKeeper {
         throw SessionKeeperError.resourceBusy(holders.joined(separator: "; "))
     }
 
+    /// Creates the session's folder on the internal disk and, on macOS, runs the session from a copy of the app
+    /// in it: a path on the build volume would stop `macui` and the app at a removable-volume prompt.
+    private func prepareInternalFiles(of session: RunningSession) throws {
+        let files = store.files(for: session.id)
+        try FileManager.default.createDirectory(at: files.internalDirectory, withIntermediateDirectories: true)
+        guard session.request.target == .mac else { return }
+        let builtApp = session.status.app
+        let copyPath = files.appCopy(named: URL(filePath: builtApp.path).lastPathComponent)
+        session.status.app = try appControl.copyMacApp(builtApp, to: copyPath)
+        log("Copied \(builtApp.path) to \(copyPath.path)", session)
+    }
+
     private func launchMacApp(of session: RunningSession) throws {
         let files = store.files(for: session.id)
         let generation = 1
         session.status.app.pid = try appControl.launchMacApp(
             session.status.app, homeDirectory: files.homeDirectory(generation: generation),
-            outputLog: files.appOutputLog, arguments: [])
+            outputLog: files.appOutputLog, arguments: [], log: { log($0, session) })
         session.status.homeGeneration = generation
     }
 
@@ -129,7 +148,8 @@ struct SessionKeeper {
 
         try appControl.installIOSApp(session.status.app, on: copy)
         try appControl.launchIOSApp(
-            session.status.app, on: copy, outputLog: store.files(for: session.id).appOutputLog, arguments: [])
+            session.status.app, on: copy, outputLog: store.files(for: session.id).appOutputLog, arguments: [],
+            log: { log($0, session) })
     }
 
     // MARK: Running
@@ -150,18 +170,21 @@ struct SessionKeeper {
 
     // MARK: Ending
 
-    /// Takes the action lock so no action runs while the app goes away, and always checks the simulator copy
-    /// in. Failures are logged: whatever is left over is for the next dead-session sweep. Returns whether the
-    /// final state was written.
+    /// Takes the action lock so no action runs while the app goes away, deletes the session's folder on the
+    /// internal disk once the app is stopped, and always checks the simulator copy in. Failures are logged:
+    /// whatever is left over is for the next dead-session sweep. Returns whether the final state was written.
     private func tearDown(_ session: RunningSession, reason: SessionEndReason, message: String) -> Bool {
         log("Ending the session: \(reason.rawValue): \(message)", session)
         let actionLock = acquireActionLockForTeardown(of: session)
         defer { actionLock?.release() }
 
+        if session.request.target == .mac { attempt("read the app's current pid", session) { try adoptStoredAppPid(of: session) } }
         attempt("write the ending state", session) { try record(session, state: .ending, message: "Ending") }
         if session.request.target == .mac {
             attempt("stop the app", session) { try appControl.terminateMacApp(session.status.app) }
+            appControl.stopProcesses(inside: store.files(for: session.id).internalDirectory, log: { log($0, session) })
         }
+        attempt("delete the session's files on the internal disk", session) { try store.deleteInternalFiles(of: session.id) }
         if let copy = session.simulator { simulatorPool.checkIn(copy) }
 
         // The resource goes first: a client that sees `ended` may start a session at once.
@@ -171,6 +194,12 @@ struct SessionKeeper {
             try record(session, state: .ended, message: message)
             return true
         } ?? false
+    }
+
+    /// An action (`app_reset`, `app_launch`) starts the app again and stores its new pid, which
+    /// this keeper's copy of the status does not have.
+    private func adoptStoredAppPid(of session: RunningSession) throws {
+        session.status.app.pid = try store.readStoredStatus(session.id).app.pid
     }
 
     private func acquireActionLockForTeardown(of session: RunningSession) -> HeldLock? {

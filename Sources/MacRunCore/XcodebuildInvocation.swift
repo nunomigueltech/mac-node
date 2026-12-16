@@ -23,6 +23,8 @@ public struct XcodebuildContext: Sendable {
 public enum XcodebuildInvocation {
     public static let xcodebuildPath = "/usr/bin/xcodebuild"
     public static let xcrunPath = "/usr/bin/xcrun"
+    public static let defaultTestTimeoutSeconds = 300
+    public static let testTimeoutSecondsRange = 1...600
 
     public static func signingOverrides(for platform: Platform) -> [String] {
         switch platform {
@@ -33,6 +35,18 @@ public enum XcodebuildInvocation {
             ]
         case .iosSimulator:
             return ["CODE_SIGNING_ALLOWED=NO"]
+        }
+    }
+
+    /// A macOS UI test runner runs from the internal stage, but the debug map in its bundle and in the app's
+    /// debug dylib points at object files on the build volume. The runner reads them to symbolicate the call
+    /// stack of a failure, and macOS would then show a removable-volume prompt nobody answers. Without debug
+    /// symbols there is no map. Failure files and lines come from the paths XCTest records, not from debug
+    /// info; crash logs of these runs lack line numbers.
+    static func debugInfoOverrides(for platform: Platform) -> [String] {
+        switch platform {
+        case .macos: ["GCC_GENERATE_DEBUGGING_SYMBOLS=NO"]
+        case .iosSimulator: []
         }
     }
 
@@ -52,6 +66,7 @@ public enum XcodebuildInvocation {
 
     public static func buildForTesting(_ context: XcodebuildContext, resultBundle: URL) -> [String] {
         buildArguments(action: "build-for-testing", context, resultBundle: resultBundle)
+            + debugInfoOverrides(for: context.platform)
     }
 
     public static func enumerateTests(xctestrun: URL, destination: String, outputFile: URL) -> [String] {
@@ -68,7 +83,7 @@ public enum XcodebuildInvocation {
 
     public static func testWithoutBuilding(
         xctestrun: URL, destination: String, resultBundle: URL,
-        onlyTesting: [String], skipTesting: [String], isSerial: Bool
+        onlyTesting: [String], skipTesting: [String], isSerial: Bool, testTimeoutSeconds: Int?
     ) -> [String] {
         let base = [
             "test-without-building",
@@ -84,6 +99,17 @@ public enum XcodebuildInvocation {
             + onlyTesting.map { "-only-testing:\($0)" }
             + skipTesting.map { "-skip-testing:\($0)" }
             + serialFlags
+            + testTimeoutFlags(testTimeoutSeconds)
+    }
+
+    /// A test that runs past its allowance fails by name; the maximum caps what a test can ask for itself.
+    private static func testTimeoutFlags(_ testTimeoutSeconds: Int?) -> [String] {
+        guard let testTimeoutSeconds else { return [] }
+        return [
+            "-test-timeouts-enabled", "YES",
+            "-default-test-execution-time-allowance", String(testTimeoutSeconds),
+            "-maximum-test-execution-time-allowance", String(testTimeoutSecondsRange.upperBound),
+        ]
     }
 
     public static func swiftTest(

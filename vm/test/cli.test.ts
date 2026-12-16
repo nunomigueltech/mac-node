@@ -6,8 +6,9 @@ import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { promisify } from "node:util";
 import { runCli } from "../src/cli/main.ts";
-import { MacUnreachableError, WorkspaceBusyError } from "../src/core/errors.ts";
+import { MacBusyError, MacUnreachableError, WorkspaceBusyError } from "../src/core/errors.ts";
 import type { MacNode } from "../src/core/jobs.ts";
+import type { HostProbes } from "../src/core/maintenance.ts";
 import type { JobOutcome, JobState, MacRunClient, ResultsResult, StatusResult } from "../src/core/mac-run.ts";
 
 const workspaceId = "0123456789abcdef";
@@ -67,7 +68,7 @@ function createFakeNode(handlers: Handlers): MacNode {
     results: () => resultsResult("passed"),
   };
   const macRun = {} as Record<string, unknown>;
-  for (const name of ["workspaceInit", "submit", "job", "results", "cancel", "status"] as const) {
+  for (const name of ["workspaceInit", "submit", "job", "results", "cancel", "status", "workspaces", "gc", "drain", "reap", "doctor"] as const) {
     macRun[name] = async (...args: unknown[]) => (handlers[name] ?? defaults[name])?.(...args);
   }
   return {
@@ -83,7 +84,9 @@ function createFakeNode(handlers: Handlers): MacNode {
   };
 }
 
-async function run(args: string[], handlers: Handlers = {}, interrupted?: AbortSignal) {
+const emptyHost: HostProbes = { env: {}, readTextFile: async () => undefined, statEntry: async () => undefined };
+
+async function run(args: string[], handlers: Handlers = {}, interrupted?: AbortSignal, host = emptyHost) {
   const out: string[] = [];
   const err: string[] = [];
   const exitCode = await runCli(args, {
@@ -91,6 +94,7 @@ async function run(args: string[], handlers: Handlers = {}, interrupted?: AbortS
     out: (line) => out.push(line),
     err: (line) => err.push(line),
     interrupted,
+    host,
   });
   return { exitCode, out, err };
 }
@@ -109,8 +113,15 @@ describe("usage errors", () => {
     missingKind: ["test", "/x", "--platform", "macos"],
     badKind: ["test", "/x", "--platform", "macos", "--kind", "some"],
     missingPath: ["build", "--platform", "macos"],
+    testTimeoutNotAnInteger: ["test", "/x", "--platform", "macos", "--kind", "ui", "--test-timeout", "1.5"],
+    testTimeoutWithoutValue: ["test", "/x", "--platform", "macos", "--kind", "ui", "--test-timeout"],
     kindOnBuild: ["build", "/x", "--platform", "macos", "--kind", "unit"],
     argumentsOnStatus: ["status", "now"],
+    gcNightlyAndWeekly: ["gc", "--nightly", "--weekly"],
+    gcUnknownOption: ["gc", "--force"],
+    drainWithArgument: ["drain", "now"],
+    reapWithOption: ["reap", "--all"],
+    doctorWithArgument: ["doctor", "everything"],
   };
   for (const [name, args] of Object.entries(badInvocations)) {
     it(`exits64WithUsageOn_${name}`, async () => {
@@ -124,6 +135,18 @@ describe("usage errors", () => {
     const { exitCode, out } = await run(["--help"]);
     assert.equal(exitCode, 0);
     assert.match(out.join("\n"), /mac-test build/);
+  });
+});
+
+describe("test timeout", () => {
+  it("passesTheTimeoutToTheSubmittedJob", async () => {
+    const submitted: unknown[] = [];
+    const { exitCode } = await run([...testArgs(), "--test-timeout", "60"], {
+      submit: (request) => { submitted.push(request); return { job_id: jobId, workspace_id: workspaceId, state: "queued" }; },
+      job: inSequence(finishedJob("passed")),
+    });
+    assert.equal(exitCode, 0);
+    assert.equal((submitted[0] as { testTimeoutSeconds?: number }).testTimeoutSeconds, 60);
   });
 });
 
@@ -174,6 +197,12 @@ describe("running a job", () => {
     assert.ok(out.includes("ERROR linker failed"));
     assert.ok(out.includes("excerpt one"));
     assert.ok(out.includes(`Results: ${path.join(home, "results", workspaceId, jobId)}`));
+  });
+
+  it("printsTheSummaryWarnings", async () => {
+    const summary = { failures: [], build_errors: [], log_excerpt: [], failure_screenshots: [], warnings: ["Windows left open by the tests: Finder +2"] };
+    const { out } = await run(buildArgs(), { job: inSequence(finishedJob("passed")), results: () => resultsResult("passed", summary) });
+    assert.ok(out.includes("WARNING Windows left open by the tests: Finder +2"));
   });
 
   it("omitsTheLogExcerptWhenTheJobPassed", async () => {
@@ -253,6 +282,8 @@ describe("status", () => {
       xcode_version: "26.1",
       wifi: { rssi_dbm: -25, noise_dbm: -90, transmit_rate_mbps: 2401 },
       memory_pressure: "normal",
+      internal_disk_free_bytes: 104_000_000_000,
+      stage_bytes: 700_000,
     };
     const { exitCode, out } = await run(["status"], { status: () => status });
     assert.equal(exitCode, 0);
@@ -261,6 +292,7 @@ describe("status", () => {
     assert.ok(out.includes("Queue: 1 job"));
     assert.ok(out.includes("  20260101-000001-abcdef waiting_for_lock: Waiting for mac-desktop"));
     assert.ok(out.includes("Disk free: 123.4 GB"));
+    assert.ok(out.includes("Internal disk: 104.0 GB free, test stages 700.0 kB"));
     assert.ok(out.includes("Xcode: 26.1"));
     assert.ok(out.includes("Wi-Fi: RSSI -25 dBm, 2401 Mbit/s"));
     assert.ok(out.includes("Memory pressure: normal"));
@@ -284,6 +316,11 @@ describe("status", () => {
     assert.ok(out.includes("Memory pressure: unknown"));
   });
 
+  it("omitsTheInternalDiskLineWhenMacRunDoesNotReportIt", async () => {
+    const { out } = await run(["status"]);
+    assert.ok(!out.some((line) => line.startsWith("Internal disk:")));
+  });
+
   it("reportsNoWifiAsNotConnected", async () => {
     const { out } = await run(["status"]);
     assert.ok(out.includes("Wi-Fi: not connected"));
@@ -293,6 +330,165 @@ describe("status", () => {
     const { exitCode, err } = await run(["status"], { status: () => { throw new MacUnreachableError("Network is unreachable"); } });
     assert.equal(exitCode, 4);
     assert.deepEqual(err, ["Mac unreachable (Network is unreachable)"]);
+  });
+});
+
+describe("gc", () => {
+  const gcResult = {
+    dry_run: true,
+    schedule: "regular",
+    free_bytes_before: 200_000_000_000,
+    free_bytes_after: 213_400_000_000,
+    actions: [
+      { rule: "gone-workspace", path: "workspaces/0123456789abcdef", bytes: 13_400_000_000, action: "delete", reason: "source folder is gone" },
+      { rule: "old-results", path: "workspaces/fedcba9876543210/results/x", bytes: 512, action: "skip", reason: "job lock is held" },
+    ],
+    reports: [{ name: "crash-logs", path: "/Users/builder/Library/Logs/DiagnosticReports", bytes: 2_000_000, count: 3 }],
+  };
+  const twoWorkspaces = () => ({
+    workspaces: [
+      { workspace_id: "0123456789abcdef", source_path: path.join(home, "dev", "gone"), client: "agent", last_used_at: "" },
+      { workspace_id: "fedcba9876543210", source_path: appPath(), client: "agent", last_used_at: "" },
+    ],
+  });
+
+  it("passesTheGoneWorkspaceAndTheFlagsToMacRun", async () => {
+    const gcCalls: unknown[] = [];
+    const { exitCode } = await run(["gc", "--dry-run", "--nightly"], {
+      workspaces: twoWorkspaces,
+      gc: (request: unknown) => { gcCalls.push(request); return gcResult; },
+    });
+    assert.equal(exitCode, 0);
+    assert.deepEqual(gcCalls, [{ isDryRun: true, schedule: "nightly", goneWorkspaceIds: ["0123456789abcdef"] }]);
+  });
+
+  it("printsStageActionsWithTheStagePrefix", async () => {
+    const stageAction = { rule: "stale-stage", root: "stage", path: "0123456789abcdef", bytes: 700_000, action: "delete", reason: "unused for 9 days" };
+    const { out } = await run(["gc", "--dry-run"], {
+      workspaces: twoWorkspaces,
+      gc: () => ({ ...gcResult, actions: [...gcResult.actions, stageAction] }),
+    });
+    assert.ok(out.includes("DELETE stale-stage stage/0123456789abcdef (700.0 kB): unused for 9 days"));
+  });
+
+  it("printsActionsReportsTotalsAndFreeSpace", async () => {
+    const { out } = await run(["gc", "--dry-run"], { workspaces: twoWorkspaces, gc: () => gcResult });
+    assert.ok(out.includes("DELETE gone-workspace workspaces/0123456789abcdef (13.4 GB): source folder is gone"));
+    assert.ok(out.includes("SKIP old-results workspaces/fedcba9876543210/results/x (512 B): job lock is held"));
+    assert.ok(out.includes("Report crash-logs: 2.0 MB in 3 entries (/Users/builder/Library/Logs/DiagnosticReports)"));
+    assert.ok(out.includes("Would delete 1, skipped 1, 13.4 GB"));
+    assert.ok(out.includes("Free space: 200.0 GB before, 213.4 GB after (estimate)"));
+  });
+
+  it("printsTheWarningWhenEveryAgentWorkspaceLooksGone", async () => {
+    const allGone = () => ({
+      workspaces: [
+        { workspace_id: "0123456789abcdef", source_path: path.join(home, "dev", "gone1"), client: "agent", last_used_at: "" },
+        { workspace_id: "fedcba9876543210", source_path: path.join(home, "dev", "gone2"), client: "agent", last_used_at: "" },
+      ],
+    });
+    const gcCalls: unknown[] = [];
+    const { out } = await run(["gc"], { workspaces: allGone, gc: (request: unknown) => { gcCalls.push(request); return gcResult; } });
+    assert.ok(out.some((line) => line.startsWith("WARNING all 2 agent workspaces look gone")));
+    assert.deepEqual(gcCalls, [{ isDryRun: false, schedule: undefined, goneWorkspaceIds: [] }]);
+  });
+
+  it("exits3WhenAnotherGcHoldsTheLock", async () => {
+    const { exitCode, err } = await run(["gc"], { workspaces: twoWorkspaces, gc: () => { throw new MacBusyError("another gc is running"); } });
+    assert.equal(exitCode, 3);
+    assert.deepEqual(err, ["another gc is running"]);
+  });
+
+  it("exits4WhenTheMacIsUnreachable", async () => {
+    const { exitCode } = await run(["gc", "--dry-run"], { workspaces: () => { throw new MacUnreachableError("Network is unreachable"); } });
+    assert.equal(exitCode, 4);
+  });
+});
+
+describe("drain", () => {
+  const drainStatus = (runningJobs: string[], isSafe: boolean) => ({ draining: true, running_jobs: runningJobs, active_sessions: [], safe_to_restart: isSafe });
+
+  it("waitsUntilTheMacIsSafeToRestartThenSaysHowToResume", async () => {
+    const { exitCode, out } = await run(["drain"], { drain: inSequence(drainStatus([jobId], false), drainStatus([jobId], false), drainStatus([], true)) });
+    assert.equal(exitCode, 0);
+    assert.deepEqual(out.slice(0, 2), [
+      `Draining, no new jobs accepted: 1 running job, 0 active sessions (${jobId})`,
+      `Draining, no new jobs accepted: 1 running job, 0 active sessions (${jobId})`,
+    ]);
+    assert.ok(out.includes("No jobs or sessions are running: the Mac can be updated or restarted now."));
+    assert.equal(out.at(-1), "Afterwards run 'mac-test drain --resume' to accept jobs again.");
+  });
+
+  it("pollsEvery30SecondsAndAlwaysAsksForDrainingNeverResuming", async () => {
+    const drainCalls: unknown[] = [];
+    const answers = [drainStatus([jobId], false), drainStatus([jobId], false), drainStatus([], true)];
+    const node = createFakeNode({ drain: (request: unknown) => { drainCalls.push(request); return answers.shift(); } });
+    const sleeps: number[] = [];
+    const advanceClock = node.sleep;
+    node.sleep = async (ms) => { sleeps.push(ms); await advanceClock(ms); };
+    await runCli(["drain"], { node, out: () => {}, err: () => {}, host: emptyHost });
+    assert.deepEqual(drainCalls, [{ isResume: false }, { isResume: false }, { isResume: false }]);
+    assert.deepEqual(sleeps, [30_000, 30_000]);
+  });
+
+  it("stopsWaitingOnInterruptAndSaysDrainingStaysOn", async () => {
+    const interruption = new AbortController();
+    const { exitCode, out } = await run(["drain"], { drain: () => { interruption.abort(); return drainStatus([jobId], false); } }, interruption.signal);
+    assert.equal(exitCode, 130);
+    assert.match(out.at(-1) ?? "", /^Stopped waiting; the Mac is still draining/);
+  });
+
+  it("resumeCallsDrainWithResumeAndReportsAcceptingJobs", async () => {
+    const drainCalls: unknown[] = [];
+    const { exitCode, out } = await run(["drain", "--resume"], {
+      drain: (request: unknown) => { drainCalls.push(request); return { ...drainStatus([], true), draining: false }; },
+    });
+    assert.equal(exitCode, 0);
+    assert.deepEqual(drainCalls, [{ isResume: true }]);
+    assert.deepEqual(out, ["The Mac accepts jobs again"]);
+  });
+});
+
+describe("reap", () => {
+  it("listsEndedSessionsAndRemovedSimulatorCopies", async () => {
+    const { exitCode, out } = await run(["reap"], { reap: () => ({ sessions_ended: ["20260101-000000-abcdef"], simulator_copies_removed: [] }) });
+    assert.equal(exitCode, 0);
+    assert.deepEqual(out, ["Sessions ended: 20260101-000000-abcdef", "Simulator copies removed: none"]);
+  });
+});
+
+describe("doctor", () => {
+  const macChecks = [
+    { name: "disk", status: "pass", detail: "ok", fix: "" },
+    { name: "xcode", status: "warn", detail: "license not accepted", fix: "sudo xcodebuild -license" },
+  ];
+
+  it("printsVmChecksThenMacChecksWithFixesUnderProblemsAndExits1OnAFailure", async () => {
+    const { exitCode, out } = await run(["doctor"], { doctor: () => ({ checks: macChecks }) });
+    const names = out.filter((line) => /^[A-Z]+ [\w-]+:/.test(line)).map((line) => line.split(" ")[1]);
+    assert.deepEqual(names.slice(0, 10), [
+      "ssh-alias:", "host-key:", "egress-rule:", "mac-reachable:", "forced-command:",
+      "vm-install:", "mcp-registered:", "no-managed-mcp:", "timers:", "dev-mode:",
+    ]);
+    assert.ok(out.includes("PASS disk: ok"));
+    assert.ok(out.includes("WARN xcode: license not accepted"));
+    assert.equal(out[out.indexOf("WARN xcode: license not accepted") + 1], "  fix: sudo xcodebuild -license");
+    assert.ok(!out.includes("  fix: "));
+    assert.equal(exitCode, 1);
+  });
+
+  it("passesInteractiveToTheMac", async () => {
+    const doctorCalls: unknown[] = [];
+    await run(["doctor", "--interactive"], { doctor: (request: unknown) => { doctorCalls.push(request); return { checks: [] }; } });
+    assert.deepEqual(doctorCalls, [{ isInteractive: true }]);
+  });
+
+  it("exits4StillPrintingVmChecksWhenTheMacIsUnreachable", async () => {
+    const { exitCode, out, err } = await run(["doctor"], { doctor: () => { throw new MacUnreachableError("Network is unreachable"); } });
+    assert.equal(exitCode, 4);
+    assert.ok(out.some((line) => line.startsWith("FAIL mac-reachable: unreachable: Network is unreachable")));
+    assert.ok(out.some((line) => line.startsWith("PASS dev-mode")));
+    assert.deepEqual(err, ["Mac unreachable: its own checks were not run"]);
   });
 });
 

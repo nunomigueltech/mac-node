@@ -17,6 +17,11 @@ public enum TestKind: String, Codable, Sendable, CaseIterable {
     case all
 }
 
+extension TestKind {
+    /// `all` runs unit and UI tests in one xcodebuild invocation, so its time limit covers both.
+    var includesUITests: Bool { self == .ui || self == .all }
+}
+
 public enum ClientKind: String, Codable, Sendable, CaseIterable {
     case agent
     case ci

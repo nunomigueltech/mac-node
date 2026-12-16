@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Foundation
 import UICore
@@ -27,6 +28,23 @@ struct AccessibilityAdapter {
         self.target = target
         application = AXUIElementCreateApplication(target.pid)
         AXUIElementSetMessagingTimeout(application, Self.messagingTimeoutSeconds)
+    }
+
+    /// Refuses a screen point that the window server says lands on an element of another process.
+    /// Needs the Accessibility permission.
+    func checkElementAtPoint(_ screenPoint: Point) throws {
+        var element: AXUIElement?
+        let status = AXUIElementCopyElementAtPosition(
+            AXUIElementCreateSystemWide(), Float(screenPoint.x), Float(screenPoint.y), &element)
+        var hit = ElementHit.failed(errorCode: status.rawValue)
+        if status == .success, let element {
+            var elementPID: pid_t = 0
+            let pidStatus = AXUIElementGetPid(element, &elementPID)
+            hit = pidStatus == .success ? .element(pid: elementPID) : .failed(errorCode: pidStatus.rawValue)
+        }
+        try TargetGuard.checkHitElement(hit, at: screenPoint, expected: target) { pid in
+            NSRunningApplication(processIdentifier: pid)?.localizedName ?? "process \(pid)"
+        }
     }
 
     func readTree(maxDepth: Int) -> LiveAccessibilityTree {
@@ -104,12 +122,16 @@ struct AccessibilityAdapter {
             depth < maxDepth
             ? childElements(of: element).map { buildNode($0, depth: depth + 1, maxDepth: maxDepth, elements: &elements) }
             : []
+        let role = textAttribute(element, kAXRoleAttribute) ?? "unknown"
+        let value = valueText(of: element)
         return AccessibilityNode(
-            role: textAttribute(element, kAXRoleAttribute) ?? "unknown",
+            role: role,
             subrole: textAttribute(element, kAXSubroleAttribute),
             identifier: textAttribute(element, kAXIdentifierAttribute),
-            label: textAttribute(element, kAXDescriptionAttribute) ?? textAttribute(element, kAXTitleAttribute),
-            value: valueText(of: element),
+            label: AccessibilityNode.label(
+                role: role, description: textAttribute(element, kAXDescriptionAttribute),
+                title: textAttribute(element, kAXTitleAttribute), value: value),
+            value: value,
             frame: frame(of: element),
             enabled: (attribute(element, kAXEnabledAttribute) as? Bool) ?? true,
             children: children)

@@ -87,6 +87,8 @@ export interface ResultsSummary {
   failure_screenshots: string[];
   /** Small JPEGs (relative paths) made at job end; absent when none could be made. */
   failure_previews?: string[];
+  /** Things that did not fail the job but need attention, such as windows the UI tests left open; absent when none. */
+  warnings?: string[];
 }
 
 export interface ResultsResult {
@@ -226,6 +228,78 @@ export interface UiOptions {
   maxBytes?: number;
 }
 
+export interface WorkspaceSummary {
+  workspace_id: string;
+  source_path: string;
+  client: ClientName;
+  branch?: string;
+  last_used_at: string;
+}
+
+export type GcSchedule = "regular" | "nightly" | "weekly";
+
+export interface GcAction {
+  rule: string;
+  /** Relative to the mac-test root on the Mac, or to the stage root when `root` is "stage". */
+  path: string;
+  /** "stage" is the test stages on the Mac's internal disk; older mac-run versions leave `root` out for "mac-test". */
+  root?: "mac-test" | "stage";
+  bytes: number;
+  action: "delete" | "skip";
+  reason: string;
+}
+
+/** Sizes of folders that gc only reports on; `path` is absolute on the Mac. */
+export interface GcReport {
+  name: string;
+  path: string;
+  bytes: number;
+  count: number;
+}
+
+export interface GcResult {
+  dry_run: boolean;
+  schedule: GcSchedule;
+  free_bytes_before: number;
+  /** An estimate in a dry run. */
+  free_bytes_after: number;
+  actions: GcAction[];
+  reports: GcReport[];
+}
+
+export interface DrainResult {
+  draining: boolean;
+  running_jobs: string[];
+  active_sessions: string[];
+  safe_to_restart: boolean;
+}
+
+export interface ReapResult {
+  sessions_ended: string[];
+  simulator_copies_removed: string[];
+}
+
+export type DoctorStatus = "pass" | "warn" | "fail" | "skip";
+
+export interface DoctorCheck {
+  name: string;
+  status: DoctorStatus;
+  detail: string;
+  /** Empty when the check passed. */
+  fix: string;
+}
+
+export interface DoctorResult {
+  checks: DoctorCheck[];
+}
+
+export interface GcRequest {
+  isDryRun: boolean;
+  /** Omitted for the regular rules. */
+  schedule?: Exclude<GcSchedule, "regular">;
+  goneWorkspaceIds: string[];
+}
+
 export interface StatusResult {
   resources: ResourceStatus[];
   jobs: QueuedJob[];
@@ -234,6 +308,9 @@ export interface StatusResult {
   xcode_version: string | null;
   wifi: WifiStatus | null;
   memory_pressure: MemoryPressure | null;
+  /** Missing from a mac-run older than the test stage. */
+  internal_disk_free_bytes?: number;
+  stage_bytes?: number;
 }
 
 export interface SubmitRequest {
@@ -245,6 +322,7 @@ export interface SubmitRequest {
   scheme?: string;
   device?: string;
   only?: string[];
+  testTimeoutSeconds?: number;
 }
 
 export interface JobQuery {
@@ -267,6 +345,13 @@ const cancelTimeoutMs = 40_000;
 const sessionStartTimeoutMs = 30_000;
 const sessionEndTimeoutMs = 40_000;
 const uiTimeoutMs = 50_000;
+/** Deleting many gigabytes can take minutes. */
+const gcTimeoutMs = 10 * 60_000;
+const drainTimeoutMs = 40_000;
+const reapTimeoutMs = 60_000;
+const doctorTimeoutMs = 2 * 60_000;
+/** Interactive checks wait for the owner to approve permission prompts. */
+const interactiveDoctorTimeoutMs = 10 * 60_000;
 /** How much longer than its remote wait a `job` call may take before it counts as unreachable. */
 export const jobCallMarginSeconds = 15;
 
@@ -335,6 +420,9 @@ export function createMacRunClient(run: RunMacRun) {
       for (const only of request.only ?? []) {
         args.push("--only", only);
       }
+      if (request.testTimeoutSeconds !== undefined) {
+        args.push("--test-timeout", String(request.testTimeoutSeconds));
+      }
       return call<SubmitResult>("submit", args, submitTimeoutMs);
     },
 
@@ -358,6 +446,40 @@ export function createMacRunClient(run: RunMacRun) {
 
     status() {
       return call<StatusResult>("status", [], statusTimeoutMs);
+    },
+
+    workspaces() {
+      return call<{ workspaces: WorkspaceSummary[] }>("workspaces", [], quickCallTimeoutMs);
+    },
+
+    gc({ isDryRun, schedule, goneWorkspaceIds }: GcRequest) {
+      const args: string[] = [];
+      if (isDryRun) {
+        args.push("--dry-run");
+      }
+      if (schedule !== undefined) {
+        args.push(`--${schedule}`);
+      }
+      for (const workspaceId of goneWorkspaceIds) {
+        args.push("--gone-workspace", workspaceId);
+      }
+      return call<GcResult>("gc", args, gcTimeoutMs);
+    },
+
+    drain({ isResume }: { isResume: boolean }) {
+      return call<DrainResult>("drain", isResume ? ["--resume"] : [], drainTimeoutMs);
+    },
+
+    reap() {
+      return call<ReapResult>("reap", [], reapTimeoutMs);
+    },
+
+    doctor({ isInteractive }: { isInteractive: boolean }) {
+      return call<DoctorResult>(
+        "doctor",
+        isInteractive ? ["--interactive"] : [],
+        isInteractive ? interactiveDoctorTimeoutMs : doctorTimeoutMs,
+      );
     },
 
     sessionStart({ target, appJobId, device }: { target: SessionTarget; appJobId: string; device?: string }) {

@@ -145,6 +145,15 @@ public struct LockTable: Sendable {
 
 /// Lock files are never deleted: flock state lives in the kernel, the file only carries the holder JSON.
 public enum LockAcquisition {
+    /// Like `isHeld`, but asks the kernel without creating the lock file, so that a dry run leaves no trace.
+    public static func isHeldWithoutCreatingFile(_ lock: NamedLock) -> Bool {
+        let descriptor = open(lock.fileURL.path, O_RDONLY | O_CLOEXEC)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { return errno == EWOULDBLOCK }
+        return false
+    }
+
     /// Non-blocking. Returns nil when another open file description holds the lock.
     /// With a `holder`, writes it as JSON into the lock file.
     public static func tryAcquire(_ lock: NamedLock, holder: LockHolder?) throws -> HeldLock? {

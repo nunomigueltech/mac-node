@@ -5,3 +5,4 @@ xcuserdata/
 .scratch/
 .swiftpm/
 vm/node_modules/
+dist/

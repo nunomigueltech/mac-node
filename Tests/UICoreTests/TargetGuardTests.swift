@@ -72,10 +72,36 @@ private func refusalMessage(_ body: () throws -> Void) -> String? {
     #expect(message == "Point (50, 50) is not on a window of Fixture")
 }
 
-@Test func refusesAPointCoveredByAnotherAppsNonZeroLayerWindow() {
-    let windows = [window(owner: 7, name: "Dock", layer: 20), window(owner: 100, name: "Fixture")]
+@Test func leavesAnotherAppsOverlayWindowToTheElementHitTest() throws {
+    let windows = [
+        window(owner: 7, name: "Notification Center", layer: 23), window(owner: 8, name: "Dock", layer: 20),
+        window(owner: 100, name: "Fixture"),
+    ]
+    try TargetGuard.checkPoint(screenPoint, windows: windows, expected: expected)
+}
+
+@Test func refusesAPointOnAnotherAppsWindowEvenWithTargetOverlayAbove() {
+    let windows = [window(owner: 100, name: "Fixture", layer: 101), window(owner: 7, name: "Finder")]
     let message = refusalMessage { try TargetGuard.checkPoint(screenPoint, windows: windows, expected: expected) }
-    #expect(message?.contains("Dock") == true)
+    #expect(message?.contains("Finder's window") == true)
+}
+
+private func hitRefusal(_ hit: ElementHit) -> String? {
+    refusalMessage {
+        try TargetGuard.checkHitElement(hit, at: screenPoint, expected: expected) { pid in "App\(pid)" }
+    }
+}
+
+@Test func acceptsAHitOnAnElementOfTheTarget() {
+    #expect(hitRefusal(.element(pid: 100)) == nil)
+}
+
+@Test func refusesAHitOnAnElementOfAnotherProcessNamingItsOwner() {
+    #expect(hitRefusal(.element(pid: 7)) == "Point (50, 50) lands on App7's element, not on Fixture")
+}
+
+@Test func refusesAnAccessibilityErrorAtThePointWithItsCode() {
+    #expect(hitRefusal(.failed(errorCode: -25205)) == "Cannot tell what is at point (50, 50): accessibility error -25205")
 }
 
 @Test func acceptsAnElementOfTheTarget() throws {
@@ -92,6 +118,19 @@ private func refusalMessage(_ body: () throws -> Void) -> String? {
         WindowInfo(windowID: 9, ownerPID: 100, ownerName: "Fixture", layer: 0, bounds: coveringBounds),
     ]
     #expect(TargetGuard.frontmostWindow(of: expected, in: windows)?.windowID == 9)
+}
+
+@Test func labelsAnElementByDescriptionThenTitle() {
+    #expect(AccessibilityNode.label(role: "AXButton", description: "D", title: "T", value: "V") == "D")
+    #expect(AccessibilityNode.label(role: "AXButton", description: nil, title: "T", value: "V") == "T")
+}
+
+@Test func labelsStaticTextByItsValueWhenItHasNoDescriptionOrTitle() {
+    #expect(AccessibilityNode.label(role: "AXStaticText", description: nil, title: nil, value: "Count: 1") == "Count: 1")
+}
+
+@Test func doesNotLabelOtherRolesByTheirValue() {
+    #expect(AccessibilityNode.label(role: "AXTextField", description: nil, title: nil, value: "typed") == nil)
 }
 
 @Test func exitCodeOfARefusalIs77() {

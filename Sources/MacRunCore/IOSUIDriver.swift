@@ -65,7 +65,7 @@ struct IOSUIDriver: UIDriver {
 
     private func launchApp(arguments: [String]) throws {
         try appControl.launchIOSApp(
-            status.app, on: simulator, outputLog: files.appOutputLog, arguments: arguments)
+            status.app, on: simulator, outputLog: files.appOutputLog, arguments: arguments, log: files.appendToLog)
     }
 
     /// Erasing shuts the simulator down, which ends the app, so it is not terminated first.

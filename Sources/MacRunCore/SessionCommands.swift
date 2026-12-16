@@ -7,6 +7,7 @@ extension MacRun {
     // MARK: session-start
 
     func startSession(_ start: SessionStartRequest) throws -> SessionStartOutput {
+        try refuseWhileDraining()
         let app = try locateApp(of: start)
         try makeDeadSessionSweeper().sweepAll()
 
@@ -69,7 +70,7 @@ extension MacRun {
 
     // MARK: Dead sessions
 
-    private func makeDeadSessionSweeper() throws -> DeadSessionSweeper {
+    func makeDeadSessionSweeper() throws -> DeadSessionSweeper {
         DeadSessionSweeper(
             store: sessionStore, appControl: try makeAppControl(), now: clock,
             observeProcess: ProcessObserver.observe, report: { reportOnStandardError("mac-run: \($0)") })
@@ -155,7 +156,8 @@ extension MacRun {
     }
 
     func makeAppControl() throws -> AppControl {
-        AppControl(tools: tools, executableDirectory: try executableDirectory(), simulatorPool: simulatorPool)
+        AppControl(tools: tools, executableDirectory: try executableDirectory(), simulatorPool: simulatorPool,
+            desktop: desktop)
     }
 
     /// For a `ui` action: waits for a starting session, refuses an ended one, takes the session's

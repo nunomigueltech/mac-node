@@ -44,19 +44,25 @@ enum AppLifecycle {
     static func terminate(pid: Int32) throws {
         guard let application = NSRunningApplication(processIdentifier: pid) else { return }
         application.terminate()
-        if waitUntilTerminated(application, seconds: gracefulTerminationSeconds) { return }
+        if waitUntilExited(pid: pid, seconds: gracefulTerminationSeconds) { return }
         application.forceTerminate()
-        if !waitUntilTerminated(application, seconds: forcedTerminationSeconds) {
+        if !waitUntilExited(pid: pid, seconds: forcedTerminationSeconds) {
             throw MacUIError.internalFailure("Process \(pid) is still running after forceTerminate")
         }
     }
 
-    private static func waitUntilTerminated(_ application: NSRunningApplication, seconds: Double) -> Bool {
+    /// Polls the process itself: `NSRunningApplication.isTerminated` is updated through the main run
+    /// loop, which this command line tool never runs, so it would stay false after the process exits.
+    private static func waitUntilExited(pid: Int32, seconds: Double) -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
-        while !application.isTerminated && Date() < deadline {
+        while !hasExited(pid: pid) && Date() < deadline {
             Thread.sleep(forTimeInterval: pollIntervalSeconds)
         }
-        return application.isTerminated
+        return hasExited(pid: pid)
+    }
+
+    private static func hasExited(pid: Int32) -> Bool {
+        kill(pid, 0) == -1 && errno == ESRCH
     }
 
     private static func runOpen(_ request: LaunchRequest) throws {

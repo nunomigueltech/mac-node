@@ -67,6 +67,14 @@ public struct AccessibilityNode: Equatable, Codable, Sendable {
         self.children = children
     }
 
+    /// The label a client matches on: the description, else the title, else (static text only) the value,
+    /// because SwiftUI `Text` on macOS exposes its string only as the value.
+    public static func label(role: String, description: String?, title: String?, value: String?) -> String? {
+        description ?? title ?? (role == staticTextRole ? value : nil)
+    }
+
+    private static let staticTextRole = "AXStaticText"
+
     /// This node and all its descendants in document order (parents before children).
     public func flattened() -> [AccessibilityNode] {
         [self] + children.flatMap { $0.flattened() }

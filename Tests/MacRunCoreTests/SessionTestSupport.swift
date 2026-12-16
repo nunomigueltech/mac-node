@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UICore
 
 @testable import MacRunCore
 
@@ -21,6 +22,94 @@ final class FakeClock: @unchecked Sendable {
     func advance(by seconds: TimeInterval) {
         stateLock.withLock { current = current.addingTimeInterval(seconds) }
     }
+}
+
+/// What happened in order, across fakes that record into the same log.
+final class EventLog: @unchecked Sendable {
+    private let stateLock = NSLock()
+    private var recorded: [String] = []
+
+    var events: [String] { stateLock.withLock { recorded } }
+
+    func append(_ event: String) {
+        stateLock.withLock { recorded.append(event) }
+    }
+}
+
+/// A desktop that hides what it is told to hide, except the pids in `stubbornPIDs`. It never touches the real one.
+final class FakeDesktop: @unchecked Sendable {
+    private let stateLock = NSLock()
+    private var apps: [DesktopApp]
+    private var stubbornPIDs: Set<Int32> = []
+    private var dialogs: [Frame] = []
+    private var windowCountReadings: [[String: Int]] = [[:]]
+    private var processes: [RunningProcess] = []
+    private var unquittablePIDs: Set<Int32> = []
+    private let eventLog: EventLog
+
+    init(apps: [DesktopApp] = [], eventLog: EventLog) {
+        self.apps = apps
+        self.eventLog = eventLog
+    }
+
+    func setApps(_ newApps: [DesktopApp]) { stateLock.withLock { apps = newApps } }
+    func setStubbornPIDs(_ pids: Set<Int32>) { stateLock.withLock { stubbornPIDs = pids } }
+    func setProcesses(_ newProcesses: [RunningProcess], unquittablePIDs pids: Set<Int32> = []) {
+        stateLock.withLock {
+            processes = newProcesses
+            unquittablePIDs = pids
+        }
+    }
+    func setSystemDialogs(_ newDialogs: [Frame]) { stateLock.withLock { dialogs = newDialogs } }
+    /// Each read returns the next reading; the last one is returned from then on.
+    func setWindowCountReadings(_ readings: [[String: Int]]) { stateLock.withLock { windowCountReadings = readings } }
+
+    var preparation: DesktopPreparation {
+        DesktopPreparation(
+            readApps: { self.stateLock.withLock { self.apps } },
+            readSystemDialogs: { self.stateLock.withLock { self.dialogs } },
+            readWindowCounts: {
+                self.stateLock.withLock {
+                    self.windowCountReadings.count > 1 ? self.windowCountReadings.removeFirst() : self.windowCountReadings[0]
+                }
+            },
+            hideApp: { pid in
+                self.eventLog.append("hide \(pid)")
+                self.stateLock.withLock {
+                    guard !self.stubbornPIDs.contains(pid), let index = self.apps.firstIndex(where: { $0.pid == pid }) else { return }
+                    let app = self.apps[index]
+                    self.apps[index] = DesktopApp(
+                        name: app.name, pid: app.pid, bundleID: app.bundleID, isRegular: app.isRegular, isHidden: true,
+                        hasOnScreenWindow: app.hasOnScreenWindow)
+                }
+            },
+            isAppHidden: { pid in
+                self.stateLock.withLock { self.apps.first { $0.pid == pid }?.isHidden ?? true }
+            },
+            activateApp: { self.eventLog.append("activate \($0)") },
+            pause: { _ in self.eventLog.append("pause") },
+            readProcesses: { self.stateLock.withLock { self.processes } },
+            requestQuit: { pid in
+                self.eventLog.append("quit \(pid)")
+                self.stateLock.withLock {
+                    if !self.unquittablePIDs.contains(pid) { self.processes.removeAll { $0.pid == pid } }
+                }
+            },
+            forceQuit: { pid in
+                self.eventLog.append("force \(pid)")
+                self.stateLock.withLock { self.processes.removeAll { $0.pid == pid } }
+            },
+            isProcessRunning: { pid in self.stateLock.withLock { self.processes.contains { $0.pid == pid } } })
+    }
+}
+
+func makeDesktopApp(
+    _ name: String, pid: Int32, bundleID: String? = nil, isRegular: Bool = true, isHidden: Bool = false,
+    hasOnScreenWindow: Bool = true
+) -> DesktopApp {
+    DesktopApp(
+        name: name, pid: pid, bundleID: bundleID ?? "test.\(name)", isRegular: isRegular, isHidden: isHidden,
+        hasOnScreenWindow: hasOnScreenWindow)
 }
 
 struct RecordedToolCall: Equatable {
@@ -50,6 +139,10 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
     private var launchedPID: Int32 = 4321
     private var launchedBundleID: String?
     private var axeVersionOutput = AXePin.version
+    private var macUIPermissionsOutput = #"{"accessibility":true,"screen_recording":true,"responsibility":"disclaimed"}"#
+    private var scriptedRootLabels: [String] = []
+    private var windowlessTreeAnswers = 0
+    private var eventLog: EventLog?
 
     init(dataDirectory: URL) {
         self.dataDirectory = dataDirectory
@@ -84,6 +177,28 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
         stateLock.withLock { axeVersionOutput = output }
     }
 
+    func setMacUIGrants(accessibility: Bool, screenRecording: Bool) {
+        stateLock.withLock {
+            macUIPermissionsOutput =
+                #"{"accessibility":\#(accessibility),"screen_recording":\#(screenRecording),"responsibility":"disclaimed"}"#
+        }
+    }
+
+    /// The root labels that successive `describe-ui` calls report; the last one repeats. The default is the
+    /// label of the app under test, so a launch finds it frontmost at once.
+    func setDescribeUIRootLabels(_ labels: [String]) {
+        stateLock.withLock { scriptedRootLabels = labels }
+    }
+
+    /// The next `count` `macui tree` calls report no window on screen.
+    func setWindowlessTreeAnswers(_ count: Int) {
+        stateLock.withLock { windowlessTreeAnswers = count }
+    }
+
+    func record(into log: EventLog) {
+        stateLock.withLock { eventLog = log }
+    }
+
     func setLaunchedApp(pid: Int32, bundleID: String) {
         stateLock.withLock {
             launchedPID = pid
@@ -97,6 +212,7 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
     ) throws -> ProcessOutput {
         let key = Self.key(of: executablePath, arguments)
         let isTimedOut = stateLock.withLock {
+            eventLog?.append(key)
             recordedCalls.append(
                 RecordedToolCall(
                     executable: executablePath, arguments: arguments, timeoutSeconds: timeoutSeconds,
@@ -131,12 +247,28 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
     private func answer(_ executablePath: String, _ arguments: [String]) -> ProcessOutput {
         switch URL(filePath: executablePath).lastPathComponent {
         case "macui": return answerMacUI(arguments)
+        case "axe" where arguments.contains("describe-ui"): return answerDescribeUI()
         case "axe": return success(axeVersionOutput + "\n")
+        case "rsync": return success("")
         default: return answerSimctl(Array(arguments.dropFirst()))
         }
     }
 
+    private func answerDescribeUI() -> ProcessOutput {
+        let label = scriptedRootLabels.count > 1 ? scriptedRootLabels.removeFirst() : (scriptedRootLabels.first ?? sessionTestApp.executableName)
+        let root = #"{"type":"Application","AXLabel":"\#(label)","frame":{"x":0,"y":0,"width":402,"height":874},"children":[]}"#
+        return success(#"{"didError":false,"data":{"result":[\#(root)]}}"#)
+    }
+
     private func answerMacUI(_ arguments: [String]) -> ProcessOutput {
+        if arguments.first == "permissions" { return success(macUIPermissionsOutput) }
+        if arguments.first == "tree" {
+            guard windowlessTreeAnswers == 0 else {
+                windowlessTreeAnswers -= 1
+                return success(#"{"action":"tree","tree":[]}"#)
+            }
+            return success(#"{"action":"tree","window":{"x":0,"y":0,"width":400,"height":300},"tree":[]}"#)
+        }
         guard arguments.first == "launch" else { return success("{}") }
         let bundleID = launchedBundleID ?? sessionTestApp.bundleID
         return success("{\"pid\":\(launchedPID),\"bundle_id\":\"\(bundleID)\"}")
@@ -200,17 +332,21 @@ final class SessionTestEnvironment: @unchecked Sendable {
     let tools: FakeSessionTools
     let clock = FakeClock()
     let poolConfiguration: SimulatorPoolConfiguration
+    let events = EventLog()
+    let desktop: FakeDesktop
 
     var store: SessionStore { SessionStore(paths: paths) }
     var locks: LockTable { LockTable(paths: paths) }
 
     init() throws {
         root = try makeTemporaryDirectory().resolvingSymlinksInPath()
-        paths = MacTestPaths(root: root)
+        paths = makeTestPaths(root: root)
         let allowedRoot = root.appending(path: "sims", directoryHint: .isDirectory)
         let deviceSet = allowedRoot.appending(path: "Devices", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: deviceSet, withIntermediateDirectories: true)
         tools = FakeSessionTools(dataDirectory: deviceSet)
+        tools.record(into: events)
+        desktop = FakeDesktop(eventLog: events)
         poolConfiguration = SimulatorPoolConfiguration(
             allowedRoot: allowedRoot, deviceSetDirectory: deviceSet, passesSetArgument: false,
             goldens: SimulatorPoolConfiguration.production.goldens, commandTimeoutSeconds: 11, bootTimeoutSeconds: 22)
@@ -224,7 +360,10 @@ final class SessionTestEnvironment: @unchecked Sendable {
     }
 
     var appControl: AppControl {
-        AppControl(tools: tools, executableDirectory: executableDirectory, simulatorPool: pool)
+        let clock = clock
+        return AppControl(
+            tools: tools, executableDirectory: executableDirectory, simulatorPool: pool, desktop: desktop.preparation, now: { clock.now },
+            pause: { clock.advance(by: $0) })
     }
 
     /// `onSleep` runs after the fake clock moved on, once per second of the keeper's loop.

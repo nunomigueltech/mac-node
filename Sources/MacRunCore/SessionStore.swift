@@ -1,7 +1,12 @@
 import Foundation
 
+/// A session keeps its records here, on the build volume, and everything `macui` or the app touches in
+/// `internalDirectory`. `macui` disclaims responsibility, so it lacks sshd's Full Disk Access, and anything it
+/// touches on the build volume raises a removable-volume prompt that blocks it.
 struct SessionFiles: Sendable {
     let directory: URL
+    /// On the internal disk, under the stage root; the keeper creates it and removes it at the end.
+    let internalDirectory: URL
 
     var request: URL { directory.appending(path: "request.json") }
     var state: URL { directory.appending(path: "state.json") }
@@ -17,12 +22,18 @@ struct SessionFiles: Sendable {
     /// Byte offset into `appOutputLog` that `logs` has already returned.
     var logsCursor: URL { directory.appending(path: "logs-cursor") }
     /// Standard output and standard error of the app under test.
-    var appOutputLog: URL { directory.appending(path: "app-output.log") }
+    var appOutputLog: URL { internalDirectory.appending(path: "app-output.log") }
     var pushPayload: URL { directory.appending(path: "push.json") }
 
     /// The app data home of macOS generation `generation`, which starts at 1.
     func homeDirectory(generation: Int) -> URL {
-        directory.appending(path: "home-\(generation)", directoryHint: .isDirectory)
+        internalDirectory.appending(path: "home-\(generation)", directoryHint: .isDirectory)
+    }
+
+    /// The copy of a macOS app that the session runs, named like the built app.
+    func appCopy(named appName: String) -> URL {
+        internalDirectory.appending(path: "app", directoryHint: .isDirectory)
+            .appending(path: appName, directoryHint: .isDirectory)
     }
 }
 
@@ -36,7 +47,8 @@ enum SessionStoreError: Error, CustomStringConvertible {
     }
 }
 
-/// Session directories are never deleted: lock files and logs stay for inspection.
+/// Session directories are never deleted: lock files and logs stay for inspection. The internal folder of a
+/// session is deleted when the session ends.
 struct SessionStore: Sendable {
     /// A new `starting` session gets this long to start its keeper before it counts as dead.
     static let keeperStartGraceSeconds: TimeInterval = 30
@@ -48,7 +60,9 @@ struct SessionStore: Sendable {
     }
 
     func files(for id: SessionID) -> SessionFiles {
-        SessionFiles(directory: paths.sessionDirectory(id: id.rawValue))
+        SessionFiles(
+            directory: paths.sessionDirectory(id: id.rawValue),
+            internalDirectory: paths.sessionStageDirectory(id: id.rawValue))
     }
 
     func exists(_ id: SessionID) -> Bool {
@@ -104,6 +118,14 @@ struct SessionStore: Sendable {
         diedStatus.message = SessionEndReason.keeperDied.message
         diedStatus.updatedAt = now
         return diedStatus
+    }
+
+    /// Removes the internal folder of the session through `ConfinedDeletion`; nothing to do when it is not there.
+    func deleteInternalFiles(of id: SessionID) throws {
+        guard FileManager.default.fileExists(atPath: paths.stageRoot.path(percentEncoded: false)) else { return }
+        let stageDeletion = try ConfinedDeletion(root: paths.stageRoot)
+        _ = try stageDeletion.moveToTrash(MacTestPaths.sessionStageRelativePath(id: id.rawValue))
+        try stageDeletion.emptyTrash()
     }
 
     func appendLog(_ line: String, to id: SessionID) throws {

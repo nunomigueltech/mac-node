@@ -54,7 +54,7 @@ function createFakeNode(handlers: Handlers = {}, rsyncExits: number[] = []): Fak
   const calls: string[] = [];
   const macRunArgs: Record<MacRunMethod, unknown[][]> = {
     workspaceInit: [], submit: [], job: [], results: [], cancel: [], status: [],
-    sessionStart: [], session: [], sessionEnd: [], ui: [],
+    sessionStart: [], session: [], sessionEnd: [], ui: [], workspaces: [], gc: [], drain: [], reap: [], doctor: [],
   };
   const rsyncArgvs: string[][] = [];
   const sleeps: number[] = [];
@@ -65,7 +65,7 @@ function createFakeNode(handlers: Handlers = {}, rsyncExits: number[] = []): Fak
     submit: () => ({ job_id: jobId, workspace_id: workspaceId, state: "queued" }),
   };
   const macRun = {} as Record<string, unknown>;
-  for (const name of ["workspaceInit", "submit", "job", "results", "cancel", "status", "sessionStart", "session", "sessionEnd", "ui"] as const) {
+  for (const name of ["workspaceInit", "submit", "job", "results", "cancel", "status", "sessionStart", "session", "sessionEnd", "ui", "workspaces", "gc", "drain", "reap", "doctor"] as const) {
     macRun[name] = async (...args: unknown[]) => {
       calls.push(name);
       macRunArgs[name].push(args);
@@ -106,6 +106,7 @@ function requestInSub(): StartJobRequest {
   return {
     path: path.join(sourceRoot, "Sub"), action: "test", platform: "ios-sim",
     kind: "unit", scheme: "App", device: "iPhone 17", only: ["T/C/m"],
+    testTimeoutSeconds: 90,
   };
 }
 
@@ -123,7 +124,7 @@ describe("startJob", () => {
     assert.deepEqual(fake.rsyncArgvs[0], buildUploadArgv({ remoteShell, sourceRoot, srcPath: `${workspaceId}/src/` }));
     assert.deepEqual(fake.macRunArgs.submit[0], [{
       workspaceId, action: "test", platform: "ios-sim", kind: "unit", subdir: "Sub",
-      scheme: "App", device: "iPhone 17", only: ["T/C/m"],
+      scheme: "App", device: "iPhone 17", only: ["T/C/m"], testTimeoutSeconds: 90,
     }]);
     assert.equal(submitted.job_id, jobId);
   });
