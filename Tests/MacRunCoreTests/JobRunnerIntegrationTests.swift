@@ -59,6 +59,8 @@ private func runJob(
     )
 }
 
+/// The iOS tests run on pool copies, so they need builder's device set relocated to /Volumes/Build/sims/Devices
+/// and 'mac-run sims-setup' run first (see docs/mac-run.md, "Simulator pool").
 @Suite(.serialized, .enabled(if: isIntegrationEnabled, "set MAC_RUN_INTEGRATION=1 to run the real Xcode tools"))
 struct JobRunnerIntegrationTests {
     @Test func macOSBuildOfTheFixtureAppPasses() throws {

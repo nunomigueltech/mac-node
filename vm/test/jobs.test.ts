@@ -13,7 +13,7 @@ const workspaceId = "0123456789abcdef";
 const jobId = "20260101-000000-abcdef";
 const remoteShell = ["ssh", "-T"];
 const startTime = 1_000_000;
-const noStatusJobs: StatusResult = { resources: [], jobs: [], disk_free_bytes: 0, xcode_version: null, wifi: null };
+const noStatusJobs: StatusResult = { resources: [], jobs: [], disk_free_bytes: 0, xcode_version: null, wifi: null, memory_pressure: null };
 const workspaceInitResult = { workspace_id: workspaceId, src_path: `${workspaceId}/src/`, meta: {} };
 
 type MacRunMethod = keyof MacRunClient;

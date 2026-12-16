@@ -395,6 +395,12 @@ public struct JobStore: Sendable {
         NamedLock(name: "runner \(id)", fileURL: files(for: id).runnerLock)
     }
 
+    /// The live runner holds its runner lock. flock belongs to the open file description, so this is
+    /// also correct when asked from inside the runner itself.
+    public func isRunnerAlive(_ id: JobID) -> Bool {
+        LockAcquisition.isHeld(runnerLock(for: id))
+    }
+
     public func listJobIDs() throws -> [JobID] {
         guard FileManager.default.fileExists(atPath: paths.jobsDirectory.path) else { return [] }
         let entryNames = try FileManager.default.contentsOfDirectory(atPath: paths.jobsDirectory.path)

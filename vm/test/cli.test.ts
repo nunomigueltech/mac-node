@@ -12,7 +12,7 @@ import type { JobOutcome, JobState, MacRunClient, ResultsResult, StatusResult } 
 
 const workspaceId = "0123456789abcdef";
 const jobId = "20260101-000000-abcdef";
-const noStatusJobs: StatusResult = { resources: [], jobs: [], disk_free_bytes: 0, xcode_version: null, wifi: null };
+const noStatusJobs: StatusResult = { resources: [], jobs: [], disk_free_bytes: 0, xcode_version: null, wifi: null, memory_pressure: null };
 const progressLine = /^\d\d:\d\d:\d\d (\w+): (.*)$/;
 
 type MacRunMethod = keyof MacRunClient;
@@ -251,6 +251,7 @@ describe("status", () => {
       disk_free_bytes: 123_400_000_000,
       xcode_version: "26.1",
       wifi: { rssi_dbm: -25, noise_dbm: -90, transmit_rate_mbps: 2401 },
+      memory_pressure: "normal",
     };
     const { exitCode, out } = await run(["status"], { status: () => status });
     assert.equal(exitCode, 0);
@@ -261,6 +262,12 @@ describe("status", () => {
     assert.ok(out.includes("Disk free: 123.4 GB"));
     assert.ok(out.includes("Xcode: 26.1"));
     assert.ok(out.includes("Wi-Fi: RSSI -25 dBm, 2401 Mbit/s"));
+    assert.ok(out.includes("Memory pressure: normal"));
+  });
+
+  it("reportsUnreadableMemoryPressureAsUnknown", async () => {
+    const { out } = await run(["status"]);
+    assert.ok(out.includes("Memory pressure: unknown"));
   });
 
   it("reportsNoWifiAsNotConnected", async () => {

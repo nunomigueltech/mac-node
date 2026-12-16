@@ -34,6 +34,9 @@ struct MacRun {
     let clock: @Sendable () -> Date
     let jobLaunching: JobLaunching
     let readWifiStatus: @Sendable () -> WifiStatus?
+    let readMemoryPressure: @Sendable () -> MemoryPressure?
+    let simulatorPoolConfiguration: SimulatorPoolConfiguration
+    let tools: any ToolRunning
 
     private var jobStore: JobStore { JobStore(paths: paths) }
     private var workspaceStore: WorkspaceStore { WorkspaceStore(paths: paths) }
@@ -64,6 +67,7 @@ struct MacRun {
         case .results(let id): return try encode(showResults(id))
         case .cancel(let id): return try encode(cancelJob(id))
         case .status: return try encode(showStatus())
+        case .simsSetup: return try encode(setUpSimulators())
         case .runJob(let id): return .exitCode(JobRunner(paths: paths).run(id))
         }
     }
@@ -190,7 +194,7 @@ struct MacRun {
         var isKillSent = false
         var status = initialStatus
         _ = try poll(for: Self.cancelWaitSeconds, every: Self.jobPollSeconds) {
-            let isRunnerAlive = LockAcquisition.isHeld(jobStore.runnerLock(for: id))
+            let isRunnerAlive = jobStore.isRunnerAlive(id)
             status = try jobStore.readStoredStatus(id)
             if !isRunnerAlive {
                 if !status.state.isTerminal { status = try markCancelledWithoutRunner(id) }
@@ -241,7 +245,8 @@ struct MacRun {
             jobs: try listQueuedJobs(),
             diskFreeBytes: try readFreeDiskBytes(),
             xcodeVersion: readXcodeVersion(),
-            wifi: readWifiStatus()
+            wifi: readWifiStatus(),
+            memoryPressure: readMemoryPressure()
         )
     }
 
@@ -276,6 +281,33 @@ struct MacRun {
             .split(whereSeparator: \.isNewline).first.map(String.init)
     }
 
+    // MARK: sims-setup
+
+    /// Holds both simulator slots, so no iOS test job uses the device set while the goldens change.
+    private func setUpSimulators() throws -> SimsSetupOutput {
+        let lockTable = LockTable(paths: paths)
+        var heldSlots: [HeldLock] = []
+        defer { heldSlots.forEach { $0.release() } }
+        for slot in Resource.simSlots {
+            guard let heldSlot = try LockAcquisition.tryAcquire(lockTable.lock(for: slot), holder: nil) else {
+                throw CommandLineError.internalFailure(
+                    "\(slot.rawValue) is in use; run sims-setup when no iOS test is running")
+            }
+            heldSlots.append(heldSlot)
+        }
+
+        let pool = SimulatorPool(
+            configuration: simulatorPoolConfiguration,
+            tools: tools,
+            log: { reportOnStandardError("mac-run: \($0)") },
+            isOwnerAlive: { [jobStore] in $0.isAlive(in: jobStore) }
+        )
+        return SimsSetupOutput(
+            deviceSet: simulatorPoolConfiguration.deviceSetDirectory.path,
+            goldens: try pool.ensureGoldens().map(SimsSetupOutput.Golden.init)
+        )
+    }
+
     // MARK: helpers
 
     /// Returns whether `isDone` became true before `timeoutSeconds` passed. Always checks once.
@@ -301,7 +333,8 @@ public enum MacRunMain {
     public static func run(arguments: [String]) -> Int32 {
         let paths = MacTestPaths.production
         let macRun = MacRun(paths: paths, clock: { Date() }, jobLaunching: .detachedProcess(paths: paths),
-            readWifiStatus: WifiStatus.readFromCoreWLAN
+            readWifiStatus: WifiStatus.readFromCoreWLAN, readMemoryPressure: MemoryPressure.readFromKernel,
+            simulatorPoolConfiguration: .production, tools: SystemTools()
         )
         do {
             switch try macRun.run(arguments: arguments) {
@@ -479,6 +512,7 @@ struct StatusOutput: Encodable {
     let diskFreeBytes: Int
     let xcodeVersion: String?
     let wifi: WifiStatus?
+    let memoryPressure: MemoryPressure?
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
@@ -487,11 +521,39 @@ struct StatusOutput: Encodable {
         try container.encode(diskFreeBytes, forKey: .diskFreeBytes)
         try container.encode(xcodeVersion, forKey: .xcodeVersion)  // null when xcodebuild fails, never omitted
         try container.encode(wifi, forKey: .wifi)  // null without an associated Wi-Fi interface, never omitted
+        try container.encode(memoryPressure, forKey: .memoryPressure)  // null when the sysctl is unreadable, never omitted
     }
 
     private enum CodingKeys: String, CodingKey {
         case resources, jobs, wifi
         case diskFreeBytes = "disk_free_bytes"
         case xcodeVersion = "xcode_version"
+        case memoryPressure = "memory_pressure"
+    }
+}
+
+struct SimsSetupOutput: Encodable {
+    struct Golden: Encodable {
+        let model: String
+        let name: String
+        let udid: String
+        let runtime: String
+        let change: String
+
+        init(_ result: GoldenSetupResult) {
+            model = result.modelName
+            name = result.deviceName
+            udid = result.udid
+            runtime = result.runtimeIdentifier
+            change = result.change.rawValue
+        }
+    }
+
+    let deviceSet: String
+    let goldens: [Golden]
+
+    private enum CodingKeys: String, CodingKey {
+        case deviceSet = "device_set"
+        case goldens
     }
 }

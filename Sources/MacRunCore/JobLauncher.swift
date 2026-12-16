@@ -48,7 +48,7 @@ public struct JobLauncher: Sendable {
     @discardableResult
     public func stop(_ id: JobID, signal: Int32 = SIGTERM) throws -> Bool {
         guard let runnerProcessID = readRunnerProcessID(of: id),
-            LockAcquisition.isHeld(store.runnerLock(for: id))
+            store.isRunnerAlive(id)
         else { return false }
 
         if kill(-runnerProcessID, signal) == 0 { return true }

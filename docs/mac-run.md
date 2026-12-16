@@ -19,7 +19,7 @@ Jobs run detached from SSH: submit spawns `mac-run run-job <id>` as a new sessio
 
 Clients use SSH with a forced command, `mac-node-dispatch`. It allows exactly these commands:
 
-- `mac-run <subcommand>` with subcommand one of `workspace-init`, `submit`, `job`, `results`, `cancel`, `status`. `run-job` is internal and refused.
+- `mac-run <subcommand>` with subcommand one of `workspace-init`, `submit`, `job`, `results`, `cancel`, `status`. `run-job` (internal) and `sims-setup` (local only) are refused.
 - `rsync --server ...`, executed through `rrsync` restricted to `<root>/workspaces/`. The rrsync is a copy configured to run Homebrew's rsync 3.5.2 (see `scripts/configure-rrsync.sh`; stock rrsync runs Apple's openrsync, which rejects options Homebrew clients send).
 
 `mac-run` is always the executable beside `mac-node-dispatch`; its path is never taken from argv or PATH.
@@ -89,7 +89,7 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 | `--workspace-file` | no | autodetected | relative to `src/` (not to `--subdir`); mutually exclusive with `--project` |
 | `--project` | no | autodetected | relative to `src/` (not to `--subdir`); mutually exclusive with `--workspace-file` |
 | `--scheme` | no | autodetected | |
-| `--device` | no | runner picks an iPhone simulator | only with `--platform ios-sim` |
+| `--device` | no | `iphone` | only with `--platform ios-sim`, and only used by iOS test jobs. `iphone`, `ipad`, a golden's model name (`iPhone 17`, `iPad (A16)`), or any other model the newest iOS runtime supports, which gets a fresh device instead of a clone of a golden. UDIDs are not accepted. Anything else fails the job with the list of accepted values. See Simulator pool |
 | `--only` | no | none | repeatable; `Target`, `Target/Class` or `Target/Class/method`. Overrides what `--kind` would select |
 | `--include-performance` | no | off | flag, takes no value |
 | `--client` | no | `agent` | `agent` or `ci` |
@@ -202,7 +202,8 @@ Output:
   ],
   "disk_free_bytes": 999787929600,
   "xcode_version": "Xcode 27.2",
-  "wifi": { "rssi_dbm": -25, "noise_dbm": -95, "transmit_rate_mbps": 2401.0 }
+  "wifi": { "rssi_dbm": -25, "noise_dbm": -95, "transmit_rate_mbps": 2401.0 },
+  "memory_pressure": "normal"
 }
 ```
 
@@ -211,6 +212,28 @@ Output:
 - `disk_free_bytes` (integer): space available on the volume of the root.
 - `xcode_version` (string or `null`): first line of `/usr/bin/xcodebuild -version`; `null` if it fails.
 - `wifi` (object or `null`): signal of the Mac's Wi-Fi interface from CoreWLAN, in dBm and Mbit/s; `null` when there is no Wi-Fi interface or it is not associated.
+- `memory_pressure` (string or `null`): the kernel's memory pressure level, read from the sysctl `kern.memorystatus_vm_pressure_level`: `normal` (green), `warning` (yellow) or `critical` (red). `null` when the sysctl cannot be read or reports an unknown level.
+
+### `sims-setup`
+
+Local use only, by the installer and developers; dispatch refuses it, so clients cannot run it over SSH. It takes no options. It takes both `sim-slot-1` and `sim-slot-2` and holds them while it works, so run it when no iOS test is running; if a slot is held it exits 70 with `<slot> is in use; run sims-setup when no iOS test is running`. It then creates the golden simulators that are missing and replaces those on an older runtime than the newest iOS runtime (see Simulator pool). Each pool log line goes to stderr as `mac-run: <line>`. Pool errors (for example a device set outside `/Volumes/Build/sims`, or a stuck simulator service) exit 70 with the pool's message.
+
+Output:
+
+```json
+{
+  "device_set": "/Users/builder/Library/Developer/CoreSimulator/Devices",
+  "goldens": [
+    {
+      "model": "iPhone 17", "name": "mac-node golden iPhone 17", "udid": "6F1B0C2E-0000-0000-0000-000000000000",
+      "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-27-2", "change": "created"
+    }
+  ]
+}
+```
+
+- `device_set` (string): the device set directory the pool uses.
+- `goldens`: one entry per golden, iPhone first. `change` is `created` (it did not exist), `unchanged` (it already exists on the newest runtime) or `replaced` (it was on an older runtime and was deleted and created again).
 
 ### `run-job <id>` (internal)
 
@@ -253,6 +276,8 @@ Started by submit only; refused by dispatch. Runs the job and exits with its exi
   packages/
     xcode/  swiftpm/
   drain          (reserved)
+/Volumes/Build/sims/
+  Devices/       (builder's simulator device set; not under <root>, see Simulator pool)
 ```
 
 All files are written atomically as JSON with sorted keys and ISO 8601 dates. Clients should read through `mac-run`, not these files.
@@ -332,11 +357,55 @@ Locks are flock files under `locks/` (the kernel drops them when a process dies)
 - A job holds its workspace lock (`workspaces/<id>/.job.lock`) for its whole run, so two jobs never run in one workspace at once.
 - The build phase holds `build` (for `build`, `build-for-testing` and `swift test`).
 - For the test phase the job releases `build` and takes `mac-desktop` (every macOS `xcodebuild` test kind) or a free `sim-slot` (iOS simulator).
-- A job never holds two global resources at once.
+- A job never holds two global resources at once. (`sims-setup` is the exception: it holds both sim slots.)
 - A job that cannot get a lock waits up to `lock_wait_seconds`, setting its message to `Waiting for <lock>: <client> job <id> since HH:MM…` (naming the current holder), then ends with outcome `lock_timeout`.
 - Performance tests (test names containing `Performance`) are skipped unless `--include-performance` is given.
-- UI and `all` test kinds run serially (no parallel testing); unit tests may run in parallel.
+- macOS UI and `all` test kinds run serially (no parallel testing); macOS unit tests may run in parallel. iOS simulator tests always run serially (`-parallel-testing-enabled NO`): parallel testing would clone the destination into `~/Library/Developer/XCTestDevices`, outside the simulator pool.
+- An iOS test job holds its sim slot for the whole test phase, and runs on a simulator copy that the pool creates after the slot is taken and removes before the slot is released (see Simulator pool).
 - xcodebuild runs with signing overridden: macOS ad-hoc (`CODE_SIGN_IDENTITY=-`, manual style, empty team and provisioning profile), iOS simulator `CODE_SIGNING_ALLOWED=NO`.
+
+## Simulator pool
+
+iOS simulator tests never run on a long-lived device. After a job holds a sim slot, the pool gives it a fresh copy of a golden simulator and takes the copy back before the slot is released.
+
+### Where devices live
+
+The pool only works in a device set whose real path (after resolving symlinks) is under `/Volumes/Build/sims`. Before any `simctl` call it checks that, and when the set is missing or elsewhere it refuses with a message saying so, so the job fails (outcome `error`, exit 70) without touching a simulator. Until the owner has moved the set, every iOS test job and `sims-setup` fail with that message. `/Volumes/Build/sims` itself must be a real directory: if it is a symlink the pool refuses to use it.
+
+Production uses builder's default device set, `~/Library/Developer/CoreSimulator/Devices`, without `--set`, because `xcodebuild` can only target devices of the default set. The owner relocates it to `/Volumes/Build/sims/Devices` (the default path becomes a symlink to it) and lets CoreSimulatorService access `/Volumes/Build`. The alternative is a custom set, `/Volumes/Build/sims` with `simctl --set` on every call; it would need an `xcodebuild` that can target a custom set.
+
+### Goldens
+
+A golden is a device that is only cloned, never booted by a job. There are two, both on the newest available generic iOS runtime (device-specific runtimes such as `iOS-27-2-iPhone19-4` never count):
+
+| Model | Name | Used for |
+| --- | --- | --- |
+| iPhone 17 | `mac-node golden iPhone 17` | The default device (`iphone`). iPhone 17 is the current standard (non-Pro) iPhone in Xcode 27.2; there is no plain iPhone 18 device type |
+| iPad (A16) | `mac-node golden iPad (A16)` | `ipad`; the standard base iPad |
+
+`mac-run sims-setup` creates them, boots each once so the first-boot setup is done before any clone is made, and shuts them down. A golden is deleted only by `sims-setup`, and only when it is replaced because it is on an older runtime than the newest one. A golden left booted by an interrupted setup is shut down again by `sims-setup` and reported as unchanged. An outdated golden is only deleted when its data path is inside the device set; otherwise `sims-setup` stops with an error. A job never creates, deletes or modifies a golden; a job whose golden is missing fails with a message pointing to `sims-setup`.
+
+### Copies
+
+A copy is named `mac-node copy <slot> job <job id>`, for example `mac-node copy sim-slot-1 job 20260131-140309-a1b2c3`. The name is the only record of which slot and job a copy belongs to. A device is treated as a pool copy only when its name has exactly this form.
+
+For a golden model the copy is made with `simctl clone`; for any other supported model it is a fresh `simctl create` on the newest runtime.
+
+### Lifecycle
+
+slot lock, sweep stale copies, clone (or create), boot, test, shutdown, delete, release the slot lock. The job log says `Using simulator <copy name> (<udid>), a copy of <model>`; the enumeration of tests and `test-without-building` use `-destination id=<udid>`. The copy is checked in on every path: tests that fail, a cancel and SIGTERM. Check-in never fails the job: a copy that cannot be removed is logged and left for a later sweep. The build phase keeps the generic iOS destination and uses no simulator.
+
+### Stale copies
+
+A copy is stale when the runner lock of the job in its name is not held, so its job is gone: the runner was killed (SIGKILL by `cancel`, a crash, a reboot). The sweep is best-effort: a stale copy that cannot be deleted is logged and left for the next sweep, and the checkout goes on (a timeout of the simulator service still fails it). The sweep removes stale copies at the start of every checkout on either slot, so a copy left by a killed job disappears at the next iOS test job. `cancel` does not sweep, because a stuck simulator service would overrun its time limit. A scheduled cleanup (M5) will also remove stale copies.
+
+### Deletion safety
+
+Only `simctl delete` is used, never `rm`, and only for a device that is named like a pool copy and whose data path resolves inside the device set. Anything else is refused and logged.
+
+### Timeouts and a stuck simulator service
+
+Every `simctl` call has a timeout: 60 s, and 300 s for the boot. A call that times out is killed, and the job fails with outcome `error` and a message starting `The simulator service is not responding: simctl <subcommand> did not finish within <N> s`. builder's CoreSimulatorService is then stuck and must be restarted before iOS jobs can run.
 
 ## Reserved
 

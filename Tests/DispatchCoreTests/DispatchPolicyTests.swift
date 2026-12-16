@@ -20,7 +20,7 @@ struct DispatchPolicyTests {
         ))
     }
 
-    @Test(arguments: ["mac-run run-job x", "mac-run bogus", "mac-run", "mac-run ''"])
+    @Test(arguments: ["mac-run run-job x", "mac-run sims-setup", "mac-run bogus", "mac-run", "mac-run ''"])
     func refusesOtherMacRunSubcommands(command: String) {
         guard case .refuse(let reason) = policy.decide(originalCommand: command) else {
             Issue.record("expected refusal")

@@ -9,6 +9,7 @@ public struct ProcessOutput: Sendable {
 public enum ProcessRunnerError: Error, LocalizedError {
     case executablePathIsNotAbsolute(String)
     case cannotOpenLogFile(URL, errno: Int32)
+    case timedOut(executablePath: String, arguments: [String], seconds: TimeInterval)
 
     public var errorDescription: String? {
         switch self {
@@ -16,6 +17,8 @@ public enum ProcessRunnerError: Error, LocalizedError {
             "Executable path '\(path)' is not absolute; processes are never looked up through PATH."
         case .cannotOpenLogFile(let url, let code):
             "Cannot open log file \(url.path): \(String(cString: strerror(code)))"
+        case .timedOut(let executablePath, let arguments, let seconds):
+            "\(([executablePath] + arguments).joined(separator: " ")) did not finish within \(Int(seconds.rounded(.up))) s and was killed."
         }
     }
 }
@@ -25,10 +28,12 @@ public enum ProcessRunner {
     private static let signalExitStatusOffset: Int32 = 128
 
     /// Runs to completion, capturing stdout and stderr.
+    /// A child still running after `timeoutSeconds` is killed with SIGKILL and `timedOut` is thrown.
     public static func run(
         _ executablePath: String,
         _ arguments: [String],
-        currentDirectory: URL? = nil
+        currentDirectory: URL? = nil,
+        timeoutSeconds: TimeInterval? = nil
     ) throws -> ProcessOutput {
         let process = try makeProcess(executablePath, arguments, currentDirectory: currentDirectory)
         let outputPipe = Pipe()
@@ -37,12 +42,17 @@ public enum ProcessRunner {
         process.standardError = errorPipe
 
         try process.run()
+        let deadline = timeoutSeconds.map { KillAtDeadline(process, after: $0) }
         // Both pipes are drained concurrently so a full pipe buffer cannot block the child.
         let errorReader = BackgroundPipeReader(errorPipe.fileHandleForReading)
         let standardOutput = outputPipe.fileHandleForReading.readDataToEndOfFile()
         let standardError = errorReader.waitForData()
         process.waitUntilExit()
 
+        if let deadline, let timeoutSeconds, deadline.finish() {
+            throw ProcessRunnerError.timedOut(
+                executablePath: executablePath, arguments: arguments, seconds: timeoutSeconds)
+        }
         return ProcessOutput(
             exitStatus: exitStatus(of: process),
             standardOutput: standardOutput,
@@ -95,6 +105,31 @@ public enum ProcessRunner {
         switch process.terminationReason {
         case .uncaughtSignal: signalExitStatusOffset + process.terminationStatus
         default: process.terminationStatus
+        }
+    }
+}
+
+/// Kills the process when the deadline passes before `finish()` is called.
+private final class KillAtDeadline: @unchecked Sendable {
+    private let stateLock = NSLock()
+    private var hasKilledProcess = false
+    private var isFinished = false
+
+    init(_ process: Process, after seconds: TimeInterval) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { [self] in
+            stateLock.withLock {
+                guard !isFinished, process.isRunning else { return }
+                kill(process.processIdentifier, SIGKILL)
+                hasKilledProcess = true
+            }
+        }
+    }
+
+    /// Stops the deadline from firing. Returns whether it already killed the process.
+    func finish() -> Bool {
+        stateLock.withLock {
+            isFinished = true
+            return hasKilledProcess
         }
     }
 }
