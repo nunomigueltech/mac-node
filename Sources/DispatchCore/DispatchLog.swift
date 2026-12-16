@@ -1,0 +1,72 @@
+import Foundation
+
+public enum DispatchLog {
+    public static let maximumCommandLength = 1024
+    private static let truncationMarker = "…"
+
+    private struct Entry: Encodable {
+        let time: String
+        let verdict: String
+        let reason: String?
+        let command: String?
+    }
+
+    public struct WriteFailure: Error, CustomStringConvertible {
+        public let description: String
+    }
+
+    /// One JSON object on one line, without a trailing newline.
+    public static func formatLine(time: Date, originalCommand: String?, decision: DispatchDecision) -> String {
+        let verdict: String
+        let reason: String?
+        switch decision {
+        case .execute:
+            verdict = "allowed"
+            reason = nil
+        case .refuse(let refusalReason):
+            verdict = "refused"
+            reason = refusalReason
+        }
+        let entry = Entry(
+            time: time.formatted(.iso8601),
+            verdict: verdict,
+            reason: reason,
+            command: originalCommand.map(truncated)
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let data = try! encoder.encode(entry)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    public static func defaultLogFile() throws -> URL {
+        guard let passwordEntry = getpwuid(getuid()) else {
+            throw WriteFailure(description: "cannot look up the home directory of uid \(getuid())")
+        }
+        let home = String(cString: passwordEntry.pointee.pw_dir)
+        return URL(filePath: home).appending(path: "Library/Logs/mac-node/dispatch.log")
+    }
+
+    public static func append(line: String, to logFile: URL) throws {
+        try FileManager.default.createDirectory(
+            at: logFile.deletingLastPathComponent(),
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o755]
+        )
+        let descriptor = open(logFile.path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+        guard descriptor >= 0 else {
+            throw WriteFailure(description: "cannot open \(logFile.path): \(String(cString: strerror(errno)))")
+        }
+        defer { close(descriptor) }
+
+        let bytes = Array((line + "\n").utf8)
+        guard write(descriptor, bytes, bytes.count) == bytes.count else {
+            throw WriteFailure(description: "cannot write \(logFile.path): \(String(cString: strerror(errno)))")
+        }
+    }
+
+    private static func truncated(_ command: String) -> String {
+        guard command.count > maximumCommandLength else { return command }
+        return String(command.prefix(maximumCommandLength)) + truncationMarker
+    }
+}

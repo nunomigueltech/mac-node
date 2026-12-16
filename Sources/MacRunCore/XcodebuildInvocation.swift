@@ -1,0 +1,117 @@
+import Foundation
+
+public struct XcodebuildContext: Sendable {
+    public let container: XcodeContainer
+    public let scheme: String
+    public let platform: Platform
+    public let derivedDataDirectory: URL
+    public let packagesDirectory: URL
+
+    public init(
+        container: XcodeContainer, scheme: String, platform: Platform,
+        derivedDataDirectory: URL, packagesDirectory: URL
+    ) {
+        self.container = container
+        self.scheme = scheme
+        self.platform = platform
+        self.derivedDataDirectory = derivedDataDirectory
+        self.packagesDirectory = packagesDirectory
+    }
+}
+
+/// Argument lists only; the caller supplies the executable (`xcodebuildPath` or `xcrunPath`).
+public enum XcodebuildInvocation {
+    public static let xcodebuildPath = "/usr/bin/xcodebuild"
+    public static let xcrunPath = "/usr/bin/xcrun"
+
+    public static func signingOverrides(for platform: Platform) -> [String] {
+        switch platform {
+        case .macos:
+            return [
+                "CODE_SIGN_IDENTITY=-", "CODE_SIGN_STYLE=Manual",
+                "DEVELOPMENT_TEAM=", "PROVISIONING_PROFILE_SPECIFIER=",
+            ]
+        case .iosSimulator:
+            return ["CODE_SIGNING_ALLOWED=NO"]
+        }
+    }
+
+    public static func destination(for platform: Platform, simulatorUDID: String?) -> String {
+        switch platform {
+        case .macos:
+            return "platform=macOS,arch=arm64"
+        case .iosSimulator:
+            guard let simulatorUDID else { return "generic/platform=iOS Simulator" }
+            return "id=\(simulatorUDID)"
+        }
+    }
+
+    public static func build(_ context: XcodebuildContext, resultBundle: URL) -> [String] {
+        buildArguments(action: "build", context, resultBundle: resultBundle)
+    }
+
+    public static func buildForTesting(_ context: XcodebuildContext, resultBundle: URL) -> [String] {
+        buildArguments(action: "build-for-testing", context, resultBundle: resultBundle)
+    }
+
+    public static func enumerateTests(xctestrun: URL, destination: String, outputFile: URL) -> [String] {
+        [
+            "test-without-building",
+            "-xctestrun", xctestrun.path(percentEncoded: false),
+            "-destination", destination,
+            "-enumerate-tests",
+            "-test-enumeration-style", "flat",
+            "-test-enumeration-format", "json",
+            "-test-enumeration-output-path", outputFile.path(percentEncoded: false),
+        ]
+    }
+
+    public static func testWithoutBuilding(
+        xctestrun: URL, destination: String, resultBundle: URL,
+        onlyTesting: [String], skipTesting: [String], isSerial: Bool
+    ) -> [String] {
+        let base = [
+            "test-without-building",
+            "-xctestrun", xctestrun.path(percentEncoded: false),
+            "-destination", destination,
+            "-resultBundlePath", resultBundle.path(percentEncoded: false),
+            // On failure xcodebuild otherwise runs `simctl diagnose` / `log collect`, which stalls for
+            // up to 10 minutes for a non-admin user.
+            "-collect-test-diagnostics", "never",
+        ]
+        let serialFlags = isSerial ? ["-parallel-testing-enabled", "NO"] : []
+        return base
+            + onlyTesting.map { "-only-testing:\($0)" }
+            + skipTesting.map { "-skip-testing:\($0)" }
+            + serialFlags
+    }
+
+    public static func swiftTest(
+        packageDirectory: URL, scratchDirectory: URL, cacheDirectory: URL,
+        xunitOutput: URL, includePerformance: Bool
+    ) -> [String] {
+        let base = [
+            "swift", "test",
+            "--package-path", packageDirectory.path(percentEncoded: false),
+            "--scratch-path", scratchDirectory.path(percentEncoded: false),
+            "--cache-path", cacheDirectory.path(percentEncoded: false),
+            "--parallel",
+            "--xunit-output", xunitOutput.path(percentEncoded: false),
+        ]
+        return base + (includePerformance ? [] : ["--skip", "Performance"])
+    }
+
+    private static func buildArguments(
+        action: String, _ context: XcodebuildContext, resultBundle: URL
+    ) -> [String] {
+        [action] + context.container.xcodebuildArguments + [
+            "-scheme", context.scheme,
+            "-destination", destination(for: context.platform, simulatorUDID: nil),
+            "-derivedDataPath", context.derivedDataDirectory.path(percentEncoded: false),
+            "-clonedSourcePackagesDirPath", context.packagesDirectory.path(percentEncoded: false),
+            "-resultBundlePath", resultBundle.path(percentEncoded: false),
+            "-skipPackagePluginValidation",
+            "-skipMacroValidation",
+        ] + signingOverrides(for: context.platform)
+    }
+}

@@ -1,0 +1,478 @@
+import Foundation
+
+/// The seam between the runner and the Xcode tools, so tests can fake `xcodebuild` and `xcrun`.
+protocol ToolRunning: Sendable {
+    func run(_ executablePath: String, _ arguments: [String], currentDirectory: URL?) throws -> ProcessOutput
+
+    func runAppendingOutput(
+        _ executablePath: String,
+        _ arguments: [String],
+        currentDirectory: URL?,
+        logFile: URL,
+        onLaunch: (@Sendable (Int32) -> Void)?
+    ) throws -> Int32
+}
+
+struct SystemTools: ToolRunning {
+    func run(_ executablePath: String, _ arguments: [String], currentDirectory: URL?) throws -> ProcessOutput {
+        try ProcessRunner.run(executablePath, arguments, currentDirectory: currentDirectory)
+    }
+
+    func runAppendingOutput(
+        _ executablePath: String,
+        _ arguments: [String],
+        currentDirectory: URL?,
+        logFile: URL,
+        onLaunch: (@Sendable (Int32) -> Void)?
+    ) throws -> Int32 {
+        try ProcessRunner.runAppendingOutput(
+            executablePath, arguments, currentDirectory: currentDirectory, logFile: logFile, onLaunch: onLaunch)
+    }
+}
+
+/// Runs one queued job: takes its locks in a fixed order, runs the Xcode tools and records the outcome
+/// in the job's files, which are all that clients read.
+public struct JobRunner: Sendable {
+    private static let runnerLockWaitSeconds: TimeInterval = 5
+
+    let paths: MacTestPaths
+    let tools: any ToolRunning
+    let now: @Sendable () -> Date
+    let lockPollInterval: TimeInterval
+
+    public init(paths: MacTestPaths) {
+        self.init(paths: paths, tools: SystemTools(), now: { Date() }, lockPollInterval: 1)
+    }
+
+    init(
+        paths: MacTestPaths,
+        tools: any ToolRunning,
+        now: @escaping @Sendable () -> Date,
+        lockPollInterval: TimeInterval
+    ) {
+        self.paths = paths
+        self.tools = tools
+        self.now = now
+        self.lockPollInterval = lockPollInterval
+    }
+
+    /// Never throws. Returns the job's exit code, or 70 without touching the job's status
+    /// when another runner owns the job.
+    public func run(_ id: JobID) -> Int32 {
+        let store = JobStore(paths: paths)
+        guard store.exists(id) else {
+            reportOnStandardError("Job \(id) does not exist")
+            return JobOutcome.error.exitCode
+        }
+        guard let runnerLock = acquireRunnerLock(for: id, store: store) else {
+            reportOnStandardError("Job \(id) is already owned by another runner")
+            return JobOutcome.error.exitCode
+        }
+        defer { runnerLock.release() }
+
+        do {
+            let request = try store.readRequest(id)
+            guard let workspaceID = WorkspaceID(validating: request.workspaceID) else {
+                throw JobRunnerError.invalidWorkspaceID(request.workspaceID)
+            }
+            return JobExecution(id: id, request: request, workspaceID: workspaceID, runner: self).run()
+        } catch {
+            return failWithoutRequest(id, error: error, store: store)
+        }
+    }
+
+    private func acquireRunnerLock(for id: JobID, store: JobStore) -> HeldLock? {
+        let client = (try? store.readRequest(id))?.client ?? .agent
+        let holder = LockHolder(jobID: id.rawValue, client: client, since: now())
+        // A status reader may probe the lock for a moment, so a short wait is not a sign of another runner.
+        let deadline = Date().addingTimeInterval(Self.runnerLockWaitSeconds)
+        return try? LockAcquisition.acquireFirst(
+            of: [store.runnerLock(for: id)],
+            holder: holder,
+            deadline: deadline,
+            pollInterval: lockPollInterval,
+            onWaiting: { _, _ in }
+        )
+    }
+
+    /// A job whose request cannot be read has no workspace to put results in.
+    private func failWithoutRequest(_ id: JobID, error: Error, store: JobStore) -> Int32 {
+        let outcome = JobOutcome.error
+        let status = JobStatus(
+            state: .failed,
+            message: describeForUser(error),
+            updatedAt: now(),
+            outcome: outcome,
+            exitCode: outcome.exitCode
+        )
+        do {
+            try store.writeStatus(status, for: id)
+        } catch {
+            reportOnStandardError("Cannot write status of job \(id): \(describeForUser(error))")
+        }
+        return outcome.exitCode
+    }
+}
+
+func reportOnStandardError(_ text: String) {
+    FileHandle.standardError.write(Data((text + "\n").utf8))
+}
+
+/// Error text for the job status: the error's own description rather than Foundation's generic wording.
+func describeForUser(_ error: any Error) -> String {
+    if let description = (error as? any LocalizedError)?.errorDescription {
+        return description
+    }
+    if type(of: error) is NSError.Type {
+        return error.localizedDescription
+    }
+    return String(describing: error)
+}
+
+enum JobRunnerError: Error, CustomStringConvertible {
+    case invalidWorkspaceID(String)
+    case missingTestKind
+    case toolFailed(command: String, exitStatus: Int32, standardError: String)
+
+    var description: String {
+        switch self {
+        case .invalidWorkspaceID(let value):
+            "Request names workspace \"\(value)\", which is not a valid workspace id"
+        case .missingTestKind:
+            "A test job needs a kind (package, unit, ui or all)"
+        case .toolFailed(let command, let exitStatus, let standardError):
+            "\(command) failed with exit status \(exitStatus): \(standardError)"
+        }
+    }
+}
+
+/// How a job ended. Phases throw one to end the job early, for example when the build fails.
+struct JobVerdict: Error {
+    let outcome: JobOutcome
+    let message: String
+    var summary = ResultSummary()
+}
+
+enum JobInterruption: Error {
+    case cancelled
+    case terminatedBySignal
+}
+
+/// Remembers a SIGTERM and forwards it to the running child, so a cancel request ends the tool quickly.
+final class TerminationSignal: @unchecked Sendable {
+    private let stateLock = NSLock()
+    private var childProcessID: Int32?
+    private var isTerminationRequested = false
+    private var signalSource: DispatchSourceSignal?
+
+    var wasRequested: Bool {
+        stateLock.withLock { isTerminationRequested }
+    }
+
+    /// Ignores SIGHUP and SIGPIPE, which would otherwise kill the runner when the SSH session goes away.
+    func startListening() {
+        signal(SIGHUP, SIG_IGN)
+        signal(SIGPIPE, SIG_IGN)
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+        source.setEventHandler { [self] in requestTermination() }
+        source.resume()
+        stateLock.withLock { signalSource = source }
+    }
+
+    func stopListening() {
+        stateLock.withLock {
+            signalSource?.cancel()
+            signalSource = nil
+        }
+        signal(SIGTERM, SIG_DFL)
+    }
+
+    func childDidLaunch(processID: Int32) {
+        stateLock.withLock {
+            childProcessID = processID
+            if isTerminationRequested { kill(processID, SIGTERM) }
+        }
+    }
+
+    func childDidExit() {
+        stateLock.withLock { childProcessID = nil }
+    }
+
+    private func requestTermination() {
+        stateLock.withLock {
+            isTerminationRequested = true
+            if let childProcessID { kill(childProcessID, SIGTERM) }
+        }
+    }
+}
+
+private extension JobOutcome {
+    var terminalState: JobState {
+        switch self {
+        case .passed, .testsFailed, .buildFailed, .lockTimeout: .finished
+        case .error: .failed
+        case .cancelled: .cancelled
+        }
+    }
+}
+
+/// The state of one run of a job. Single-threaded: only the signal handler runs elsewhere.
+final class JobExecution {
+    private static let waitingLogIntervalSeconds: TimeInterval = 60
+
+    let id: JobID
+    let request: JobRequest
+    let workspaceID: WorkspaceID
+    let paths: MacTestPaths
+    let tools: any ToolRunning
+    let now: @Sendable () -> Date
+    let lockPollInterval: TimeInterval
+    let store: JobStore
+    let workspaces: WorkspaceStore
+    let locks: LockTable
+    let layout: WorkspaceLayout
+    let termination = TerminationSignal()
+
+    private var lastWaitingMessage: String?
+    private var lastWaitingLogDate: Date?
+
+    init(id: JobID, request: JobRequest, workspaceID: WorkspaceID, runner: JobRunner) {
+        self.id = id
+        self.request = request
+        self.workspaceID = workspaceID
+        self.paths = runner.paths
+        self.tools = runner.tools
+        self.now = runner.now
+        self.lockPollInterval = runner.lockPollInterval
+        self.store = JobStore(paths: runner.paths)
+        self.workspaces = WorkspaceStore(paths: runner.paths)
+        self.locks = LockTable(paths: runner.paths)
+        self.layout = workspaces.layout(for: workspaceID)
+    }
+
+    var resultsDirectory: URL { layout.resultsDirectory(for: id) }
+
+    func run() -> Int32 {
+        termination.startListening()
+        defer { termination.stopListening() }
+
+        let verdict: JobVerdict
+        do {
+            verdict = try execute()
+        } catch {
+            verdict = makeVerdict(for: error)
+        }
+        return finish(verdict)
+    }
+
+    private func execute() throws -> JobVerdict {
+        try paths.createDirectories()
+        try FileManager.default.createDirectory(at: resultsDirectory, withIntermediateDirectories: true)
+        try throwIfInterrupted()
+
+        let workspaceLock = try acquireLock([locks.workspaceLock(workspaceID: workspaceID.rawValue)])
+        defer { workspaceLock.release() }
+        try workspaces.recordJobStarted(workspaceID, at: now())
+        try setState(.building, "Resolving project")
+
+        let projectDirectory = try resolveProjectDirectory()
+        switch (request.action, request.kind) {
+        case (.build, _):
+            return try runBuild(of: resolveXcodeProject(in: projectDirectory))
+        case (.test, .package?):
+            return try runPackageTests(in: projectDirectory)
+        case (.test, let kind?):
+            return try runXcodeTests(of: resolveXcodeProject(in: projectDirectory), kind: kind)
+        case (.test, nil):
+            throw JobRunnerError.missingTestKind
+        }
+    }
+
+    private func makeVerdict(for error: any Error) -> JobVerdict {
+        switch error {
+        case let verdict as JobVerdict:
+            return verdict
+        case let LockError.timedOut(lockName, holder):
+            let holderDetails = holder.map { ": held by \(Self.describe($0))" } ?? ""
+            let message = "Gave up after \(request.lockWaitSeconds) s waiting for \(lockName)\(holderDetails)"
+            return JobVerdict(outcome: .lockTimeout, message: message)
+        case JobInterruption.cancelled:
+            return JobVerdict(outcome: .cancelled, message: "Cancelled")
+        case JobInterruption.terminatedBySignal:
+            return JobVerdict(outcome: .error, message: "Runner stopped by SIGTERM")
+        default:
+            return JobVerdict(outcome: .error, message: describeForUser(error))
+        }
+    }
+
+    // MARK: - Recording
+
+    func log(_ text: String) {
+        do {
+            try store.appendLog("[mac-run] \(text)", to: id)
+        } catch {
+            reportOnStandardError("Cannot write to log of job \(id): \(describeForUser(error)): \(text)")
+        }
+    }
+
+    func setState(_ state: JobState, _ message: String) throws {
+        try store.writeStatus(JobStatus(state: state, message: message, updatedAt: now()), for: id)
+    }
+
+    /// For steps whose failure must not end the job: the failure is logged and the result is nil.
+    @discardableResult
+    func attempt<Value>(_ activity: String, _ body: () throws -> Value) -> Value? {
+        do {
+            return try body()
+        } catch {
+            log("Could not \(activity): \(describeForUser(error))")
+            return nil
+        }
+    }
+
+    /// Every path ends here, so a returned runner never leaves a non-terminal status behind.
+    private func finish(_ verdict: JobVerdict) -> Int32 {
+        var verdict = verdict
+        verdict.summary.logExcerpt = readLogExcerpt()
+        let finishedAt = now()
+
+        do {
+            try ContractJSON.write(verdict.summary, to: resultsDirectory.appending(path: "summary.json"))
+            let result = JobResult(
+                outcome: verdict.outcome,
+                exitCode: verdict.outcome.exitCode,
+                resultsDirectory: resultsDirectory.path,
+                finishedAt: finishedAt
+            )
+            try store.writeResult(result, for: id)
+        } catch {
+            verdict = JobVerdict(outcome: .error, message: describeForUser(error), summary: verdict.summary)
+        }
+
+        let state = verdict.outcome.terminalState
+        attempt("write the final status") {
+            try store.writeStatus(
+                JobStatus(
+                    state: state,
+                    message: verdict.message,
+                    updatedAt: finishedAt,
+                    outcome: verdict.outcome,
+                    exitCode: verdict.outcome.exitCode
+                ),
+                for: id
+            )
+        }
+        attempt("record the result in the workspace") {
+            try workspaces.recordJobFinished(
+                workspaceID,
+                result: LastJobResult(
+                    jobID: id.rawValue,
+                    action: request.action,
+                    platform: request.platform,
+                    kind: request.kind,
+                    outcome: verdict.outcome,
+                    finishedAt: finishedAt
+                )
+            )
+        }
+        log("Job \(id) \(state.rawValue): \(verdict.outcome.rawValue)")
+        return verdict.outcome.exitCode
+    }
+
+    private func readLogExcerpt() -> [String] {
+        let wholeLog = attempt("read the job log") {
+            try store.readLog(id, fromOffset: 0, maxBytes: Int.max).text
+        }
+        return ResultParsing.logExcerpt(fromLog: wholeLog ?? "")
+    }
+
+    // MARK: - Interruption
+
+    func throwIfInterrupted() throws {
+        if store.isCancelRequested(id) { throw JobInterruption.cancelled }
+        if termination.wasRequested { throw JobInterruption.terminatedBySignal }
+    }
+
+    // MARK: - Running tools
+
+    /// Appends the tool's output to the job log and returns its exit status.
+    func runLogged(_ executablePath: String, _ arguments: [String], in directory: URL?) throws -> Int32 {
+        let toolName = URL(filePath: executablePath).lastPathComponent
+        log("Running \(toolName) \(arguments.first ?? "")")
+        let exitStatus = try tools.runAppendingOutput(
+            executablePath,
+            arguments,
+            currentDirectory: directory,
+            logFile: store.files(for: id).log,
+            onLaunch: { [termination] in termination.childDidLaunch(processID: $0) }
+        )
+        termination.childDidExit()
+        try throwIfInterrupted()
+        return exitStatus
+    }
+
+    /// Returns standard output of a tool that must succeed.
+    func captureOutput(_ executablePath: String, _ arguments: [String], in directory: URL? = nil) throws -> Data {
+        let output = try tools.run(executablePath, arguments, currentDirectory: directory)
+        guard output.exitStatus == 0 else {
+            throw JobRunnerError.toolFailed(
+                command: ([URL(filePath: executablePath).lastPathComponent] + arguments.prefix(2)).joined(separator: " "),
+                exitStatus: output.exitStatus,
+                standardError: String(decoding: output.standardError.suffix(500), as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
+        return output.standardOutput
+    }
+
+    // MARK: - Locks
+
+    /// Waits for the first free lock of `candidates` until `submittedAt + lockWaitSeconds`.
+    func acquireLock(_ candidates: [NamedLock]) throws -> HeldLock {
+        let holder = LockHolder(jobID: id.rawValue, client: request.client, since: now())
+        let deadline = request.submittedAt.addingTimeInterval(TimeInterval(request.lockWaitSeconds))
+        defer { forgetWaitingReports() }
+
+        return try LockAcquisition.acquireFirst(
+            of: candidates,
+            holder: holder,
+            deadline: deadline,
+            pollInterval: lockPollInterval,
+            onWaiting: reportWaiting
+        )
+    }
+
+    private func reportWaiting(for lock: NamedLock, holder: LockHolder?) throws {
+        try throwIfInterrupted()
+        let message = Self.waitingMessage(lockName: lock.name, holder: holder)
+        if message != lastWaitingMessage {
+            lastWaitingMessage = message
+            attempt("write the waiting status") { try setState(.waitingForLock, message) }
+        }
+        let moment = now()
+        let isLogDue = lastWaitingLogDate.map { moment.timeIntervalSince($0) >= Self.waitingLogIntervalSeconds } ?? true
+        if isLogDue {
+            lastWaitingLogDate = moment
+            log(message)
+        }
+    }
+
+    private func forgetWaitingReports() {
+        lastWaitingMessage = nil
+        lastWaitingLogDate = nil
+    }
+
+    static func waitingMessage(lockName: String, holder: LockHolder?) -> String {
+        guard let holder else { return "Waiting for \(lockName)…" }
+        return "Waiting for \(lockName): \(describe(holder))…"
+    }
+
+    private static func describe(_ holder: LockHolder) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "HH:mm"
+        return "\(holder.client.rawValue) job \(holder.jobID) since \(formatter.string(from: holder.since))"
+    }
+}
