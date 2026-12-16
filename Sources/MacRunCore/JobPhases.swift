@@ -141,6 +141,9 @@ extension JobExecution {
         // XCUITest starts the app through LaunchServices, so it outlives xcodebuild, a failed run and a cancel.
         defer { if isMacUITestRun(kind) { desktop.stopProcesses(inside: stageDirectory, log: log) } }
         if isMacUITestRun(kind) {
+            // With mac-desktop held, nothing in the stage is legitimately running. A leftover copy of the app under
+            // test would sit in front of the new one and take the test's clicks.
+            desktop.stopProcesses(inside: paths.stageRoot, log: log)
             try desktop.requireNoSystemDialog()
             desktop.hideOtherApps(except: nil, log: log)
         }
