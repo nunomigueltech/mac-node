@@ -60,9 +60,11 @@ enum MacUISignature: Equatable {
     case identity(authority: String, teamIdentifier: String?)
 }
 
-/// A row of the TCC database: `macui` asked for access to files and was answered.
-struct FileAccessRequest: Equatable {
+/// A row of the TCC database that names `macui`: a request for file access, or the Accessibility or Screen
+/// Recording entry that System Settings lists. `authValue` 2 is "allowed".
+struct TCCEntry: Equatable {
     let service: String
+    let authValue: Int
     let lastModified: String
 }
 
@@ -202,11 +204,11 @@ enum DoctorProbe {
         return try parseMacUISignature(String(decoding: output.standardError, as: UTF8.self))
     }
 
-    /// The file-access rows of the system TCC database that name `macui`. The query is fixed and the client is
-    /// compared here, so no path ever becomes part of SQL.
-    static func readFileAccessRequests(of macui: String) throws -> [FileAccessRequest] {
-        let output = try readText("/usr/bin/sqlite3", ["-readonly", "-separator", "\t", tccDatabasePath, fileAccessQuery])
-        return parseFileAccessRequests(sqliteOutput: output, client: macui)
+    /// The file-access, Accessibility and Screen Recording rows of the system TCC database that name `macui`.
+    /// The query is fixed and the client is compared here, so no path ever becomes part of SQL.
+    static func readTCCEntries(of macui: String) throws -> [TCCEntry] {
+        let output = try readText("/usr/bin/sqlite3", ["-readonly", "-separator", "\t", tccDatabasePath, tccQuery])
+        return parseTCCEntries(sqliteOutput: output, client: macui)
     }
 
     static func readMacUIPermissions(of macui: String, prompting: Bool) throws -> MacUIPermissions {
@@ -222,10 +224,15 @@ enum DoctorProbe {
     /// process that has not been granted that.
     static let fileAccessServices = ["kTCCServiceSystemPolicyAllFiles", "kTCCServiceSystemPolicyRemovableVolumes"]
 
-    private static var fileAccessQuery: String {
-        let services = fileAccessServices.map { "'\($0)'" }.joined(separator: ",")
+    /// The entries System Settings lists under Accessibility and Screen Recording.
+    static let accessibilityService = "kTCCServiceAccessibility"
+    static let screenCaptureService = "kTCCServiceScreenCapture"
+    static let allowedAuthValue = 2
+
+    private static var tccQuery: String {
+        let services = (fileAccessServices + [accessibilityService, screenCaptureService]).map { "'\($0)'" }.joined(separator: ",")
         let lastModifiedAsText = "case typeof(last_modified) when 'integer' then datetime(last_modified,'unixepoch','localtime') else last_modified end"
-        return "select service,client,\(lastModifiedAsText) from access where service in (\(services))"
+        return "select service,client,auth_value,\(lastModifiedAsText) from access where service in (\(services))"
     }
 
     // MARK: Pure parsers
@@ -351,12 +358,12 @@ enum DoctorProbe {
         lines.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
     }
 
-    /// The rows of the fixed TCC query (tab-separated service, client, time) whose client is `client`.
-    static func parseFileAccessRequests(sqliteOutput: String, client: String) -> [FileAccessRequest] {
+    /// The rows of the fixed TCC query (tab-separated service, client, auth_value, time) whose client is `client`.
+    static func parseTCCEntries(sqliteOutput: String, client: String) -> [TCCEntry] {
         sqliteOutput.split(separator: "\n").compactMap { line in
             let fields = line.components(separatedBy: "\t")
-            guard fields.count == 3, fields[1] == client, fileAccessServices.contains(fields[0]) else { return nil }
-            return FileAccessRequest(service: fields[0], lastModified: fields[2])
+            guard fields.count == 4, fields[1] == client, let authValue = Int(fields[2]) else { return nil }
+            return TCCEntry(service: fields[0], authValue: authValue, lastModified: fields[3])
         }
     }
 

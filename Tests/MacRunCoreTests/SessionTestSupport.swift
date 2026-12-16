@@ -127,6 +127,7 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
     private var launchedPID: Int32 = 4321
     private var launchedBundleID: String?
     private var axeVersionOutput = AXePin.version
+    private var macUIPermissionsOutput = #"{"accessibility":true,"screen_recording":true,"responsibility":"disclaimed"}"#
     private var scriptedRootLabels: [String] = []
     private var windowlessTreeAnswers = 0
     private var eventLog: EventLog?
@@ -162,6 +163,13 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
 
     func setAXeVersionOutput(_ output: String) {
         stateLock.withLock { axeVersionOutput = output }
+    }
+
+    func setMacUIGrants(accessibility: Bool, screenRecording: Bool) {
+        stateLock.withLock {
+            macUIPermissionsOutput =
+                #"{"accessibility":\#(accessibility),"screen_recording":\#(screenRecording),"responsibility":"disclaimed"}"#
+        }
     }
 
     /// The root labels that successive `describe-ui` calls report; the last one repeats. The default is the
@@ -241,6 +249,7 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
     }
 
     private func answerMacUI(_ arguments: [String]) -> ProcessOutput {
+        if arguments.first == "permissions" { return success(macUIPermissionsOutput) }
         if arguments.first == "tree" {
             guard windowlessTreeAnswers == 0 else {
                 windowlessTreeAnswers -= 1

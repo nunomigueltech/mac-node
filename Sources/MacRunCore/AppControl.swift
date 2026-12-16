@@ -163,6 +163,20 @@ struct AppControl {
         }
     }
 
+    /// A macOS session needs both privacy grants for every action, and `macui launch` works without them, so a
+    /// missing grant is refused here, before the desktop is taken, instead of failing each action later.
+    func requireMacUIPermissions() throws {
+        let output = try runMacUI(["permissions"], timeoutSeconds: MacUIDriver.toolTimeoutSeconds)
+        let permissions = try DoctorProbe.parseMacUIPermissions(String(decoding: output, as: UTF8.self))
+        let missing = [
+            permissions.accessibility ? nil : "Accessibility", permissions.screenRecording ? nil : "Screen Recording",
+        ].compactMap { $0 }
+        guard missing.isEmpty else {
+            throw CommandLineError.internalFailure(
+                "macui lacks \(missing.joined(separator: " and ")); " + MacUIGrants.ownerStep(macui: macUIPath))
+        }
+    }
+
     // MARK: iOS
 
     /// The pinned AXe must be installed beside mac-run: anything else is not what the actions were written for.
@@ -263,5 +277,17 @@ private struct MacUILaunchResult: Decodable {
     private enum CodingKeys: String, CodingKey {
         case pid
         case bundleID = "bundle_id"
+    }
+}
+
+/// What the owner does so that an ad-hoc signed `macui` has its privacy grants. The wording is mirrored in
+/// `install/mac.sh`, which prints it after an install.
+enum MacUIGrants {
+    static func ownerStep(macui: String) -> String {
+        "After every install of mac-node (macui is ad-hoc signed, so macOS ties its grants to the exact build): "
+            + "in System Settings › Privacy & Security, under Accessibility and under Screen Recording, remove the old macui entry first "
+            + "(a stale entry for the same path silently does nothing), then add \(macui) again; "
+            + "at macui's first screen capture answer Allow once on the alert \"… is requesting to bypass the system private window picker …\". "
+            + "Check with 'mac-test doctor' (or 'mac-test doctor --interactive' on the Mac's console to trigger the prompts)."
     }
 }

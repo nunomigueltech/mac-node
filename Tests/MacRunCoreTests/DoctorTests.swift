@@ -375,26 +375,27 @@ import Testing
 
     private static let macuiPath = "/Users/builder/mac-node-dev/wet-hyena/.build/out/Products/Release/macui"
 
-    @Test func parsesFileAccessRowsOfTheGivenClientOnly() {
+    @Test func parsesTCCRowsOfTheGivenClientOnly() {
         let output = [
-            "kTCCServiceSystemPolicyAllFiles\t\(Self.macuiPath)\t2026-12-15 16:18:50",
-            "kTCCServiceSystemPolicyRemovableVolumes\t\(Self.macuiPath)\t2026-12-16 09:00:00",
-            "kTCCServiceSystemPolicyAllFiles\t/usr/local/libexec/mac-node/macui\t2026-12-15 16:18:50",
-            "kTCCServiceAccessibility\t\(Self.macuiPath)\t2026-12-15 16:18:50",
+            "kTCCServiceSystemPolicyAllFiles\t\(Self.macuiPath)\t2\t2026-12-15 16:18:50",
+            "kTCCServiceScreenCapture\t\(Self.macuiPath)\t2\t2026-12-16 09:00:00",
+            "kTCCServiceAccessibility\t/usr/local/libexec/mac-node/macui\t2\t2026-12-15 16:18:50",
+            "kTCCServiceAccessibility\t\(Self.macuiPath)\t0\t2026-12-15 16:18:50",
             "garbled line",
         ].joined(separator: "\n")
 
-        let requests = DoctorProbe.parseFileAccessRequests(sqliteOutput: output, client: Self.macuiPath)
+        let entries = DoctorProbe.parseTCCEntries(sqliteOutput: output, client: Self.macuiPath)
 
-        #expect(requests == [
-            FileAccessRequest(service: "kTCCServiceSystemPolicyAllFiles", lastModified: "2026-12-15 16:18:50"),
-            FileAccessRequest(service: "kTCCServiceSystemPolicyRemovableVolumes", lastModified: "2026-12-16 09:00:00"),
+        #expect(entries == [
+            TCCEntry(service: "kTCCServiceSystemPolicyAllFiles", authValue: 2, lastModified: "2026-12-15 16:18:50"),
+            TCCEntry(service: "kTCCServiceScreenCapture", authValue: 2, lastModified: "2026-12-16 09:00:00"),
+            TCCEntry(service: "kTCCServiceAccessibility", authValue: 0, lastModified: "2026-12-15 16:18:50"),
         ])
-        #expect(DoctorProbe.parseFileAccessRequests(sqliteOutput: "", client: Self.macuiPath).isEmpty)
+        #expect(DoctorProbe.parseTCCEntries(sqliteOutput: "", client: Self.macuiPath).isEmpty)
     }
 
     @Test func fileAccessRequestWarnsWithTheDateAndTheInternalDiskAdvice() {
-        let request = FileAccessRequest(service: "kTCCServiceSystemPolicyAllFiles", lastModified: "2026-12-15 16:18:50")
+        let request = TCCEntry(service: "kTCCServiceSystemPolicyAllFiles", authValue: 0, lastModified: "2026-12-15 16:18:50")
 
         let problems = DoctorEvaluation.evaluateFileAccessRequests([request])
 
@@ -471,10 +472,42 @@ import Testing
         #expect(DoctorEvaluation.evaluateRrsync(source: "RSYNC = '/usr/bin/rsync'\n").count == 1)
     }
 
+    private func evaluatePermissions(
+        accessibility: Bool, screenRecording: Bool, responsibility: String = "disclaimed", tccEntries: [TCCEntry] = []
+    ) -> [DoctorProblem] {
+        DoctorEvaluation.evaluateMacUIPermissions(
+            MacUIPermissions(accessibility: accessibility, screenRecording: screenRecording, responsibility: responsibility),
+            macui: Self.macuiPath, tccEntries: tccEntries)
+    }
+
     @Test func macuiPermissionsNeedBothGrantsAndDisclaim() {
-        #expect(DoctorEvaluation.evaluateMacUIPermissions(MacUIPermissions(accessibility: true, screenRecording: true, responsibility: "disclaimed")).isEmpty)
-        let none = DoctorEvaluation.evaluateMacUIPermissions(MacUIPermissions(accessibility: false, screenRecording: false, responsibility: "inherited"))
+        #expect(evaluatePermissions(accessibility: true, screenRecording: true).isEmpty)
+        let none = evaluatePermissions(accessibility: false, screenRecording: false, responsibility: "inherited")
         #expect(none.map(\.status) == [.fail, .fail, .warn])
+    }
+
+    @Test func missingGrantsFixIsTheOwnerStepWithTheCheckedPath() {
+        let problems = evaluatePermissions(accessibility: false, screenRecording: true)
+
+        #expect(problems.map(\.detail) == ["macui has no Accessibility permission"])
+        #expect(problems.first?.fix == MacUIGrants.ownerStep(macui: Self.macuiPath))
+        #expect(problems.first?.fix.contains("remove the old macui entry first") == true)
+        #expect(problems.first?.fix.contains("then add \(Self.macuiPath) again") == true)
+    }
+
+    @Test func aListedButUngrantedEntryIsReportedAsBelongingToAnEarlierBuild() {
+        let rows = [
+            "kTCCServiceScreenCapture\t\(Self.macuiPath)\t2\t2026-12-15 16:18:50",
+            "kTCCServiceAccessibility\t\(Self.macuiPath)\t0\t2026-12-15 16:18:50",
+        ].joined(separator: "\n")
+        let entries = DoctorProbe.parseTCCEntries(sqliteOutput: rows, client: Self.macuiPath)
+
+        let problems = evaluatePermissions(accessibility: false, screenRecording: false, tccEntries: entries)
+
+        #expect(problems.map(\.detail) == [
+            "macui has no Accessibility permission",
+            "System Settings lists macui for Screen Recording, but the entry belongs to an earlier build: remove it, then add \(Self.macuiPath) again.",
+        ])
     }
 
     @Test func authorizedKeyMustBeForcedAndRestricted() {

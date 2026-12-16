@@ -98,26 +98,44 @@ install_build() {
     done
 
     print_macui_signature
+    print_after_install
     print_next_steps
 }
 
 # Shows whether macui is ad-hoc or identity signed, which decides whether its grants survive this install.
 print_macui_signature() {
+    macui_signature=$(/usr/bin/codesign -dvv "$install_dir/macui" 2>&1 |
+        /usr/bin/grep -E '^(Identifier|Signature|Authority|TeamIdentifier)=' || true)
     echo "macui signature ($install_dir/macui):"
-    /usr/bin/codesign -dvv "$install_dir/macui" 2>&1 |
-        /usr/bin/grep -E '^(Identifier|Signature|Authority|TeamIdentifier)=' | /usr/bin/sed 's/^/  /' || true
+    echo "$macui_signature" | /usr/bin/sed 's/^/  /'
     /usr/bin/codesign -d -r- "$install_dir/macui" 2>&1 | /usr/bin/grep '^designated' | /usr/bin/sed 's/^/  /' || true
+}
+
+# The wording is the same as MacUIGrants.ownerStep in Sources/MacRunCore/AppControl.swift.
+print_after_install() {
+    echo
+    echo "After this install:"
+    case "$macui_signature" in
+        *Signature=adhoc*)
+            cat <<EOF
+  After every install of mac-node (macui is ad-hoc signed, so macOS ties its grants to the exact build):
+  in System Settings › Privacy & Security, under Accessibility and under Screen Recording, remove the old macui
+  entry first (a stale entry for the same path silently does nothing), then add $install_dir/macui again;
+  at macui's first screen capture answer Allow once on the alert "… is requesting to bypass the system private window picker …".
+  Check with 'mac-test doctor' (or 'mac-test doctor --interactive' on the Mac's console to trigger the prompts).
+EOF
+            ;;
+        *)
+            echo "  macui is signed with an identity, so its grants carry over as long as the same identity and identifier are used."
+            ;;
+    esac
 }
 
 print_next_steps() {
     cat <<EOF
 
 Next steps for the owner:
-  1. Approve macui. If its signature above is Signature=adhoc, reinstalling changed it, so the earlier grants are gone.
-     If it names a Developer ID Authority (make dist SIGN_IDENTITY=...), the grants stay while that identity and
-     identifier stay the same, and this step is needed only the first time.
-     With Screen Sharing open on builder's console, run on the VM: mac-test doctor --interactive
-     (or on the Mac as builder: /usr/local/bin/mac-run doctor --interactive) and allow Accessibility and Screen Recording for $install_dir/macui.
+  1. Approve macui as described under "After this install:" above (with an identity signature only the first time).
   2. Create the golden simulators, as builder at the console (after the device set was moved):
      /usr/local/bin/mac-run sims-setup
   3. Make builder's key run only the dispatcher: sudo install/mac.sh authorize-key

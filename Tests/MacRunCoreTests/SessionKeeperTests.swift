@@ -308,7 +308,7 @@ struct SessionKeeperTests {
         #expect(status.endReason == .startFailed)
         #expect(status.message == "mac-desktop is held by \(holder.summary)")
         #expect(status.message.contains("ci job \(otherJob) since "))
-        #expect(environment.tools.calls.isEmpty)
+        #expect(environment.tools.calls(of: "macui launch").isEmpty)
         #expect(LockAcquisition.isHeld(environment.locks.lock(for: .macDesktop)))
     }
 
@@ -533,6 +533,36 @@ struct SessionKeeperTests {
         #expect(status.message.contains("expected version \(AXePin.version)"))
         #expect(environment.tools.simctlCalls.isEmpty)
         #expect(!LockAcquisition.isHeld(environment.locks.lock(for: .simSlot1)))
+    }
+
+    @Test func checksMacUIGrantsBeforeTakingTheDesktopOrLaunching() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+
+        _ = environment.makeKeeper().run(id)
+
+        #expect(environment.tools.calls.first?.arguments == ["permissions"])
+        #expect(environment.tools.calls(of: "macui permissions").count == 1)
+    }
+
+    @Test(arguments: [
+        (false, false, "macui lacks Accessibility and Screen Recording; "),
+        (false, true, "macui lacks Accessibility; "),
+        (true, false, "macui lacks Screen Recording; "),
+    ])
+    func refusesAMacSessionWithoutTheGrantsAndNamesTheOwnerStep(accessibility: Bool, screenRecording: Bool, expectedStart: String) throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .mac)
+        environment.tools.setMacUIGrants(accessibility: accessibility, screenRecording: screenRecording)
+
+        _ = environment.makeKeeper().run(id)
+
+        let status = try finalStatus(environment, id)
+        #expect(status.endReason == .startFailed)
+        #expect(status.message.contains(expectedStart + "After every install of mac-node"))
+        #expect(status.message.contains("then add /opt/test-bin/macui again"))
+        #expect(environment.tools.calls(of: "macui launch").isEmpty)
+        #expect(!LockAcquisition.isHeld(environment.locks.lock(for: .macDesktop)))
     }
 
     @Test func usesTheSecondSlotWhenTheFirstIsBusy() throws {

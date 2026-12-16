@@ -247,8 +247,12 @@ public struct Doctor: Sendable {
 
     private func checkMacUIPermissions() -> DoctorCheck {
         let macuiPath = Result { try DoctorProbe.readMacUIPath() }
+        let tccEntries = Result { try DoctorProbe.readTCCEntries(of: try macuiPath.get()) }
         var problems = gathering {
-            DoctorEvaluation.evaluateMacUIPermissions(try DoctorProbe.readMacUIPermissions(of: try macuiPath.get(), prompting: isInteractive))
+            let macui = try macuiPath.get()
+            return DoctorEvaluation.evaluateMacUIPermissions(
+                try DoctorProbe.readMacUIPermissions(of: macui, prompting: isInteractive),
+                macui: macui, tccEntries: (try? tccEntries.get()) ?? [])
         }
         var signatureDescription = ""
         problems += gathering {
@@ -257,7 +261,7 @@ public struct Doctor: Sendable {
             return DoctorEvaluation.evaluateMacUISignature(signature)
         }
         problems += gathering {
-            DoctorEvaluation.evaluateFileAccessRequests(try DoctorProbe.readFileAccessRequests(of: try macuiPath.get()))
+            DoctorEvaluation.evaluateFileAccessRequests(try tccEntries.get())
         }
         var reminderDescription = ""
         problems += gathering {
@@ -569,11 +573,22 @@ enum DoctorEvaluation {
             ? [] : [.fail("the installed rrsync lacks the line \(rrsyncLine)", fix: installFix)]
     }
 
-    static func evaluateMacUIPermissions(_ permissions: MacUIPermissions) -> [DoctorProblem] {
-        let fix = "Run 'mac-test doctor --interactive' and approve both prompts over Screen Sharing; approve again after every reinstall."
-        var problems: [DoctorProblem] = []
-        if !permissions.accessibility { problems.append(.fail("macui has no Accessibility permission", fix: fix)) }
-        if !permissions.screenRecording { problems.append(.fail("macui has no Screen Recording permission", fix: fix)) }
+    /// A grant that is missing is a stale entry when `tccEntries` has an allowed row for this `macui` path: System
+    /// Settings lists it, but it was made for an earlier build, so macOS does not apply it.
+    static func evaluateMacUIPermissions(_ permissions: MacUIPermissions, macui: String, tccEntries: [TCCEntry]) -> [DoctorProblem] {
+        let fix = MacUIGrants.ownerStep(macui: macui)
+        let grants = [
+            (name: "Accessibility", isGranted: permissions.accessibility, service: DoctorProbe.accessibilityService),
+            (name: "Screen Recording", isGranted: permissions.screenRecording, service: DoctorProbe.screenCaptureService),
+        ]
+        var problems: [DoctorProblem] = grants.filter { !$0.isGranted }.map { grant in
+            let isListedInSettings = tccEntries.contains { $0.service == grant.service && $0.authValue == DoctorProbe.allowedAuthValue }
+            return .fail(
+                isListedInSettings
+                    ? "System Settings lists macui for \(grant.name), but the entry belongs to an earlier build: remove it, then add \(macui) again."
+                    : "macui has no \(grant.name) permission",
+                fix: fix)
+        }
         if permissions.responsibility != "disclaimed" {
             problems.append(.warn("macui responsibility is \(permissions.responsibility), not disclaimed, so grants may not apply", fix: fix))
         }
@@ -597,8 +612,8 @@ enum DoctorEvaluation {
         ]
     }
 
-    static func evaluateFileAccessRequests(_ requests: [FileAccessRequest]) -> [DoctorProblem] {
-        requests.map { request in
+    static func evaluateFileAccessRequests(_ entries: [TCCEntry]) -> [DoctorProblem] {
+        entries.filter { DoctorProbe.fileAccessServices.contains($0.service) }.map { request in
             .warn(
                 "macui asked for file access (\(request.service), \(request.lastModified)): something handed it a path on \(Doctor.buildVolumePath). mac-node keeps macui's files on the internal disk; if a dialog for macui is on screen, either answer is fine.",
                 fix: "")

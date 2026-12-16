@@ -72,7 +72,10 @@ struct SessionKeeper {
 
     private func start(_ session: RunningSession) throws {
         log("Starting \(session.request.target.rawValue) session for \(session.status.app.bundleID)", session)
-        if session.request.target == .ios { try appControl.requireInstalledAXe() }
+        switch session.request.target {
+        case .mac: try appControl.requireMacUIPermissions()
+        case .ios: try appControl.requireInstalledAXe()
+        }
         let resource = try takeResource(for: session)
         try prepareInternalFiles(of: session)
         try record(session, state: .starting, message: "Launching \(session.status.app.bundleID)")
