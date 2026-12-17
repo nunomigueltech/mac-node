@@ -117,24 +117,24 @@ struct AppControlTests {
 
         try launchMacApp(environment) { logged.append($0) }
 
-        #expect(environment.events.events == ["macui launch", "hide 996", "pause", "activate 4321", "macui tree"])
+        #expect(environment.events.events == ["macui launch", "hide 996", "pause", "activate 4321", "window check 4321"])
         #expect(logged == ["Hid Terminal (pid 996)"])
     }
 
     @Test func launchPollsForAWindowEveryHalfSecondUntilItAppears() throws {
         let environment = try SessionTestEnvironment()
-        environment.tools.setWindowlessTreeAnswers(2)
+        environment.desktop.setWindowlessAnswers(2)
         let start = environment.clock.now
 
         try launchMacApp(environment) { _ in Issue.record("The window appeared in time") }
 
-        #expect(environment.tools.calls(of: "macui tree").count == 3)
+        #expect(environment.events.events.filter { $0 == "window check 4321" }.count == 3)
         #expect(environment.clock.now.timeIntervalSince(start) == 2 * AppControl.frontmostPollSeconds)
     }
 
     @Test func launchContinuesAndLogsOnceWhenTheAppNeverGetsAWindow() throws {
         let environment = try SessionTestEnvironment()
-        environment.tools.setWindowlessTreeAnswers(.max)
+        environment.desktop.setWindowlessAnswers(.max)
         let start = environment.clock.now
         var logged: [String] = []
 
@@ -142,17 +142,6 @@ struct AppControlTests {
 
         #expect(environment.clock.now.timeIntervalSince(start) == AppControl.frontmostTimeoutSeconds)
         #expect(logged == ["dev.macnode.fixture had no window on screen after 10 s; continuing"])
-    }
-
-    @Test func launchContinuesWhenMacUICannotReadTheWindow() throws {
-        let environment = try SessionTestEnvironment()
-        environment.tools.fail("macui tree", exitStatus: 77, standardError: "gone")
-        var logged: [String] = []
-
-        try launchMacApp(environment) { logged.append($0) }
-
-        #expect(environment.tools.calls(of: "macui tree").count == 1)
-        #expect(logged.count == 1 && logged[0].hasPrefix("Could not check whether dev.macnode.fixture has a window: "))
     }
 
     @Test func acceptsTheVersionAmongOtherWords() throws {

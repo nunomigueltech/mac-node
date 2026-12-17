@@ -79,10 +79,20 @@ enum SessionEndReason: String, Codable, Sendable {
     }
 }
 
+/// What carries out the UI actions of a macOS session.
+enum SessionDriver: String, Codable, Sendable, CaseIterable {
+    /// The XCTest driver: no privacy grants, started and stopped by the keeper.
+    case xctest
+    /// `macui`: needs its Accessibility and Screen Recording grants.
+    case macui
+}
+
 struct SessionRequest: Codable, Sendable, Equatable {
     var target: SessionTarget
     var appJobID: String
     var device: String?
+    /// Set for macOS sessions only.
+    var driver: SessionDriver?
     var client: ClientKind
     var submittedAt: Date
 
@@ -90,6 +100,7 @@ struct SessionRequest: Codable, Sendable, Equatable {
         case target
         case appJobID = "app_job_id"
         case device
+        case driver
         case client
         case submittedAt = "submitted_at"
     }

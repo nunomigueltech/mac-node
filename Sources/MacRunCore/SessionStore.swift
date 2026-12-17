@@ -1,4 +1,5 @@
 import Foundation
+import XCDriverCore
 
 /// A session keeps its records here, on the build volume, and everything `macui` or the app touches in
 /// `internalDirectory`. `macui` disclaims responsibility, so it lacks sshd's Full Disk Access, and anything it
@@ -24,6 +25,16 @@ struct SessionFiles: Sendable {
     /// Standard output and standard error of the app under test.
     var appOutputLog: URL { internalDirectory.appending(path: "app-output.log") }
     var pushPayload: URL { directory.appending(path: "push.json") }
+
+    /// The XCTest driver's folder on the internal disk: its request and stop files, its products and its logs.
+    var xcTestDriverDirectory: URL { internalDirectory.appending(path: "driver", directoryHint: .isDirectory) }
+    var xcTestDriverProducts: URL { xcTestDriverDirectory.appending(path: "products", directoryHint: .isDirectory) }
+    /// Inside the products folder, so that `xcodebuild` resolves the `__TESTROOT__` of the file itself.
+    var xcTestDriverTestRun: URL { xcTestDriverProducts.appending(path: XCTestRunFile.fileName) }
+    var xcTestDriverRequestFile: URL { xcTestDriverDirectory.appending(path: DriverWire.requestFileName) }
+    var xcTestDriverStopFile: URL { xcTestDriverDirectory.appending(path: DriverWire.stopFileName) }
+    var xcTestDriverLog: URL { xcTestDriverDirectory.appending(path: "xcodebuild.log") }
+    var xcTestDriverResultBundle: URL { xcTestDriverDirectory.appending(path: "result.xcresult") }
 
     /// The app data home of macOS generation `generation`, which starts at 1.
     func homeDirectory(generation: Int) -> URL {

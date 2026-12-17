@@ -16,12 +16,12 @@ struct AppControl {
     private static let axeDescribeTimeoutSeconds: TimeInterval = 20
     private static let standardErrorTailLength = 500
 
-    private let tools: any ToolRunning
-    private let executableDirectory: URL
+    let tools: any ToolRunning
+    let executableDirectory: URL
     private let simulatorPool: SimulatorPool
     private let desktop: DesktopPreparation
-    private let now: @Sendable () -> Date
-    private let pause: @Sendable (TimeInterval) -> Void
+    let now: @Sendable () -> Date
+    let pause: @Sendable (TimeInterval) -> Void
 
     init(
         tools: any ToolRunning, executableDirectory: URL, simulatorPool: SimulatorPool,
@@ -46,21 +46,26 @@ struct AppControl {
     /// returns the app as it is recorded for the copy. The caller runs with the Full Disk Access that
     /// `macui` lacks, so it is the one to read the app from the build volume.
     func copyMacApp(_ app: SessionApp, to destination: URL) throws -> SessionApp {
+        try copyDirectory(URL(filePath: app.path), to: destination, describedAs: "the app")
+        var copy = app
+        copy.path = destination.path
+        return copy
+    }
+
+    /// Replaces `destination` with a copy of `source`, which `description` names in the error.
+    func copyDirectory(_ source: URL, to destination: URL, describedAs description: String) throws {
         try FileManager.default.createDirectory(
             at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         let output = try tools.run(
-            homebrewRsyncPath, ["-a", "--delete", app.path + "/", destination.path + "/"], currentDirectory: nil,
+            homebrewRsyncPath, ["-a", "--delete", source.path + "/", destination.path + "/"], currentDirectory: nil,
             timeoutSeconds: Self.macCopyTimeoutSeconds)
         guard output.exitStatus == 0 else {
             let message = String(decoding: output.standardError, as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             throw CommandLineError.internalFailure(
-                "Cannot copy the app \(app.path) to \(destination.path): rsync exited with status "
+                "Cannot copy \(description) \(source.path) to \(destination.path): rsync exited with status "
                     + "\(output.exitStatus): \(String(message.suffix(Self.standardErrorTailLength)))")
         }
-        var copy = app
-        copy.path = destination.path
-        return copy
     }
 
     /// Launches the app with its data under `homeDirectory` and its output in `outputLog`. Fails without launching
@@ -91,28 +96,15 @@ struct AppControl {
     }
 
     private func waitUntilMacAppHasWindow(_ app: SessionApp, pid: Int32, log: (String) -> Void) {
-        var launchedApp = app
-        launchedApp.pid = pid
         let deadline = now().addingTimeInterval(Self.frontmostTimeoutSeconds)
         while true {
-            do {
-                guard try !hasWindowOnScreen(launchedApp) else { return }
-            } catch {
-                log("Could not check whether \(app.bundleID) has a window: \(describeForUser(error)); continuing")
-                return
-            }
+            guard !desktop.hasOnScreenWindow(pid) else { return }
             guard now() < deadline else {
                 log("\(app.bundleID) had no window on screen after \(Int(Self.frontmostTimeoutSeconds)) s; continuing")
                 return
             }
             pause(Self.frontmostPollSeconds)
         }
-    }
-
-    private func hasWindowOnScreen(_ app: SessionApp) throws -> Bool {
-        let output = try runMacUI(
-            ["tree", "--max-depth", "1"] + macUITargetArguments(for: app), timeoutSeconds: MacUIDriver.toolTimeoutSeconds)
-        return try JSONDecoder().decode(TreeOutput.self, from: output).window != nil
     }
 
     /// Terminates the app recorded in the session. macui checks the process identity again, so a pid that
@@ -170,7 +162,7 @@ struct AppControl {
     /// A macOS session needs both privacy grants for every action, and `macui launch` works without them, so a
     /// missing grant is refused here, before the desktop is taken, instead of failing each action later.
     func requireMacUIPermissions() throws {
-        let output = try runMacUI(["permissions"], timeoutSeconds: MacUIDriver.toolTimeoutSeconds)
+        let output = try runMacUI(["permissions"], timeoutSeconds: MacOSUIDriver.toolTimeoutSeconds)
         let permissions = try DoctorProbe.parseMacUIPermissions(String(decoding: output, as: UTF8.self))
         let missing = permissions.missingGrantNames
         guard missing.isEmpty else {

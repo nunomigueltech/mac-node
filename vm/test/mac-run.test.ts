@@ -113,6 +113,16 @@ test("sessionStartPassesTargetAppJobAndDeviceWhenGiven", async () => {
   ]);
 });
 
+test("sessionStartPassesTheDriverOnlyWhenGiven", async () => {
+  const { client, calls } = createRecordingClient('{"session_id":"s","state":"starting","target":"mac"}');
+
+  await client.sessionStart({ target: "mac", appJobId: "20260131-140309-a1b2c3", driver: "macui" });
+
+  assert.deepEqual(calls, [
+    { words: ["session-start", "--target", "mac", "--app-job", "20260131-140309-a1b2c3", "--driver", "macui"], timeoutMs: 30_000 },
+  ]);
+});
+
 test("sessionAndSessionEndUseTheirTimeouts", async () => {
   const { client, calls } = createRecordingClient("{}");
 

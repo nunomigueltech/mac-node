@@ -59,7 +59,7 @@ struct UIOutput: Encodable {
     }
 }
 
-/// Acts on the app of one session. `MacUIDriver` and `IOSUIDriver` differ in the tools they call
+/// Acts on the app of one session. `MacOSUIDriver` and `IOSUIDriver` differ in the tools they call
 /// and in what they accept; the rest of an action is the same.
 protocol UIDriver {
     var files: SessionFiles { get }
@@ -89,7 +89,13 @@ extension MacRun {
         let appControl = try makeAppControl()
         switch session.request.target {
         case .mac:
-            var driver = MacUIDriver(appControl: appControl, files: session.files, status: session.status)
+            let commands: any MacAppCommandRunning =
+                session.request.driver == .xctest
+                ? XCTestCommandRunner(
+                    appControl: appControl, client: XCTestDriverClient(requestFile: session.files.xcTestDriverRequestFile))
+                : appControl
+            var driver = MacOSUIDriver(
+                appControl: appControl, files: session.files, commands: commands, status: session.status)
             return try perform(request, with: &driver, in: session)
         case .ios:
             var driver = try IOSUIDriver(appControl: appControl, files: session.files, status: session.status)

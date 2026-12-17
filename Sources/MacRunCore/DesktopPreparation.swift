@@ -35,6 +35,9 @@ struct DesktopPreparation: Sendable {
 
     var readApps: @Sendable () -> [DesktopApp]
     var readSystemDialogs: @Sendable () -> [Frame]
+    /// Whether the process owns a normal window that is on screen now, read from the window list, which needs
+    /// no permission.
+    var hasOnScreenWindow: @Sendable (Int32) -> Bool
     /// How many windows each app owns, hidden apps' windows included; see `readWindowCountsByOwner`.
     var readWindowCounts: @Sendable () -> [String: Int]
     var hideApp: @Sendable (Int32) -> Void
@@ -155,6 +158,7 @@ struct DesktopPreparation: Sendable {
 extension DesktopPreparation {
     static let live = DesktopPreparation(
         readApps: readRunningApps, readSystemDialogs: readOnScreenSystemDialogs,
+        hasOnScreenWindow: { readOwnerPIDsOfNormalWindows(options: .optionOnScreenOnly).contains($0) },
         readWindowCounts: readWindowCountsByOwner,
         // hide() returns false even when it worked, so `hideOtherApps` reads isHidden again instead.
         hideApp: { _ = NSRunningApplication(processIdentifier: $0)?.hide() },

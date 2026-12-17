@@ -8,7 +8,7 @@ let package = Package(
         .library(name: "XCDriverCore", targets: ["XCDriverCore"])
     ],
     targets: [
-        .target(name: "MacRunCore", dependencies: ["UICore"]),
+        .target(name: "MacRunCore", dependencies: ["UICore", "XCDriverCore"]),
         .executableTarget(name: "mac-run", dependencies: ["MacRunCore"]),
         .testTarget(name: "MacRunCoreTests", dependencies: ["MacRunCore"]),
         .target(name: "DispatchCore", dependencies: ["MacRunCore"]),

@@ -1,0 +1,105 @@
+import Foundation
+
+/// The `.xctestrun` that `scripts/build-xcdriver.sh` produced on the Mac (Xcode 27), with the environment
+/// variables that do not matter here left out.
+let recordedXCTestRunTemplate = Data(
+    #"""
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>MacNodeXCDriverUITests</key>
+	<dict>
+		<key>BlueprintName</key>
+		<string>MacNodeXCDriverUITests</string>
+		<key>BlueprintProviderName</key>
+		<string>MacNodeXCDriver</string>
+		<key>BlueprintProviderRelativePath</key>
+		<string>MacNodeXCDriver.xcodeproj</string>
+		<key>BundleIdentifiersForCrashReportEmphasis</key>
+		<array>
+			<string>com.mac-node.xcdriver</string>
+			<string>com.mac-node.xcdriver.host</string>
+		</array>
+		<key>CommandLineArguments</key>
+		<array/>
+		<key>DefaultTestExecutionTimeAllowance</key>
+		<integer>600</integer>
+		<key>DiagnosticCollectionPolicy</key>
+		<integer>1</integer>
+		<key>IsMemoryTaggingAddressSanitizerEnabled</key>
+		<false/>
+		<key>IsUITestBundle</key>
+		<true/>
+		<key>IsXCTRunnerHostedTestBundle</key>
+		<true/>
+		<key>PreferredScreenCaptureFormat</key>
+		<string>screenRecording</string>
+		<key>ProcessNamesForCrashReportCollection</key>
+		<array>
+			<string>MacNodeXCDriverHost</string>
+			<string>MacNodeXCDriverUITests-Runner</string>
+		</array>
+		<key>ProductModuleName</key>
+		<string>MacNodeXCDriverUITests</string>
+		<key>RunOrder</key>
+		<integer>0</integer>
+		<key>SystemAttachmentLifetime</key>
+		<string>deleteOnSuccess</string>
+		<key>TestBundlePath</key>
+		<string>__TESTHOST__/Contents/PlugIns/MacNodeXCDriverUITests.xctest</string>
+		<key>TestHostBundleIdentifier</key>
+		<string>com.mac-node.xcdriver.xctrunner</string>
+		<key>TestHostPath</key>
+		<string>__TESTROOT__/Release/MacNodeXCDriverUITests-Runner.app</string>
+		<key>TestInteropMode</key>
+		<string>complete</string>
+		<key>TestLanguage</key>
+		<string></string>
+		<key>TestRegion</key>
+		<string></string>
+		<key>TestTimeoutsEnabled</key>
+		<false/>
+		<key>TestingEnvironmentVariables</key>
+		<dict>
+			<key>DYLD_FRAMEWORK_PATH</key>
+			<string>__TESTROOT__/Release:__TESTROOT__/Release/PackageFrameworks:__SHAREDFRAMEWORKS__:__PLATFORMS__/MacOSX.platform/Developer/Library/Frameworks</string>
+			<key>DYLD_INSERT_LIBRARIES</key>
+			<string>__DEVELOPERUSRLIB__/libMainThreadChecker.dylib</string>
+			<key>DYLD_LIBRARY_PATH</key>
+			<string>__TESTROOT__/Release:__PLATFORMS__/MacOSX.platform/Developer/usr/lib</string>
+			<key>XCODE_SCHEME_NAME</key>
+			<string>MacNodeXCDriver</string>
+			<key>__XCODE_BUILT_PRODUCTS_DIR_PATHS</key>
+			<string>__TESTROOT__/Release</string>
+			<key>__XPC_DYLD_FRAMEWORK_PATH</key>
+			<string>__TESTROOT__/Release</string>
+			<key>__XPC_DYLD_LIBRARY_PATH</key>
+			<string>__TESTROOT__/Release</string>
+		</dict>
+		<key>ToolchainsSettingValue</key>
+		<array/>
+		<key>UITargetAppCommandLineArguments</key>
+		<array/>
+		<key>UITargetAppPath</key>
+		<string>__TESTROOT__/Release/MacNodeXCDriverHost.app</string>
+		<key>UITargetAppPerformanceAntipatternCheckerEnabled</key>
+		<true/>
+		<key>UserAttachmentLifetime</key>
+		<string>deleteOnSuccess</string>
+	</dict>
+	<key>__xctestrun_metadata__</key>
+	<dict>
+		<key>ContainerInfo</key>
+		<dict>
+			<key>ContainerName</key>
+			<string>MacNodeXCDriver</string>
+			<key>SchemeName</key>
+			<string>MacNodeXCDriver</string>
+		</dict>
+		<key>FormatVersion</key>
+		<integer>1</integer>
+	</dict>
+</dict>
+</plist>
+"""#.utf8)

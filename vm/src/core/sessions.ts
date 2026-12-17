@@ -2,6 +2,7 @@ import { InvalidInputError, MacNodeError, MacUnreachableError } from "./errors.t
 import { requireJobId, requireSessionId } from "./ids.ts";
 import { retryWhileMacUnreachable, type MacNode } from "./jobs.ts";
 import type {
+  SessionDriver,
   SessionStateResult,
   SessionTarget,
   UiAction,
@@ -23,6 +24,7 @@ export interface StartSessionRequest {
   target: SessionTarget;
   appJobId: string;
   device?: string;
+  driver?: SessionDriver;
 }
 
 /** The session state after a start, with the first screenshot when the session became active in time. */
@@ -30,6 +32,7 @@ export interface StartedSession {
   session_id: string;
   state: SessionStateResult["state"];
   target: SessionTarget;
+  driver?: SessionDriver;
   message: string;
   ends_at?: string;
   end_reason?: SessionStateResult["end_reason"];
@@ -145,6 +148,7 @@ function describeStart(session: SessionStateResult): StartedSession {
     session_id: session.session_id,
     state: session.state,
     target: session.target,
+    driver: session.driver,
     message,
     ends_at: session.ends_at,
     end_reason: session.end_reason,
