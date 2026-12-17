@@ -1,0 +1,87 @@
+import Foundation
+import UICore
+
+/// The names `mac-run` and the driver agree on: the files in the driver's folder and the environment variables the
+/// driver is started with.
+public enum DriverWire {
+    public static let requestFileName = "request.json"
+    public static let stopFileName = "stop"
+    public static let directoryVariable = "MACNODE_XCDRIVER_DIR"
+    public static let maxSecondsVariable = "MACNODE_XCDRIVER_MAX_SECONDS"
+}
+
+/// What the driver is asked: to answer `hello`, or to run one command of macui's own argument list, the command's
+/// name first, then the target options and the command's options, as `macui` takes them.
+public enum DriverCommand: Equatable, Codable, Sendable {
+    case hello
+    case macui(arguments: [String])
+}
+
+/// Written by `mac-run` to `<dir>/request.json` (`DriverWire.requestFileName`). The driver answers on `127.0.0.1:<port>`, sending `token` first.
+public struct DriverRequest: Equatable, Codable, Sendable {
+    public var id: String
+    public var port: UInt16
+    public var token: String
+    public var command: DriverCommand
+
+    public init(id: String, port: UInt16, token: String, command: DriverCommand) {
+        self.id = id
+        self.port = port
+        self.token = token
+        self.command = command
+    }
+}
+
+/// `exitCode` is the exit code `macui` would give: 0 on success, 64, 65, 77, or 70 for a failure of the driver itself.
+public struct DriverResponse: Equatable, Codable, Sendable {
+    public var id: String
+    public var exitCode: Int32
+    public var message: String?
+    /// The frontmost window's frame in screen points.
+    public var window: Frame?
+    public var tree: [AccessibilityNode]?
+    public var pngBase64: String?
+
+    public init(
+        id: String, exitCode: Int32 = 0, message: String? = nil, window: Frame? = nil,
+        tree: [AccessibilityNode]? = nil, pngBase64: String? = nil
+    ) {
+        self.id = id
+        self.exitCode = exitCode
+        self.message = message
+        self.window = window
+        self.tree = tree
+        self.pngBase64 = pngBase64
+    }
+
+    /// The response for an error thrown while serving request `id`.
+    public init(id: String, error: Error) {
+        let macUIError = error as? MacUIError ?? .internalFailure("\(error)")
+        self.init(id: id, exitCode: macUIError.exitCode, message: macUIError.description)
+    }
+}
+
+/// JSON of the request and response: snake_case keys, sorted when encoding.
+public enum DriverJSON {
+    public static func encode(_ response: DriverResponse) throws -> Data {
+        try UICoreJSON.encode(response)
+    }
+
+    public static func encode(_ request: DriverRequest) throws -> Data {
+        try UICoreJSON.encode(request)
+    }
+
+    public static func decodeRequest(from data: Data) throws -> DriverRequest {
+        try makeDecoder().decode(DriverRequest.self, from: data)
+    }
+
+    public static func decodeResponse(from data: Data) throws -> DriverResponse {
+        try makeDecoder().decode(DriverResponse.self, from: data)
+    }
+
+    private static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return decoder
+    }
+}
