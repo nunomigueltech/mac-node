@@ -5,8 +5,9 @@
 #   sudo install/mac.sh authorize-key      make builder's VM key run only mac-node-dispatch
 #   sudo install/mac.sh authorize-runner   let the GitHub runners reach mac-run over ssh to localhost (CI only; once per Mac)
 #
-# Install changes: /usr/local/libexec/mac-node/ (root-owned copy of dist/mac), the symlinks
-# /usr/local/bin/{mac-run,mac-node-dispatch,macui}, and any missing folders under /Volumes/Build.
+# Install changes: /usr/local/libexec/mac-node/ (root-owned copy of dist/mac, with AXe/ and the XCTest session
+# driver in xcdriver/), the symlinks /usr/local/bin/{mac-run,mac-node-dispatch,macui}, and any missing folders under
+# /Volumes/Build.
 # authorize-key and authorize-runner change the key file that sshd reads for builder: /Users/builder/.ssh/authorized_keys
 # as builder, or a root-owned file (such as /etc/ssh/authorized_keys/builder) as root. authorize-runner also changes the
 # runner's key, known_hosts and config files in /Users/builder/.ssh, as builder.
@@ -18,6 +19,7 @@ export PATH LC_ALL
 
 bin_dir=/usr/local/bin
 programs="mac-run mac-node-dispatch macui"
+xcdriver_runner_app=Release/MacNodeXCDriverUITests-Runner.app
 build_volume=/Volumes/Build
 test_folders="workspaces locks ci jobs sessions packages"
 builder_home=/Users/builder
@@ -83,6 +85,8 @@ install_build() {
     done
     [ -f "$built_dir/AXe/axe" ] && [ -d "$built_dir/AXe/Frameworks" ] ||
         fail "$built_dir/AXe lacks axe or Frameworks/; run make dist as $SUDO_USER first"
+    [ -f "$built_dir/xcdriver/MacNodeXCDriver.xctestrun" ] && [ -d "$built_dir/xcdriver/$xcdriver_runner_app" ] ||
+        fail "$built_dir/xcdriver lacks MacNodeXCDriver.xctestrun or $xcdriver_runner_app; run make dist as $SUDO_USER first"
     [ -d "$build_volume" ] || fail "$build_volume is not mounted"
 
     refuse_unless_root_only /usr/local
@@ -122,10 +126,11 @@ print_macui_signature() {
 print_after_install() {
     echo
     echo "After this install:"
+    echo "  The XCTest driver ($install_dir/xcdriver, the default for macOS UI sessions) needs no privacy grant."
     case "$macui_signature" in
         *Signature=adhoc*)
             cat <<EOF
-  After every install of mac-node (macui is ad-hoc signed, so macOS ties its grants to the exact build):
+  Only if you use driver: macui sessions, after every install of mac-node (macui is ad-hoc signed, so macOS ties its grants to the exact build):
   in System Settings › Privacy & Security, under Accessibility and under Screen Recording, remove the old macui
   entry first (a stale entry for the same path silently does nothing), then add $install_dir/macui again;
   at macui's first screen capture answer Allow once on the alert "… is requesting to bypass the system private window picker …".
@@ -133,7 +138,7 @@ print_after_install() {
 EOF
             ;;
         *)
-            echo "  macui is signed with an identity, so its grants carry over as long as the same identity and identifier are used."
+            echo "  Only if you use driver: macui sessions: macui is signed with an identity, so its grants carry over as long as the same identity and identifier are used."
             ;;
     esac
 }
@@ -142,7 +147,9 @@ print_next_steps() {
     cat <<EOF
 
 Next steps for the owner:
-  1. Approve macui as described under "After this install:" above (with an identity signature only the first time).
+  1. Only if you use driver: macui sessions, approve macui as described under "After this install:" above (with an
+     identity signature only the first time). The default XCTest driver in $install_dir/xcdriver is ad-hoc signed and
+     needs no privacy grant.
   2. Create the golden simulators, as builder at the console (after the device set was moved):
      /usr/local/bin/mac-run sims-setup
   3. Make builder's key run only the dispatcher: sudo install/mac.sh authorize-key
