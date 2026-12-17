@@ -52,7 +52,7 @@ struct DispatchPolicyTests {
     @Test func handsRsyncServerToRrsyncRestrictedToWorkspaces() {
         let decision = policy.decide(originalCommand: "rsync --server -logDtpre.iLsfxCIvu . ws1/src/")
 
-        #expect(decision == .execute(executablePath: "/opt/test-bin/rrsync", arguments: ["rrsync", "/srv/workspaces"]))
+        #expect(decision == .execute(executablePath: "/opt/test-bin/rrsync", arguments: ["rrsync", "-no-lock", "/srv/workspaces"]))
     }
 
     @Test func alwaysRunsRrsyncFromTheExecutableDirectory() {
@@ -61,7 +61,7 @@ struct DispatchPolicyTests {
         #expect(otherPolicy.decide(originalCommand: "rsync --server . ws1/")
             == .execute(
                 executablePath: "/elsewhere/rrsync",
-                arguments: ["rrsync", MacTestPaths.production.workspacesDirectory.path]
+                arguments: ["rrsync", "-no-lock", MacTestPaths.production.workspacesDirectory.path]
             ))
     }
 

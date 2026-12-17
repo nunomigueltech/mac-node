@@ -72,7 +72,7 @@ public struct DispatchPolicy {
         }
         return .execute(
             executablePath: executableDirectory.appending(path: "rrsync").path,
-            arguments: ["rrsync", workspacesRoot]
+            arguments: ["rrsync", "-no-lock", workspacesRoot]
         )
     }
 }
