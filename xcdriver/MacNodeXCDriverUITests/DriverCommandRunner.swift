@@ -169,9 +169,10 @@ struct DriverCommandRunner {
 
     /// XCUI records a test failure when it acts on an element that does not exist. The session keeps serving
     /// (`continueAfterFailure` is true), but the run would end failed, so existence is checked first.
+    /// `waitForExistence` costs about a second even when the window is already there, so it only runs when `exists` says no.
     private func firstWindow(of app: XCUIApplication) throws -> XCUIElement {
         let window = app.windows.firstMatch
-        guard window.waitForExistence(timeout: Self.windowWaitSeconds) else {
+        guard window.exists || window.waitForExistence(timeout: Self.windowWaitSeconds) else {
             throw MacUIError.internalFailure("XCUITest cannot see a window of \(expected.displayName) (process \(expected.pid))")
         }
         return window
