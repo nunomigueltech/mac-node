@@ -52,7 +52,7 @@ Job runners and session keepers are started from the SSH session as their own se
 4. It runs `rsync -a --delete` into `<id>/src/`, skipping `.git`, secrets and build output (see Security notes). `rrsync` accepts only paths under the workspaces folder.
 5. It runs `mac-run submit --workspace <id> --action test ...`. The Mac creates `jobs/<job-id>/` (`request.json`, `status.json`, `log.txt`), starts `mac-run run-job <job-id>` detached and answers at once. `mac_test` returns the `job_id` with state `queued`.
 6. The runner takes the workspace lock, then the `build` lock, and runs `xcodebuild build-for-testing`. It releases `build` and takes `mac-desktop` (macOS) or a free `sim-slot` (iOS). On macOS UI runs it first copies the test products to a stage on the Mac's internal disk and runs them from there, because a runner built on the external volume hangs on a privacy prompt. It then runs the tests with `test-without-building`; on macOS UI runs it first stops any app left running from the stage (leftovers of earlier runs and sessions), fails the job if a system dialog is on screen (it never clicks it) and hides the other apps on the desktop (it never quits those). After the tests it stops the app they left running and adds a `warnings` line to the summary for each app that has more windows open than before (`Windows left open by the tests: Finder +2`); it never closes them. macOS test builds omit debug symbols so a failing test does not make the runner read the external volume. On iOS it first checks out a throwaway copy of a golden simulator, and it deletes the copy before releasing the slot. Progress goes to `status.json` and `log.txt`.
-7. The agent calls `mac_job`, which runs `mac-run job <job-id> --wait-seconds N --log-offset M` and returns the state and the new log lines. `mac_job` waits at most 40 seconds per call.
+7. The agent calls `mac_job`, which runs `mac-run job <job-id> --wait-seconds N --log-offset M` and returns the state and, only when `include_log` is true, the new log lines. `mac_job` waits at most 40 seconds per call.
 8. The runner writes the summary and attachments to `workspaces/<id>/results/<job-id>/`, then `result.json` and a terminal state.
 9. The agent calls `mac_results`. It runs `mac-run results <job-id>`, then rsyncs the results folder (without `*.xcresult`) to `~/screenshots/mac-test/<workspace-id>/<job-id>/` on the VM and returns the summary, the failures and the local paths of the screenshots.
 
@@ -154,7 +154,7 @@ Finally, as `paseo` on the VM: `mac-test doctor`.
 | `mac_status` | Is the Mac reachable, who holds each resource, queue, free disk, internal disk and test stages, Xcode version, Wi-Fi, memory pressure |
 | `mac_build` | `path`, `platform` (`macos`, `ios-sim`), optional `scheme`, `device`. Syncs, queues a build, returns `job_id` |
 | `mac_test` | As `mac_build`, plus `kind` (`package`, `unit`, `ui`, `all`) and optional `only` and `test_timeout_seconds` (1 to 600, default 300: the time limit of each UI test; `ui` and `all` only) |
-| `mac_job` | `job_id`, `wait_seconds` (0 to 60): state and new log lines |
+| `mac_job` | `job_id`, `wait_seconds` (0 to 60), `include_log` (default false): state, message, outcome and timestamps; the new log lines only with `include_log` |
 | `mac_results` | Summary, failures with file and line, failure screenshots, warnings (such as windows a UI test left open) |
 | `mac_cancel` | Stops a job |
 | `mac_gc` | The regular cleanup; `dry_run` defaults to true |

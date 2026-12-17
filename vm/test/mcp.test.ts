@@ -170,14 +170,40 @@ describe("mac-node-mcp server", () => {
     assert.deepEqual(output, { reachable: false, reason: unreachableMessage });
   });
 
-  it("returns job state and log, then unreachable_retrying with the last known state", async () => {
+  it("returnsJobStateWithoutLogByDefaultAskingForOneLogByte", async () => {
     await setMacMode("job");
+    await fs.writeFile(sshWordsFile, "");
+
     const polled = await callTool("mac_job", { job_id: "20260101-000000-abcdef", wait_seconds: 0 });
 
-    
     assert.equal(polled.isError, false);
     assert.equal(polled.output.state, "building");
-    assert.equal(polled.output.log, "a\nb\n");
+    assert.equal(polled.output.message, "Building");
+    assert.equal(polled.output.updated_at, "2026-01-01T00:00:00Z");
+    assert.equal("log" in polled.output, false);
+    assert.equal("log_truncated" in polled.output, false);
+    assert.match(await fs.readFile(sshWordsFile, "utf8"), /'--max-log-bytes' '1'/);
+  });
+
+  it("returnsTheLogSinceTheLastIncludeLogCallAndNotSinceAPollWithoutIt", async () => {
+    await setMacMode("job");
+    await fs.writeFile(sshWordsFile, "");
+    const jobId = "20260101-000000-fedcba";
+
+    await callTool("mac_job", { job_id: jobId, wait_seconds: 0 });
+    const withLog = await callTool("mac_job", { job_id: jobId, wait_seconds: 0, include_log: true });
+    await callTool("mac_job", { job_id: jobId, wait_seconds: 0 });
+    await callTool("mac_job", { job_id: jobId, wait_seconds: 0, include_log: true });
+
+    assert.equal(withLog.output.log, "a\nb\n");
+    assert.equal(withLog.output.log_truncated, false);
+    const offsets = (await fs.readFile(sshWordsFile, "utf8")).match(/'--log-offset' '\d+'/g);
+    assert.deepEqual(offsets, ["'--log-offset' '0'", "'--log-offset' '0'", "'--log-offset' '4'", "'--log-offset' '4'"]);
+  });
+
+  it("returns unreachable_retrying with the last known state", async () => {
+    await setMacMode("job");
+    await callTool("mac_job", { job_id: "20260101-000000-abcdef", wait_seconds: 0 });
 
     await setMacMode("unreachable");
     const retrying = await callTool("mac_job", { job_id: "20260101-000000-abcdef", wait_seconds: 0 });
@@ -185,6 +211,7 @@ describe("mac-node-mcp server", () => {
     assert.equal(retrying.isError, false);
     assert.equal(retrying.output.state, "unreachable_retrying");
     assert.equal(retrying.output.last_known_state, "building");
+    assert.equal("log" in retrying.output, false);
   });
 
   it("runsMacGcAsADryRunByDefaultNamingTheGoneWorkspace", async () => {
