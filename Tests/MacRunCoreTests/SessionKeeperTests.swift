@@ -107,7 +107,7 @@ struct SessionKeeperTests {
         _ = environment.makeKeeper().run(id)
 
         let events = environment.events.events
-        #expect(Array(events.drop { $0 != "macui launch" }.prefix(5)) == ["macui launch", "hide 996", "pause", "activate 4321", "macui tree"])
+        #expect(Array(events.drop { $0 != "macui launch" }.prefix(5)) == ["macui launch", "hide 996", "pause", "activate 4321", "window check 4321"])
         let log = try String(contentsOf: environment.store.files(for: id).log, encoding: .utf8)
         #expect(log.contains("[mac-run] Hid Terminal (pid 996)"))
     }

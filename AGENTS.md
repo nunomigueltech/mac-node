@@ -11,7 +11,7 @@ mac-node lets agents on a Linux VM build, test and drive native macOS and iOS ap
 - `Sources/` and `Tests/`: the Swift package (`mac-run`, `mac-node-dispatch`, `macui` and their cores). It builds and tests only on the Mac.
 - `vm/`: TypeScript that runs on the VM (`vm/src/mcp`, `vm/src/cli`, `vm/src/core`).
 - `install/`: `mac.sh`, `vm.sh`, `common.sh` and the systemd units. `scripts/`: helper scripts. `Makefile`: `make dist`.
-- `agent-skill/`: the skill text agents load. `ci/`: the workflow template for client repos. `fixtures/`: the small app and package used to test the service. `docs/`: the contracts of `mac-run` and `macui`.
+- `agent-skill/`: the skill text agents load. `ci/`: the workflow template for client repos. `fixtures/`: the small app and package used to test the service. `docs/`: the contracts of `mac-run`, `macui` and the XCTest driver.
 
 ## How to check your work
 
@@ -55,6 +55,6 @@ mac-node lets agents on a Linux VM build, test and drive native macOS and iOS ap
 
 Follow the `pr-authoring` skill. When behaviour changes, update the docs in the same PR:
 
-- `docs/mac-run.md` is the contract the VM client is built from; `docs/macui.md` is the contract of `macui`.
+- `docs/mac-run.md` is the contract the VM client is built from; `docs/macui.md` is the contract of `macui`; `docs/xcdriver.md` is the contract of the XCTest session driver.
 - `README.md`, where it describes what changed.
 - `agent-skill/mac-node/SKILL.md`, when what agents may do changes.

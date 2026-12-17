@@ -1,18 +1,23 @@
 import Foundation
 import UICore
+import XCDriverCore
 
-/// Acts on the app of a macOS session through `macui`, which refuses anything outside that app.
-/// The pid, bundle id and app path come from the session's state, never from the client.
-struct MacUIDriver: UIDriver {
+/// Acts on the app of a macOS session. The app's lifecycle, the geometry of screenshots and the waiting are
+/// the same for both drivers; `commands` runs the commands on the app, through the XCTest driver or `macui`,
+/// and both refuse anything outside that app. The pid, bundle id and app path come from the session's state,
+/// never from the client.
+struct MacOSUIDriver: UIDriver {
     static let toolTimeoutSeconds: TimeInterval = 20
 
     let appControl: AppControl
     let files: SessionFiles
+    let commands: any MacAppCommandRunning
     private(set) var status: SessionStatus
 
-    init(appControl: AppControl, files: SessionFiles, status: SessionStatus) {
+    init(appControl: AppControl, files: SessionFiles, commands: any MacAppCommandRunning, status: SessionStatus) {
         self.appControl = appControl
         self.files = files
+        self.commands = commands
         self.status = status
     }
 
@@ -27,17 +32,16 @@ struct MacUIDriver: UIDriver {
         case .tap(let target): try tap(target)
         case .type(let text): try type(text)
         case .key(let key, let modifiers):
-            let modifierOptions = modifiers.flatMap { ["--modifier", $0.rawValue] }
-            try runTargetCommand("key", ["--key", key.name] + modifierOptions)
+            try run("key", ["--key", key.name] + modifiers.flatMap { ["--modifier", $0.rawValue] })
         case .scroll(let direction, let amount, let pixel): try scroll(direction, amount: amount, at: pixel)
         case .waitFor(let query, let timeoutSeconds, let toBeGone):
             try waitForElement(query, toBeGone: toBeGone, timeoutSeconds: timeoutSeconds) {
-                try readTree(maxDepth: nil).tree
+                try readTree(maxDepth: nil).tree ?? []
             }
         case .menuSelect(let items):
-            try runTargetCommand("menu", items.flatMap { ["--item", $0] })
+            try run("menu", items.flatMap { ["--item", $0] })
         case .windowResize(let width, let height):
-            try runTargetCommand("resize", ["--width", String(width), "--height", String(height)])
+            try run("resize", ["--width", String(width), "--height", String(height)])
         case .swipe, .openURL, .setLocation, .push, .grant, .device, .appearance:
             preconditionFailure("\(operation) is not supported on macOS and was refused before the driver")
         }
@@ -86,28 +90,27 @@ struct MacUIDriver: UIDriver {
 
     private func tap(_ target: UITarget) throws {
         switch target {
-        case .element(.identifier(let identifier)): try runTargetCommand("press", ["--id", identifier])
-        case .element(.label(let label)): try runTargetCommand("press", ["--label", label])
+        case .element(.identifier(let identifier)): try run("press", ["--id", identifier])
+        case .element(.label(let label)): try run("press", ["--label", label])
         case .pixel(let point): try click(at: point)
         }
     }
 
     private func click(at pixel: PixelPoint) throws {
         let point = try windowPoint(of: pixel)
-        try runTargetCommand("click", ["--x", String(point.x), "--y", String(point.y)])
+        try run("click", ["--x", String(point.x), "--y", String(point.y)])
     }
 
     private func scroll(_ direction: ScrollDirection, amount: Int, at pixel: PixelPoint?) throws {
-        var options = ["--direction", direction.rawValue, "--amount", String(amount)]
-        if let pixel {
-            let point = try windowPoint(of: pixel)
-            options += ["--x", String(point.x), "--y", String(point.y)]
-        }
-        try runTargetCommand("scroll", options)
+        let point = try pixel.map { try windowPoint(of: $0) }
+        let pointOptions = point.map { ["--x", String($0.x), "--y", String($0.y)] } ?? []
+        try run("scroll", ["--direction", direction.rawValue, "--amount", String(amount)] + pointOptions)
     }
 
     private func type(_ text: String) throws {
-        try withTemporaryFile(files.typedText, containing: text) { try runTargetCommand("type", ["--text-file", $0.path]) }
+        try withTemporaryFile(files.typedText, containing: text) {
+            try run("type", ["--text-file", $0.path])
+        }
     }
 
     /// Window-relative whole points, which is what macui's click and scroll take.
@@ -116,47 +119,35 @@ struct MacUIDriver: UIDriver {
         return (Int(point.x.rounded()), Int(point.y.rounded()))
     }
 
-    // MARK: macui
+    // MARK: Commands on the app
 
+    /// Runs the command with the app of the session as its target.
     @discardableResult
-    private func runTargetCommand(_ command: String, _ options: [String]) throws -> Data {
-        let targetOptions = try appControl.macUITargetArguments(for: status.app)
-        return try appControl.runMacUI(
-            [command] + targetOptions + options, timeoutSeconds: Self.toolTimeoutSeconds)
+    private func run(_ command: String, _ options: [String] = []) throws -> MacAppAnswer {
+        try commands.run([command] + (try appControl.macUITargetArguments(for: status.app)) + options)
     }
 
     /// Writes the window's screenshot to `screen.png` and returns the window's size in points.
     private func captureWindow() throws -> Size {
-        let output = try runTargetCommand("capture", ["--output", files.screenshotPNG.path])
-        let captured = try JSONDecoder().decode(CaptureOutput.self, from: output)
-        return Size(width: captured.window.width, height: captured.window.height)
+        guard let window = try run("capture", ["--output", files.screenshotPNG.path]).window else {
+            throw CommandLineError.refused("\(status.app.bundleID) has no window on screen")
+        }
+        return Size(width: window.width, height: window.height)
     }
 
-    private func readTree(maxDepth: Int?) throws -> TreeOutput {
-        let options = maxDepth.map { ["--max-depth", String($0)] } ?? []
-        let output = try runTargetCommand("tree", options)
-        return try JSONDecoder().decode(TreeOutput.self, from: output)
+    private func readTree(maxDepth: Int?) throws -> MacAppAnswer {
+        try run("tree", maxDepth.map { ["--max-depth", String($0)] } ?? [])
     }
 
     /// The tree with its frames made relative to the window and scaled like the window's screenshot.
     private func readTreeInScreenshotPixels(maxDepth: Int?) throws -> UIResult {
-        let output = try readTree(maxDepth: maxDepth)
-        guard let window = output.window else {
+        let answer = try readTree(maxDepth: maxDepth)
+        guard let window = answer.window else {
             throw CommandLineError.refused("\(status.app.bundleID) has no window on screen")
         }
         let geometry = ScreenshotGeometry(pointSize: Size(width: window.width, height: window.height))
         let origin = Point(x: window.x, y: window.y)
-        let tree = output.tree.map { $0.mappingFrames { geometry.pixelFrame(of: $0, origin: origin) } }
+        let tree = (answer.tree ?? []).map { $0.mappingFrames { geometry.pixelFrame(of: $0, origin: origin) } }
         return UIResult(tree: tree, treeScale: geometry.scale)
     }
-}
-
-private struct CaptureOutput: Decodable {
-    let window: Frame
-}
-
-struct TreeOutput: Decodable {
-    /// The frontmost window, which the screenshot shows; absent when the app has none on screen.
-    let window: Frame?
-    let tree: [AccessibilityNode]
 }

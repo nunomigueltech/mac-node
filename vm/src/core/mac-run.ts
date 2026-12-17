@@ -138,6 +138,9 @@ export interface WifiStatus {
 export type MemoryPressure = "normal" | "warning" | "critical";
 
 export type SessionTarget = "mac" | "ios";
+
+/** What carries out the UI actions of a macOS session. */
+export type SessionDriver = "xctest" | "macui";
 export type SessionState = "starting" | "waiting" | "active" | "ending" | "ended";
 export type SessionEndReason = "ended_by_client" | "idle" | "time_limit" | "start_failed" | "keeper_died";
 
@@ -156,6 +159,8 @@ export interface SessionStateResult {
   ends_at?: string;
   end_reason?: SessionEndReason;
   target: SessionTarget;
+  /** Present for macOS sessions. */
+  driver?: SessionDriver;
   resource?: string;
   app: { path: string; bundle_id: string; executable_name: string; pid?: number };
   simulator?: { udid: string; name: string; model: string };
@@ -488,10 +493,18 @@ export function createMacRunClient(run: RunMacRun) {
       );
     },
 
-    sessionStart({ target, appJobId, device }: { target: SessionTarget; appJobId: string; device?: string }) {
+    sessionStart({ target, appJobId, device, driver }: {
+      target: SessionTarget;
+      appJobId: string;
+      device?: string;
+      driver?: SessionDriver;
+    }) {
       const args = ["--target", target, "--app-job", appJobId];
       if (device !== undefined) {
         args.push("--device", device);
+      }
+      if (driver !== undefined) {
+        args.push("--driver", driver);
       }
       return call<SessionStartResult>("session-start", args, sessionStartTimeoutMs);
     },

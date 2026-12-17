@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import UICore
+import XCDriverCore
 
 @testable import MacRunCore
 
@@ -151,7 +152,7 @@ private final class UIScenario: @unchecked Sendable {
     let id: SessionID
     private let keeperLock: HeldLock
 
-    init(target: SessionTarget) throws {
+    init(target: SessionTarget, driver: SessionDriver = .macui) throws {
         let environment = try SessionTestEnvironment()
         self.environment = environment
         let tools = ScriptedUITools(base: environment.tools)
@@ -165,7 +166,7 @@ private final class UIScenario: @unchecked Sendable {
             readWifiStatus: { nil }, readMemoryPressure: { nil },
             simulatorPoolConfiguration: environment.poolConfiguration, tools: tools,
             desktop: environment.desktop.preparation)
-        id = try environment.createSession(target: target)
+        id = try environment.createSession(target: target, driver: driver)
         keeperLock = try #require(try LockAcquisition.tryAcquire(environment.store.sessionLock(for: id), holder: nil))
 
         var status = try environment.store.readStoredStatus(id)
@@ -180,6 +181,9 @@ private final class UIScenario: @unchecked Sendable {
         }
         try environment.store.writeStatus(status, for: id)
         try FileManager.default.createDirectory(at: files.internalDirectory, withIntermediateDirectories: true)
+        if driver == .xctest {
+            try FileManager.default.createDirectory(at: files.xcTestDriverDirectory, withIntermediateDirectories: true)
+        }
     }
 
     deinit { keeperLock.release() }
@@ -209,6 +213,199 @@ private final class UIScenario: @unchecked Sendable {
 
 private func screenshot(of output: [String: Any]) throws -> [String: Any] {
     try #require(output["screenshot"] as? [String: Any])
+}
+
+/// A macOS session whose actions go to the XCTest driver, played by a fake that sees the requests.
+private struct XCTestScenario {
+    let scenario: UIScenario
+    let driver: FakeXCTestDriver
+
+    /// `windowPoints` is the window's size; the driver's capture is a PNG at two pixels per point.
+    init(windowPoints: Size = Size(width: 400, height: 300), answers: [String: DriverResponse] = [:]) throws {
+        let scenario = try UIScenario(target: .mac, driver: .xctest)
+        self.scenario = scenario
+        let pngFolder = scenario.environment.root
+        driver = FakeXCTestDriver(directory: scenario.files.xcTestDriverDirectory) { request in
+            guard case .macui(let arguments) = request.command else { return DriverResponse(id: request.id) }
+            if let answer = arguments.first.flatMap({ answers[$0] }) { return DriverResponse(copying: answer, id: request.id) }
+            switch arguments.first {
+            case "capture":
+                let png = try? writePNG(
+                    width: Int(windowPoints.width) * 2, height: Int(windowPoints.height) * 2, named: "driver.png", in: pngFolder)
+                return DriverResponse(
+                    id: request.id, window: Frame(x: 10, y: 20, width: windowPoints.width, height: windowPoints.height),
+                    pngBase64: png.flatMap { try? Data(contentsOf: $0) }?.base64EncodedString())
+            case "tree":
+                let button = AccessibilityNode(role: "AXButton", identifier: "save", label: "Save", frame: Frame(x: 1, y: 2, width: 3, height: 4))
+                let root = AccessibilityNode(role: "AXWindow", frame: Frame(x: 10, y: 20, width: windowPoints.width, height: windowPoints.height), children: [button])
+                return DriverResponse(id: request.id, window: root.frame, tree: [root])
+            default:
+                return DriverResponse(id: request.id)
+            }
+        }
+        driver.start()
+    }
+
+    /// The argument lists of the requests, which are `macui`'s own.
+    var commands: [[String]] {
+        driver.requests.compactMap {
+            guard case .macui(let arguments) = $0.command else { return nil }
+            return arguments
+        }
+    }
+
+    /// Every command but `capture`, as its name and its own options without the target options.
+    var actionsWithoutTargetOptions: [[String]] {
+        commands.filter { $0.first != "capture" }.map { [$0[0]] + $0.dropFirst(7) }
+    }
+
+    /// `--pid --bundle-id --app-path`, which come from the session's state.
+    static let targetOptions = ["--pid", "4321", "--bundle-id", "dev.macnode.fixture", "--app-path", sessionTestApp.path]
+}
+
+extension DriverResponse {
+    fileprivate init(copying answer: DriverResponse, id: String) {
+        self = answer
+        self.id = id
+    }
+}
+
+struct XCTestUIActionTests {
+    @Test func screenshotScalesTheTwoPixelCaptureToOnePixelPerPoint() throws {
+        let fixture = try XCTestScenario()
+        defer { fixture.driver.stop() }
+
+        let output = try fixture.scenario.ui("screenshot")
+
+        let image = try screenshot(of: output)
+        #expect(image["width"] as? Int == 400)
+        #expect(image["height"] as? Int == 300)
+        #expect(image["scale"] as? Double == 1)
+        let encoded = try #require(image["data"] as? String)
+        let jpeg = try #require(Data(base64Encoded: encoded))
+        #expect(try readPixelSize(ofJPEG: jpeg) == (400, 300))
+        #expect(fixture.scenario.tools.calls("capture").isEmpty)
+        #expect(fixture.commands == [["capture"] + XCTestScenario.targetOptions + ["--output", fixture.scenario.files.screenshotPNG.path]])
+    }
+
+    @Test func capsALargeWindowsScreenshotAtTheLongEdgeLimit() throws {
+        let fixture = try XCTestScenario(windowPoints: Size(width: 2560, height: 1440))
+        defer { fixture.driver.stop() }
+
+        let image = try screenshot(of: try fixture.scenario.ui("screenshot"))
+
+        #expect(image["width"] as? Int == 1280)
+        #expect(image["height"] as? Int == 720)
+        #expect(image["scale"] as? Double == 0.5)
+    }
+
+    @Test func sendsMacUIsArgumentListWithTheAppOfTheSessionAndNothingTheClientCanChoose() throws {
+        let fixture = try XCTestScenario()
+        defer { fixture.driver.stop() }
+
+        try fixture.scenario.ui("tap", ["--id", "save"])
+        try fixture.scenario.ui("tap", ["--label", "Save changes"])
+
+        let presses = fixture.commands.filter { $0.first == "press" }
+        #expect(presses == [
+            ["press"] + XCTestScenario.targetOptions + ["--id", "save"],
+            ["press"] + XCTestScenario.targetOptions + ["--label", "Save changes"],
+        ])
+    }
+
+    @Test func clicksAtWindowPointsConvertedFromScreenshotPixels() throws {
+        let fixture = try XCTestScenario(windowPoints: Size(width: 2000, height: 1000))  // Screenshots are at scale 0.64.
+        defer { fixture.driver.stop() }
+
+        try fixture.scenario.ui("tap", ["--x", "640", "--y", "320"])
+
+        #expect(fixture.commands.contains(["click"] + XCTestScenario.targetOptions + ["--x", "1000", "--y", "500"]))
+    }
+
+    @Test func readsTheTreeInScreenshotPixelsRelativeToTheWindow() throws {
+        let fixture = try XCTestScenario(windowPoints: Size(width: 2000, height: 1000))
+        defer { fixture.driver.stop() }
+
+        let output = try fixture.scenario.ui("tree")
+
+        #expect(output["scale"] as? Double == 0.64)
+        #expect(output["coordinate_space"] as? String == "screenshot_pixels")
+        let root = try #require((output["tree"] as? [[String: Any]])?.first)
+        let button = try #require((root["children"] as? [[String: Any]])?.first)
+        let frame = try #require(button["frame"] as? [String: Double])
+        #expect(frame["x"] == (1 - 10) * 0.64)
+        #expect(frame["y"] == (2 - 20) * 0.64)
+    }
+
+    @Test func pointsTheDriverAtTheTextFileAndRemovesItAgain() throws {
+        let fixture = try XCTestScenario()
+        defer { fixture.driver.stop() }
+
+        try fixture.scenario.ui("type", ["--text", "--home=/ -x"])
+
+        #expect(fixture.commands.first == ["type"] + XCTestScenario.targetOptions + ["--text-file", fixture.scenario.files.typedText.path])
+        #expect(!FileManager.default.fileExists(atPath: fixture.scenario.files.typedText.path))
+        #expect(!FileManager.default.fileExists(atPath: fixture.scenario.files.xcTestDriverRequestFile.path))
+        #expect(fixture.scenario.tools.calls("type").isEmpty)
+    }
+
+    @Test func writesTheCapturedPNGToTheOutputPath() throws {
+        let fixture = try XCTestScenario()
+        defer { fixture.driver.stop() }
+
+        try fixture.scenario.ui("screenshot")
+
+        let png = try Data(contentsOf: fixture.scenario.files.screenshotPNG)
+        #expect(png.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+    }
+
+    @Test func passesKeysScrollsMenusAndResizesAsMacUIArgumentLists() throws {
+        let fixture = try XCTestScenario()
+        defer { fixture.driver.stop() }
+
+        try fixture.scenario.ui("key", ["--key", "a", "--modifier", "cmd"])
+        try fixture.scenario.ui("scroll", ["--direction", "down", "--amount", "3"])
+        try fixture.scenario.ui("menu-select", ["--item", "Spike", "--item", "Say Hello"])
+        try fixture.scenario.ui("window-resize", ["--width", "1000", "--height", "600"])
+
+        #expect(fixture.actionsWithoutTargetOptions == [
+            ["key", "--key", "a", "--modifier", "cmd"], ["scroll", "--direction", "down", "--amount", "3"],
+            ["menu", "--item", "Spike", "--item", "Say Hello"], ["resize", "--width", "1000", "--height", "600"],
+        ])
+    }
+
+    @Test(arguments: [(Int32(65), false), (77, false), (70, true), (64, true), (69, true)])
+    func turnsTheDriversExitCodeIntoMacUIsAndAdvisesMacUIOnlyForADriverFailure(exitCode: Int32, advises: Bool) throws {
+        let fixture = try XCTestScenario(answers: ["press": DriverResponse(id: "", exitCode: exitCode, message: "because")])
+        defer { fixture.driver.stop() }
+
+        let error = fixture.scenario.uiFailure("tap", ["--id", "save"])
+
+        #expect(error?.exitCode == (advises ? 70 : exitCode))
+        #expect(error?.description.hasPrefix("because") == true)
+        #expect(error?.description.contains("driver \"macui\"") == advises)
+        #expect(error?.description.contains("macui failed") == false)
+    }
+
+    @Test func aDriverFailureWithoutAMessageIsTheAdviceAlone() throws {
+        let fixture = try XCTestScenario(answers: ["press": DriverResponse(id: "", exitCode: 70)])
+        defer { fixture.driver.stop() }
+
+        let error = fixture.scenario.uiFailure("tap", ["--id", "save"])
+
+        #expect(error?.exitCode == 70)
+        #expect(error?.description == XCTestDriverClient.fallbackAdvice)
+    }
+
+    @Test func aRefusalNamesTheWindowInFrontWithoutRunningAnythingElse() throws {
+        let message = "Point (50, 60) lands on Finder's window"
+        let fixture = try XCTestScenario(answers: ["click": DriverResponse(id: "", exitCode: 77, message: message)])
+        defer { fixture.driver.stop() }
+
+        let error = fixture.scenario.uiFailure("tap", ["--x", "50", "--y", "60"])
+
+        #expect(error == .refused(message))
+    }
 }
 
 struct MacUIActionTests {

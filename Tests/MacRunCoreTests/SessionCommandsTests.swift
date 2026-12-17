@@ -29,7 +29,21 @@ struct SessionCommandParsingTests {
         let command = try parse(["session-start", "--target", "mac", "--app-job", appJobText])
 
         let appJob = try #require(JobID(validating: appJobText))
-        #expect(command == .sessionStart(SessionStartRequest(target: .mac, appJob: appJob, device: nil, client: .agent)))
+        #expect(command == .sessionStart(SessionStartRequest(target: .mac, appJob: appJob, device: nil, driver: .xctest, client: .agent)))
+    }
+
+    @Test(arguments: [SessionDriver.xctest, .macui])
+    func parsesTheDriverOfAMacSession(driver: SessionDriver) throws {
+        let command = try parse(["session-start", "--target", "mac", "--app-job", appJobText, "--driver", driver.rawValue])
+
+        let appJob = try #require(JobID(validating: appJobText))
+        #expect(command == .sessionStart(SessionStartRequest(target: .mac, appJob: appJob, device: nil, driver: driver, client: .agent)))
+    }
+
+    @Test func sessionStartRejectsADriverForIOSAndUnknownDrivers() {
+        #expect(failureExitCode(["session-start", "--target", "ios", "--app-job", appJobText, "--driver", "macui"]) == 65)
+        #expect(failureExitCode(["session-start", "--target", "ios", "--app-job", appJobText, "--driver", "xctest"]) == 65)
+        #expect(failureExitCode(["session-start", "--target", "mac", "--app-job", appJobText, "--driver", "robot"]) == 65)
     }
 
     @Test func parsesAnIOSSessionStartWithDeviceAndClient() throws {
@@ -37,7 +51,7 @@ struct SessionCommandParsingTests {
             ["session-start", "--target", "ios", "--app-job", appJobText, "--device", "iPhone 17", "--client", "ci"])
 
         let appJob = try #require(JobID(validating: appJobText))
-        #expect(command == .sessionStart(SessionStartRequest(target: .ios, appJob: appJob, device: "iPhone 17", client: .ci)))
+        #expect(command == .sessionStart(SessionStartRequest(target: .ios, appJob: appJob, device: "iPhone 17", driver: nil, client: .ci)))
     }
 
     @Test func sessionStartNeedsATargetAndAnAppJob() {
@@ -232,6 +246,29 @@ struct SessionStartCommandTests {
         let request = try fixture.environment.store.readRequest(id)
         #expect(request.appJobID == job.rawValue)
         #expect(request.client == .agent)
+        #expect(request.driver == .xctest)
+    }
+
+    @Test func startsAMacSessionWithTheMacUIDriverWhenAsked() throws {
+        let fixture = try SessionCommandFixture()
+        let job = try fixture.makeJob()
+
+        let output = try fixture.json(["session-start", "--target", "mac", "--app-job", job.rawValue, "--driver", "macui"])
+
+        let idText = try #require(output["session_id"] as? String)
+        let id = try #require(SessionID(validating: idText))
+        #expect(try fixture.environment.store.readRequest(id).driver == .macui)
+        let shown = try fixture.json(["session", id.rawValue])
+        #expect(shown["driver"] as? String == "macui")
+    }
+
+    @Test func aSessionWhoseRequestHasNoDriverShowsNone() throws {
+        let fixture = try SessionCommandFixture()
+        let id = try fixture.environment.createSession(target: .ios, device: "iphone")
+
+        let shown = try fixture.json(["session", id.rawValue])
+
+        #expect(shown["driver"] == nil)
     }
 
     @Test func startsAnIOSSessionWithTheDeviceAndClient() throws {
@@ -605,7 +642,7 @@ struct SessionLauncherTests {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = SessionStore(paths: makeTestPaths(root: root))
-        let request = SessionRequest(target: .mac, appJobID: appJobText, device: nil, client: .agent, submittedAt: now)
+        let request = SessionRequest(target: .mac, appJobID: appJobText, device: nil, driver: .macui, client: .agent, submittedAt: now)
         let id = try store.create(request, app: sessionTestApp, now: now)
         let argumentsFile = root.appending(path: "arguments.txt")
         let script = root.appending(path: "fake-mac-run.sh")
@@ -627,7 +664,7 @@ struct SessionLauncherTests {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = SessionStore(paths: makeTestPaths(root: root))
-        let request = SessionRequest(target: .mac, appJobID: appJobText, device: nil, client: .agent, submittedAt: now)
+        let request = SessionRequest(target: .mac, appJobID: appJobText, device: nil, driver: .macui, client: .agent, submittedAt: now)
         let id = try store.create(request, app: sessionTestApp, now: now)
         try Data(String(getpid()).utf8).write(to: store.files(for: id).keeperPID)
 
@@ -638,7 +675,7 @@ struct SessionLauncherTests {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = SessionStore(paths: makeTestPaths(root: root))
-        let request = SessionRequest(target: .mac, appJobID: appJobText, device: nil, client: .agent, submittedAt: now)
+        let request = SessionRequest(target: .mac, appJobID: appJobText, device: nil, driver: .macui, client: .agent, submittedAt: now)
         let id = try store.create(request, app: sessionTestApp, now: now)
 
         #expect(throws: DetachedProcessError.self) {

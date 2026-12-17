@@ -12,7 +12,7 @@ extension MacRun {
         try makeDeadSessionSweeper().sweepAll()
 
         let request = SessionRequest(
-            target: start.target, appJobID: start.appJob.rawValue, device: start.device, client: start.client,
+            target: start.target, appJobID: start.appJob.rawValue, device: start.device, driver: start.driver, client: start.client,
             submittedAt: clock())
         let sessionApp = SessionApp(path: app.path, bundleID: app.bundleID, executableName: app.executableName)
         let id = try sessionStore.create(request, app: sessionApp, now: clock())
@@ -95,7 +95,7 @@ extension MacRun {
             status = try readStatusKeepingPlace(of: query.id)
             return status.state != initialState || status.state == .ended
         }
-        return makeSessionOutput(query.id, status)
+        return try makeSessionOutput(query.id, status)
     }
 
     /// A session in the line keeps its place while someone asks about it; an active one is not kept alive by `session`.
@@ -105,8 +105,10 @@ extension MacRun {
         return status
     }
 
-    private func makeSessionOutput(_ id: SessionID, _ status: SessionStatus) -> SessionOutput {
-        SessionOutput(id: id, status: status, lastActivityAt: sessionStore.readLastActivity(of: id))
+    private func makeSessionOutput(_ id: SessionID, _ status: SessionStatus) throws -> SessionOutput {
+        SessionOutput(
+            id: id, status: status, driver: try sessionStore.readRequest(id).driver,
+            lastActivityAt: sessionStore.readLastActivity(of: id))
     }
 
     // MARK: session-end
@@ -116,7 +118,7 @@ extension MacRun {
         var status = try sessionStore.readStatus(id, now: clock())
         if status.state == .ended {
             try sweeper.sweep(id)  // A keeper that died leaves its app and its state to be cleaned up.
-            return makeSessionOutput(id, status)
+            return try makeSessionOutput(id, status)
         }
 
         try sessionStore.requestEnd(id)
@@ -126,7 +128,7 @@ extension MacRun {
             status = try sessionStore.readStatus(id, now: clock())
             return status.state == .ended
         }
-        return makeSessionOutput(id, status)
+        return try makeSessionOutput(id, status)
     }
 
     // MARK: run-session
@@ -191,16 +193,20 @@ struct SessionStartOutput: Encodable {
 struct SessionOutput: Encodable {
     let id: SessionID
     let status: SessionStatus
+    /// Present for macOS sessions.
+    let driver: SessionDriver?
     let lastActivityAt: Date
 
-    init(id: SessionID, status: SessionStatus, lastActivityAt: Date?) {
+    init(id: SessionID, status: SessionStatus, driver: SessionDriver?, lastActivityAt: Date?) {
         self.id = id
         self.status = status
+        self.driver = driver
         self.lastActivityAt = lastActivityAt ?? status.startedAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case sessionID = "session_id"
+        case driver
         case lastActivityAt = "last_activity_at"
     }
 
@@ -208,6 +214,7 @@ struct SessionOutput: Encodable {
         try status.encode(to: encoder)
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .sessionID)
+        try container.encodeIfPresent(driver, forKey: .driver)
         try container.encode(lastActivityAt, forKey: .lastActivityAt)
     }
 }

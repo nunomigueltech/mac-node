@@ -87,10 +87,11 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
         target: z.enum(["mac", "ios"]).describe("mac: the app runs on the Mac desktop. ios: it runs in an iOS simulator."),
         app_job_id: z.string().describe("The job_id of a finished mac_build or mac_test job for the same platform (macos for mac, ios-sim for ios)."),
         device: z.string().optional().describe(`${iosOnly} Simulator model, e.g. "iPhone 17"; omit for the default.`),
+        driver: z.enum(["xctest", "macui"]).optional().describe(`${macOnly} xctest (default) needs no privacy grants; macui needs macui's Accessibility and Screen Recording grants.`),
       }),
     },
     respondTo(
-      ({ target, app_job_id: appJobId, device }) => startSession(node, { target, appJobId, device }),
+      ({ target, app_job_id: appJobId, device, driver }) => startSession(node, { target, appJobId, device, driver }),
       presentUiResult,
     ),
   );
@@ -111,7 +112,7 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
   addTool("app_terminate", `Quits the app in the session. ${screenshotNote} ${sessionRules}`,
     {}, () => ({ action: "terminate", options: {} }));
 
-  addTool("app_reset", `Quits the app, erases its data and launches it again from a clean state. ${screenshotNote} ${sessionRules}`,
+  addTool("app_reset", `Quits the app and launches it again with a fresh, empty home directory (on iOS, an erased simulator). On macOS this does not clear the container of a sandboxed app (~/Library/Containers/<bundle id>/Data), where such an app keeps its data; have the app clear its own data, for example on a launch argument. ${screenshotNote} ${sessionRules}`,
     {}, () => ({ action: "reset", options: {} }));
 
   addTool("screenshot", `Takes a screenshot of the app. Works on macOS and iOS sessions. ${sessionRules}`,
