@@ -71,23 +71,26 @@ public struct Doctor: Sendable {
     let paths: MacTestPaths
     let homeDirectory: URL
     let isInteractive: Bool
+    let sshdConfigPath: String
 
     /// With `isInteractive`, the `macui-permissions` check asks macOS to show its permission dialogs.
     public init(
         paths: MacTestPaths = .production,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
-        isInteractive: Bool = false
+        isInteractive: Bool = false,
+        sshdConfigPath: String = "/etc/ssh/sshd_config"
     ) {
         self.paths = paths
         self.homeDirectory = homeDirectory
         self.isInteractive = isInteractive
+        self.sshdConfigPath = sshdConfigPath
     }
 
     public func run() -> DoctorReport {
         DoctorReport(checks: [
             checkMacIP(), checkBuildVolume(), checkFolders(), checkConsoleUser(), checkScreenAwake(),
             checkDisplay(), checkAutomationMode(), checkWifi(), checkXcode(), checkIOSRuntime(),
-            checkSimulators(), checkInstalledTools(), checkMacUIPermissions(), checkXcodeDiskAccess(), checkAuthorizedKey(),
+            checkSimulators(), checkInstalledTools(), checkXCTestDriver(), checkMacUIPermissions(), checkXcodeDiskAccess(), checkAuthorizedKey(),
             checkSSDTemperature(), checkMemoryPressure(), checkFreeDisk(), checkInternalDisk(), checkDesktop(), checkLastCleanup(), checkDrain(),
         ])
     }
@@ -99,6 +102,7 @@ public struct Doctor: Sendable {
     private static let installedLibexecPath = "/usr/local/libexec/mac-node"
     private static let installedAXePath = "\(installedLibexecPath)/AXe"
     private static let installedRrsyncPath = "\(installedLibexecPath)/rrsync"
+    private static let installedXCTestDriverPath = "\(installedLibexecPath)/xcdriver"
     private static let smartctlPath = "/opt/homebrew/bin/smartctl"
     private static let probeFileName = ".doctor-probe"
     private static let wifiPortName = "Wi-Fi"
@@ -245,6 +249,19 @@ public struct Doctor: Sendable {
         return DoctorCheck(name: "installed-tools", passDetail: "The tools are installed under \(Self.installedLibexecPath), root-owned, with AXe \(AXePin.version)", problems: problems)
     }
 
+    private func checkXCTestDriver() -> DoctorCheck {
+        let paths = [
+            Self.installedXCTestDriverPath,
+            "\(Self.installedXCTestDriverPath)/MacNodeXCDriver.xctestrun",
+            "\(Self.installedXCTestDriverPath)/Release/MacNodeXCDriverUITests-Runner.app",
+        ]
+        let ownership = paths.map { (path: $0, facts: DoctorProbe.readFileFacts(at: $0)) }
+        return DoctorCheck(
+            name: "xcdriver",
+            passDetail: "The XCTest driver files are present under \(Self.installedXCTestDriverPath) and root-owned",
+            problems: DoctorEvaluation.evaluateRootOwnership(ownership, fix: DoctorEvaluation.xcdriverInstallFix))
+    }
+
     private func checkMacUIPermissions() -> DoctorCheck {
         let macuiPath = Result { try DoctorProbe.readMacUIPath() }
         let tccEntries = Result { try DoctorProbe.readTCCEntries(of: try macuiPath.get()) }
@@ -285,14 +302,30 @@ public struct Doctor: Sendable {
     }
 
     private func checkAuthorizedKey() -> DoctorCheck {
-        let problems = gathering {
-            let keys = try DoctorProbe.readTextFile(at: homeDirectory.appending(path: ".ssh/authorized_keys"))
-            return DoctorEvaluation.evaluateAuthorizedKeys(lines: keys.components(separatedBy: "\n"))
+        let name = "authorized-key"
+        let finder = SSHDKeysFileFinder(userName: NSUserName(), homeDirectory: homeDirectory.path, files: .production)
+        let keysFile: String
+        var ownershipProblems: [DoctorProblem] = []
+        var isEditableByBuilder = true
+        switch finder.find(configPath: sshdConfigPath) {
+        case .undetermined(let reason):
+            return DoctorCheck(name: name, passDetail: "", problems: DoctorEvaluation.evaluateUndeterminedKeysFile(reason: reason))
+        case .homeFile(let path):
+            keysFile = path
+        case .outsideHomeFile(let path):
+            keysFile = path
+            ownershipProblems = DoctorEvaluation.evaluateRootOwnership(
+                [(path: path, facts: DoctorProbe.readFileFacts(at: path))],
+                fix: "Make \(path) root-owned and not writable by group or others (see Security notes in the README).")
+            isEditableByBuilder = !ownershipProblems.isEmpty
+        }
+        let keyProblems = gathering {
+            let keys = try DoctorProbe.readTextFile(at: URL(filePath: keysFile))
+            return DoctorEvaluation.evaluateAuthorizedKeys(lines: keys.components(separatedBy: "\n"), isEditableByBuilder: isEditableByBuilder)
         }
         return DoctorCheck(
-            name: "authorized-key",
-            passDetail: "The key from \(DoctorEvaluation.unraidHostIP) is forced to mac-node-dispatch. \(DoctorEvaluation.authorizedKeysEditableNote)",
-            problems: problems)
+            name: name, passDetail: DoctorEvaluation.describeForcedKey(in: keysFile, isEditableByBuilder: isEditableByBuilder),
+            problems: ownershipProblems + keyProblems)
     }
 
     private func checkSSDTemperature() -> DoctorCheck {
@@ -378,11 +411,14 @@ enum DoctorEvaluation {
     static let weakWifiRSSIDbm = -65
     static let ssdWarningCelsius = 70
     static let nightlyCleanupMaximumAge: TimeInterval = 26 * 3600
+    static let macuiOptionalNote =
+        "these grants are needed only for sessions started with driver macui, and the default XCTest driver needs none"
     static let authorizedKeysEditableNote = "Warning: builder can edit this file, so builder can remove the forced command."
 
     private static let forcedCommandOption = "command=\"/usr/local/bin/mac-node-dispatch\""
     private static let rrsyncLine = "RSYNC = '/opt/homebrew/bin/rsync'"
     private static let installFix = "Run 'sudo install/mac.sh' from the admin clone."
+    static let xcdriverInstallFix = "Run 'make dist' and then 'sudo install/mac.sh' from the admin clone."
     private static let modeWritableByGroupOrOthers = 0o022
 
     static func evaluateMacIP(addresses: [(interface: String, address: String?)]) -> [DoctorProblem] {
@@ -561,12 +597,12 @@ enum DoctorEvaluation {
         }
     }
 
-    static func evaluateRootOwnership(_ entries: [(path: String, facts: FileFacts?)]) -> [DoctorProblem] {
+    static func evaluateRootOwnership(_ entries: [(path: String, facts: FileFacts?)], fix: String = installFix) -> [DoctorProblem] {
         entries.compactMap { entry in
-            guard let facts = entry.facts else { return .fail("\(entry.path) is missing", fix: installFix) }
-            if facts.ownerID != 0 { return .fail("\(entry.path) is owned by uid \(facts.ownerID), not root", fix: installFix) }
+            guard let facts = entry.facts else { return .fail("\(entry.path) is missing", fix: fix) }
+            if facts.ownerID != 0 { return .fail("\(entry.path) is owned by uid \(facts.ownerID), not root", fix: fix) }
             if facts.permissions & modeWritableByGroupOrOthers != 0 {
-                return .fail("\(entry.path) is writable by group or others (mode \(String(facts.permissions, radix: 8)))", fix: installFix)
+                return .fail("\(entry.path) is writable by group or others (mode \(String(facts.permissions, radix: 8)))", fix: fix)
             }
             return nil
         }
@@ -593,7 +629,7 @@ enum DoctorEvaluation {
         let missingGrants = services.filter { permissions.missingGrantNames.contains($0.name) }
         var problems: [DoctorProblem] = missingGrants.map { grant in
             let isListedInSettings = tccEntries.contains { $0.service == grant.service && $0.authValue == DoctorProbe.allowedAuthValue }
-            return .fail(
+            return .warn(
                 isListedInSettings
                     ? "System Settings lists macui for \(grant.name), but the entry belongs to an earlier build: remove it, then add \(macui) again."
                     : "macui has no \(grant.name) permission",
@@ -602,7 +638,9 @@ enum DoctorEvaluation {
         if permissions.responsibility != "disclaimed" {
             problems.append(.warn("macui responsibility is \(permissions.responsibility), not disclaimed, so grants may not apply", fix: fix))
         }
-        return problems
+        guard let first = problems.first else { return [] }
+        let firstWithNote = DoctorProblem(status: first.status, detail: "\(first.detail); \(macuiOptionalNote)", fix: first.fix)
+        return [firstWithNote] + problems.dropFirst()
     }
 
     static func describeMacUISignature(_ signature: MacUISignature) -> String {
@@ -664,12 +702,26 @@ enum DoctorEvaluation {
         return "; next screen-capture reminder \(hintDate.formatted(.iso8601.year().month().day()))"
     }
 
-    /// Never puts key material into a detail: only the options before the key type.
-    static func evaluateAuthorizedKeys(lines: [String]) -> [DoctorProblem] {
+    static func evaluateUndeterminedKeysFile(reason: String) -> [DoctorProblem] {
+        [
+            .warn(
+                "cannot tell which file sshd reads for builder's keys: \(reason)",
+                fix: "Check AuthorizedKeysFile and the Match blocks for builder in /etc/ssh/sshd_config and /etc/ssh/sshd_config.d; then run 'sudo install/mac.sh authorize-key'.")
+        ]
+    }
+
+    static func describeForcedKey(in keysFile: String, isEditableByBuilder: Bool) -> String {
+        let note = isEditableByBuilder ? authorizedKeysEditableNote : "Only root can edit \(keysFile)."
+        return "The key from \(unraidHostIP) is forced to mac-node-dispatch in \(keysFile), which sshd reads for builder. \(note)"
+    }
+
+    /// Never puts key material into a detail: only the options before the key type. The note that builder can edit the
+    /// file is added to a problem only while builder can.
+    static func evaluateAuthorizedKeys(lines: [String], isEditableByBuilder: Bool) -> [DoctorProblem] {
         let fix = "Run 'sudo install/mac.sh authorize-key'."
-        let editableNote = DoctorProblem.warn(authorizedKeysEditableNote, fix: "")
+        let editableNote = isEditableByBuilder ? [DoctorProblem.warn(authorizedKeysEditableNote, fix: "")] : []
         guard let line = lines.first(where: { $0.contains("from=\"\(unraidHostIP)\"") }) else {
-            return [.fail("no authorized key is restricted to from=\"\(unraidHostIP)\"", fix: fix), editableNote]
+            return [.fail("no authorized key is restricted to from=\"\(unraidHostIP)\"", fix: fix)] + editableNote
         }
         let options = DoctorProbe.authorizedKeyOptions(of: line)
         var problems: [DoctorProblem] = []
@@ -679,7 +731,7 @@ enum DoctorEvaluation {
         if !options.split(separator: ",").contains("restrict") {
             problems.append(.fail("the key from \(unraidHostIP) lacks the restrict option (options: \(options))", fix: fix))
         }
-        return problems.isEmpty ? [] : problems + [editableNote]
+        return problems.isEmpty ? [] : problems + editableNote
     }
 
     static func evaluateSSDTemperature(celsius: Int?, smartctlExitStatus: Int32, disk: String, smartctlMessage: String) -> [DoctorProblem] {

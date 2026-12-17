@@ -307,6 +307,19 @@ import Testing
         #expect(problems.count == 4)
     }
 
+    @Test func theXCTestDriverFilesMustBeRootOwnedAndAMissingOneNamesMakeDistAndTheInstaller() {
+        let runner = "/usr/local/libexec/mac-node/xcdriver/Release/MacNodeXCDriverUITests-Runner.app"
+        let problems = DoctorEvaluation.evaluateRootOwnership(
+            [
+                ("/usr/local/libexec/mac-node/xcdriver", FileFacts(path: "", ownerID: 0, permissions: 0o755)),
+                ("/usr/local/libexec/mac-node/xcdriver/MacNodeXCDriver.xctestrun", nil),
+                (runner, FileFacts(path: runner, ownerID: 502, permissions: 0o755)),
+            ], fix: DoctorEvaluation.xcdriverInstallFix)
+
+        #expect(problems.map(\.status) == [.fail, .fail])
+        #expect(problems.map(\.fix) == [DoctorEvaluation.xcdriverInstallFix, DoctorEvaluation.xcdriverInstallFix])
+    }
+
     @Test func axeVersionMustNameThePin() {
         #expect(DoctorEvaluation.evaluateAXeVersion("axe \(AXePin.version)").isEmpty)
         #expect(DoctorEvaluation.evaluateAXeVersion("axe 0.0.1").count == 1)
@@ -483,13 +496,23 @@ import Testing
     @Test func macuiPermissionsNeedBothGrantsAndDisclaim() {
         #expect(evaluatePermissions(accessibility: true, screenRecording: true).isEmpty)
         let none = evaluatePermissions(accessibility: false, screenRecording: false, responsibility: "inherited")
-        #expect(none.map(\.status) == [.fail, .fail, .warn])
+        #expect(none.map(\.status) == [.warn, .warn, .warn])
+    }
+
+    @Test func missingGrantsOnlyWarnAndSayTheDefaultDriverNeedsNone() {
+        let check = DoctorCheck(
+            name: "macui-permissions", passDetail: "",
+            problems: evaluatePermissions(accessibility: false, screenRecording: false))
+
+        #expect(check.status == .warn)
+        #expect(check.detail.contains("only for sessions started with driver macui"))
+        #expect(check.detail.contains("the default XCTest driver needs none"))
     }
 
     @Test func missingGrantsFixIsTheOwnerStepWithTheCheckedPath() {
         let problems = evaluatePermissions(accessibility: false, screenRecording: true)
 
-        #expect(problems.map(\.detail) == ["macui has no Accessibility permission"])
+        #expect(problems.map(\.detail) == ["macui has no Accessibility permission; \(DoctorEvaluation.macuiOptionalNote)"])
         #expect(problems.first?.fix == MacUIGrants.ownerStep(macui: Self.macuiPath))
         #expect(problems.first?.fix.contains("remove the old macui entry first") == true)
         #expect(problems.first?.fix.contains("then add \(Self.macuiPath) again") == true)
@@ -505,7 +528,7 @@ import Testing
         let problems = evaluatePermissions(accessibility: false, screenRecording: false, tccEntries: entries)
 
         #expect(problems.map(\.detail) == [
-            "macui has no Accessibility permission",
+            "macui has no Accessibility permission; \(DoctorEvaluation.macuiOptionalNote)",
             "System Settings lists macui for Screen Recording, but the entry belongs to an earlier build: remove it, then add \(Self.macuiPath) again.",
         ])
     }
@@ -552,15 +575,32 @@ import Testing
 
     @Test func authorizedKeyMustBeForcedAndRestricted() {
         let good = #"command="/usr/local/bin/mac-node-dispatch",from="192.168.1.172",restrict ssh-ed25519 AAAASECRET"#
-        #expect(DoctorEvaluation.evaluateAuthorizedKeys(lines: ["ssh-rsa other", good]).isEmpty)
+        #expect(DoctorEvaluation.evaluateAuthorizedKeys(lines: ["ssh-rsa other", good], isEditableByBuilder: true).isEmpty)
         let unforced = #"from="192.168.1.172",restrict ssh-ed25519 AAAASECRET"#
-        let problems = DoctorEvaluation.evaluateAuthorizedKeys(lines: [unforced])
+        let problems = DoctorEvaluation.evaluateAuthorizedKeys(lines: [unforced], isEditableByBuilder: true)
         #expect(problems.first?.status == .fail)
         #expect(problems.last?.detail == DoctorEvaluation.authorizedKeysEditableNote)
         #expect(!details(problems).contains("AAAASECRET"))
-        #expect(DoctorEvaluation.evaluateAuthorizedKeys(lines: []).first?.status == .fail)
+        #expect(DoctorEvaluation.evaluateAuthorizedKeys(lines: [], isEditableByBuilder: true).first?.status == .fail)
         let unrestricted = #"command="/usr/local/bin/mac-node-dispatch",from="192.168.1.172" ssh-ed25519 AAAASECRET"#
-        #expect(DoctorEvaluation.evaluateAuthorizedKeys(lines: [unrestricted]).first?.detail.contains("restrict") == true)
+        #expect(DoctorEvaluation.evaluateAuthorizedKeys(lines: [unrestricted], isEditableByBuilder: true).first?.detail.contains("restrict") == true)
+    }
+
+    @Test func aRootOwnedKeysFileHoldingTheForcedLineNeedsNoEditableNote() {
+        let good = #"command="/usr/local/bin/mac-node-dispatch",from="192.168.1.172",restrict ssh-ed25519 AAAASECRET"#
+        #expect(DoctorEvaluation.evaluateAuthorizedKeys(lines: [good], isEditableByBuilder: false).isEmpty)
+        let detail = DoctorEvaluation.describeForcedKey(in: "/etc/ssh/authorized_keys/builder", isEditableByBuilder: false)
+        #expect(detail.contains("/etc/ssh/authorized_keys/builder"))
+        #expect(!detail.contains("builder can edit"))
+        let problems = DoctorEvaluation.evaluateAuthorizedKeys(lines: ["ssh-rsa other"], isEditableByBuilder: false)
+        #expect(problems.map(\.status) == [.fail])
+    }
+
+    @Test func anUndeterminedKeysFileWarnsAndNamesWhatBlockedIt() {
+        let problems = DoctorEvaluation.evaluateUndeterminedKeysFile(reason: "cannot read /etc/ssh/sshd_config")
+
+        #expect(problems.map(\.status) == [.warn])
+        #expect(details(problems) == "cannot tell which file sshd reads for builder's keys: cannot read /etc/ssh/sshd_config")
     }
 
     @Test func ssdTemperatureWarnsFrom70() {
@@ -612,11 +652,14 @@ import Testing
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: temporary) }
 
-        let report = Doctor(paths: makeTestPaths(root: temporary), homeDirectory: temporary).run()
+        let report = Doctor(
+            paths: makeTestPaths(root: temporary), homeDirectory: temporary,
+            sshdConfigPath: temporary.appending(path: "no-sshd_config").path
+        ).run()
 
         #expect(report.checks.map(\.name) == [
             "mac-ip", "build-volume", "folders", "console-user", "screen-awake", "display", "automation-mode",
-            "wifi", "xcode", "ios-runtime", "simulators", "installed-tools", "macui-permissions",
+            "wifi", "xcode", "ios-runtime", "simulators", "installed-tools", "xcdriver", "macui-permissions",
             "xcode-disk-access", "authorized-key", "ssd-temperature", "memory-pressure", "free-disk", "internal-disk", "desktop", "last-cleanup", "drain",
         ])
         #expect(report.checks.filter { $0.status == .pass }.allSatisfy { $0.fix.isEmpty })
