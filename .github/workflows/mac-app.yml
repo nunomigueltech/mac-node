@@ -164,7 +164,7 @@ jobs:
           prepare_workspace
           echo "WORKSPACE_ID=$workspace_id" >> "$GITHUB_ENV"
       - name: Package tests
-        if: matrix.platform == 'macos' && github.event_name != 'pull_request' && env.PACKAGE_SUBDIR != ''
+        if: matrix.platform == 'macos' && env.PACKAGE_SUBDIR != ''
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/mac-ci.sh"

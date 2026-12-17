@@ -196,7 +196,7 @@ A client repo must belong to the same GitHub account as mac-node: a reusable wor
 
 **Never attach a self-hosted runner to the public mac-node repository.** The Mac's runners serve the private client repos only, and a runner on a public repository would run code from anyone's pull request on the Mac.
 
-What runs on which event, on each platform leg: the UI tests run on push to main, on ready pull requests and on manual dispatch; the package tests (macOS leg only) run on push to main, on the nightly schedule and on manual dispatch; the plain build runs only on the nightly schedule, as the clean build, because the UI test step already builds the app with `build-for-testing`. Draft pull requests run nothing.
+What runs on which event, on each platform leg: the UI tests run on push to main, on ready pull requests and on manual dispatch; the package tests (macOS leg only, and only when `package-subdir` is set) run on push to main, on ready pull requests, on the nightly schedule and on manual dispatch; the plain build runs only on the nightly schedule, as the clean build, because the UI test step already builds the app with `build-for-testing`. Draft pull requests run nothing.
 
 Set the caller's `workspace-file` input (a path relative to the repository root) when the project has a `.xcworkspace` with a local package, so that `mac-run` builds the workspace and not the bare `.xcodeproj`; the build and UI test steps pass it as `--workspace-file`, and it stays empty by default.
 
