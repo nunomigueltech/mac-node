@@ -25,6 +25,8 @@ const gcCallBudgetMs = 40_000;
 /** MCP clients such as Codex time a tool call out after 60 s; the wait plus the job call margin must stay below that. */
 const maxEffectiveWaitSeconds = 40;
 const maxLogBytesPerPoll = 16384;
+/** mac-run's smallest accepted --max-log-bytes; a poll that does not return the log asks for one byte. */
+const minLogBytesPerPoll = 1;
 
 const pathDescription =
   "Absolute path of a folder under ~/.paseo/worktrees, ~/dev or ~/projects. The whole git repository containing it is synced to the Mac; the folder is the project or package directory to build or test.";
@@ -114,13 +116,14 @@ export function createMacNodeServer(node: MacNode): McpServer {
   server.registerTool(
     "mac_job",
     {
-      description: `Waits up to wait_seconds (default 30, 0 to 60; waits above ${maxEffectiveWaitSeconds} are shortened to ${maxEffectiveWaitSeconds} so the call returns within about 55 s) for a job to change, then returns its state, message and the new log text since your previous mac_job call for this job. Call it repeatedly until state is finished, failed or cancelled. state unreachable_retrying means the connection to the Mac dropped: the job keeps running there, so just call mac_job again later. ${retryAdvice}`,
+      description: `Waits up to wait_seconds (default 30, 0 to 60; waits above ${maxEffectiveWaitSeconds} are shortened to ${maxEffectiveWaitSeconds} so the call returns within about 55 s) for a job to change, then returns its state, message, outcome and timestamps. The log is left out unless include_log is true; then it returns the new log text since the last call with include_log true for this job. Ask for the log when a job fails or to follow its progress; do not ask on every poll, it fills your context. Call it repeatedly until state is finished, failed or cancelled. state unreachable_retrying means the connection to the Mac dropped: the job keeps running there, so just call mac_job again later. ${retryAdvice}`,
       inputSchema: z.object({
         job_id: jobIdSchema,
         wait_seconds: z.number().int().min(0).max(60).default(30).describe("How long to wait for a change before returning."),
+        include_log: z.boolean().default(false).describe("Return the new log text since the last call with include_log true. Default false: no log."),
       }),
     },
-    respondTo(async ({ job_id: jobId, wait_seconds: waitSeconds }) => {
+    respondTo(async ({ job_id: jobId, wait_seconds: waitSeconds, include_log: includeLog }) => {
       const memory = pollMemoryByJobId.get(jobId) ?? { logOffset: 0 };
       pollMemoryByJobId.set(jobId, memory);
       const effectiveWaitSeconds = Math.min(waitSeconds, maxEffectiveWaitSeconds);
@@ -128,13 +131,13 @@ export function createMacNodeServer(node: MacNode): McpServer {
         const job = await pollJob(
           node,
           jobId,
-          { waitSeconds: effectiveWaitSeconds, logOffset: memory.logOffset, maxLogBytes: maxLogBytesPerPoll },
+          { waitSeconds: effectiveWaitSeconds, logOffset: memory.logOffset, maxLogBytes: includeLog ? maxLogBytesPerPoll : minLogBytesPerPoll },
           {
             deadlineMs: node.now() + (effectiveWaitSeconds + jobCallMarginSeconds) * 1000,
             onUnreachable: () => (memory.unreachableSince ??= new Date(node.now()).toISOString()),
           },
         );
-        memory.logOffset = job.log_offset;
+        if (includeLog) memory.logOffset = job.log_offset;
         memory.lastKnownState = job.state;
         memory.unreachableSince = undefined;
         return {
@@ -144,8 +147,7 @@ export function createMacNodeServer(node: MacNode): McpServer {
           updated_at: job.updated_at,
           outcome: job.outcome,
           exit_code: job.exit_code,
-          log: job.log,
-          log_truncated: job.log_truncated,
+          ...(includeLog && { log: job.log, log_truncated: job.log_truncated }),
         };
       } catch (error) {
         if (!(error instanceof MacUnreachableError)) throw error;
@@ -156,8 +158,7 @@ export function createMacNodeServer(node: MacNode): McpServer {
           message: `Mac unreachable since ${memory.unreachableSince} (${error.reason}); retrying. The job keeps running on the Mac.`,
           last_known_state: memory.lastKnownState,
           unreachable_since: memory.unreachableSince,
-          log: "",
-          log_truncated: false,
+          ...(includeLog && { log: "", log_truncated: false }),
         };
       }
     }),

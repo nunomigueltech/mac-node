@@ -22,7 +22,7 @@ A UI test that runs longer than its time limit (300 s by default) fails by name;
 ## Follow a job
 
 1. `mac_build` or `mac_test` syncs your files and returns a `job_id` at once.
-2. Call `mac_job` with that `job_id` (it waits up to `wait_seconds`, at most 60) until the state is `finished`, `failed` or `cancelled`. Read the new log lines it returns.
+2. Call `mac_job` with that `job_id` (it waits up to `wait_seconds`, at most 60) until the state is `finished`, `failed` or `cancelled`. Pass `include_log: true` to read the new log lines; by default it returns no log.
 3. Call `mac_results` for the summary, failures with file and line, and failure screenshots.
 4. `mac_cancel` stops a job you no longer need. `mac_status` shows who holds the Mac's resources and how long the queue is.
 
