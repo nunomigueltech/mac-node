@@ -122,12 +122,6 @@ describe("usage errors", () => {
     drainWithArgument: ["drain", "now"],
     reapWithOption: ["reap", "--all"],
     doctorWithArgument: ["doctor", "everything"],
-    waitFreeWithoutTarget: ["wait-free"],
-    waitFreeUnknownTarget: ["wait-free", "watch"],
-    waitFreeTwoTargets: ["wait-free", "mac", "ios"],
-    waitFreeTimeoutZero: ["wait-free", "mac", "--timeout", "0"],
-    waitFreeTimeoutTooLong: ["wait-free", "mac", "--timeout", "7201"],
-    waitFreeTimeoutNotAnInteger: ["wait-free", "mac", "--timeout", "1.5"],
     waitSessionWithoutId: ["wait-session"],
     waitSessionTwoIds: ["wait-session", "20260101-000000-abcdef", "20260101-000000-abcdef"],
     waitSessionTimeoutZero: ["wait-session", "20260101-000000-abcdef", "--timeout", "0"],
@@ -374,114 +368,6 @@ describe("status", () => {
     const { exitCode, err } = await run(["status"], { status: () => { throw new MacUnreachableError("Network is unreachable"); } });
     assert.equal(exitCode, 4);
     assert.deepEqual(err, ["Mac unreachable (Network is unreachable)"]);
-  });
-});
-
-describe("wait-free", () => {
-  const since = "2026-01-01T14:02:00Z";
-  const jobHolder = { job_id: jobId, client: "agent" as const, since };
-  const sessionHolder = { session_id: "20260101-140200-abcdef", client: "agent" as const, since };
-  type Holder = StatusResult["resources"][number]["holder"];
-  const desktopHeldBy = (holder: Holder): StatusResult => ({
-    ...noStatusJobs,
-    resources: [{ name: "build", holder: null }, { name: "mac-desktop", holder }],
-  });
-  const slotsHeldBy = (firstHolder: Holder, secondHolder: Holder): StatusResult => ({
-    ...noStatusJobs,
-    resources: [{ name: "sim-slot-1", holder: firstHolder }, { name: "sim-slot-2", holder: secondHolder }],
-  });
-
-  it("exits0AtOnceWhenTheDesktopIsFree", async () => {
-    let statusCalls = 0;
-    const { exitCode, out } = await run(["wait-free", "mac"], { status: () => { statusCalls++; return desktopHeldBy(null); } });
-    assert.equal(exitCode, 0);
-    assert.equal(statusCalls, 1);
-    assert.deepEqual(out, ["mac-desktop is free"]);
-  });
-
-  it("ignoresAFreeBuildLockWhileTheDesktopIsHeld", async () => {
-    const { exitCode } = await run(["wait-free", "mac", "--timeout", "1"], { status: () => desktopHeldBy(jobHolder) });
-    assert.equal(exitCode, 3);
-  });
-
-  it("printsEachChangeOfHolderOnceUntilASimulatorSlotIsFree", async () => {
-    const { exitCode, out } = await run(["wait-free", "ios"], {
-      status: inSequence(
-        slotsHeldBy(jobHolder, sessionHolder),
-        slotsHeldBy(jobHolder, sessionHolder),
-        slotsHeldBy(jobHolder, jobHolder),
-        slotsHeldBy(jobHolder, null),
-      ),
-    });
-    assert.equal(exitCode, 0);
-    assert.equal(out.length, 3);
-    assert.match(out[0] ?? "", new RegExp(`^\\d\\d:\\d\\d:\\d\\d sim-slot-1: agent job ${jobId} since \\d\\d:\\d\\d; sim-slot-2: agent session ${sessionHolder.session_id} since \\d\\d:\\d\\d$`));
-    assert.match(out[1] ?? "", /sim-slot-2: agent job /);
-    assert.equal(out[2], "sim-slot-2 is free");
-  });
-
-  it("checksEvery15SecondsAndExits3WhenStillBusyAtTheTimeout", async () => {
-    let statusCalls = 0;
-    const { exitCode, err } = await run(["wait-free", "mac", "--timeout", "60"], {
-      status: () => { statusCalls++; return desktopHeldBy(sessionHolder); },
-    });
-    assert.equal(exitCode, 3);
-    assert.equal(statusCalls, 5);
-    assert.deepEqual(err, ["Still busy after 60 s"]);
-  });
-
-  it("keepsWaitingThroughAShortOutage", async () => {
-    const { exitCode, out, err } = await run(["wait-free", "mac"], {
-      status: failTimes(2, new MacUnreachableError("Network is unreachable"), desktopHeldBy(null)),
-    });
-    assert.equal(exitCode, 0);
-    assert.deepEqual(err, ["Mac unreachable (Network is unreachable), retrying"]);
-    assert.deepEqual(out, ["mac-desktop is free"]);
-  });
-
-  it("exits4WhenTheMacIsUnreachableAtTheTimeout", async () => {
-    const { exitCode, err } = await run(["wait-free", "mac", "--timeout", "30"], {
-      status: failTimes(1, new MacUnreachableError("Network is unreachable"), desktopHeldBy(jobHolder), new MacUnreachableError("Network is unreachable")),
-    });
-    assert.equal(exitCode, 4);
-    assert.equal(err.at(-1), "Mac unreachable (Network is unreachable): call mac_status once to reopen the connection, then run mac-test wait-free again; do not loop.");
-  });
-
-  it("exits130WhenInterrupted", async () => {
-    const interruption = new AbortController();
-    const { exitCode } = await run(["wait-free", "mac"], {
-      status: () => { interruption.abort(); return desktopHeldBy(jobHolder); },
-    }, interruption.signal);
-    assert.equal(exitCode, 130);
-  });
-
-  it("countsAFreeResourceWithSomeoneInLineAsBusy", async () => {
-    const inLine = { session_id: "20260101-140300-abcdef", client: "ci" as const, submitted_at: "2026-01-01T14:03:00Z" };
-    const { exitCode, out, err } = await run(["wait-free", "mac", "--timeout", "30"], {
-      status: () => ({ ...noStatusJobs, resources: [{ name: "mac-desktop", holder: null, waiting: [inLine] }] }),
-    });
-    assert.equal(exitCode, 3);
-    assert.equal(out.length, 1);
-    assert.match(out[0] ?? "", /^\d\d:\d\d:\d\d mac-desktop: free, 1 waiting \(next: ci session 20260101-140300-abcdef\)$/);
-    assert.deepEqual(err, ["Still busy after 30 s"]);
-  });
-
-  it("exits0OnceTheLineIsEmpty", async () => {
-    const inLine = { job_id: jobId, client: "agent" as const, submitted_at: "2026-01-01T14:03:00Z" };
-    const { exitCode, out } = await run(["wait-free", "mac"], {
-      status: inSequence(
-        { ...noStatusJobs, resources: [{ name: "mac-desktop", holder: null, waiting: [inLine] }] },
-        { ...noStatusJobs, resources: [{ name: "mac-desktop", holder: null, waiting: [] }] },
-      ),
-    });
-    assert.equal(exitCode, 0);
-    assert.equal(out.at(-1), "mac-desktop is free");
-  });
-
-  it("exits70WhenTheMacReportsNoneOfTheTargetsResources", async () => {
-    const { exitCode, err } = await run(["wait-free", "ios"], { status: () => desktopHeldBy(null) });
-    assert.equal(exitCode, 70);
-    assert.deepEqual(err, ["The Mac's status lists none of sim-slot-1, sim-slot-2"]);
   });
 });
 

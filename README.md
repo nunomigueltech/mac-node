@@ -171,7 +171,6 @@ Only paths under `~/.paseo/worktrees`, `~/dev` and `~/projects` are synced. The 
 
 ```
 mac-test status
-mac-test wait-free mac|ios [--timeout SECONDS]
 mac-test wait-session <session-id> [--timeout SECONDS]
 mac-test build <path> --platform macos|ios-sim [--scheme S] [--device D]
 mac-test test <path> --kind package|unit|ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]... [--test-timeout SECONDS]
@@ -183,9 +182,7 @@ mac-test doctor [--interactive]
 
 Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait limit (jobs wait up to 20 minutes for a lock), 4 Mac unreachable, 5 cancelled, 64 usage error, 65 invalid input, 70 error, 130 interrupted. For `doctor`: 0 when no check fails, 1 when one fails, 4 when the Mac is unreachable. Results are copied to `~/screenshots/mac-test/<workspace-id>/<job-id>/`.
 
-`wait-free` lets an agent wait for a UI session without polling from its conversation: run in the background, it checks `status` every 15 s and exits 0 as soon as `mac-desktop` (`mac`) or a simulator slot (`ios`) is free, 3 when still busy after `--timeout` (default 1200 s, at most 7200), and 4 when the Mac was unreachable at the last check. A resource with someone waiting in line counts as busy. It reserves nothing and is only a check: sessions wait in line by themselves, so to get a session an agent starts it with `ui_session_start` and uses `wait-session`.
-
-`wait-session <session-id>` is for a session that waits in line (`ui_session_start` returned `waiting`). Run in the background, it asks about the session every 30 s, which keeps its place, prints the place when it changes, and exits 0 when the session is active, 70 when it ended (printing the reason), 3 when still not active after `--timeout` (default 1200 s, at most 7200), 4 when the Mac was unreachable at the last check and 130 when interrupted. An agent therefore waits with one background command instead of polling from its conversation. Both wait commands reach the Mac through the SSH connection that the MCP tools opened (an agent's sandbox cannot open its own): when one exits 4, call `mac_status` once and start it again; do not loop.
+`wait-session <session-id>` is for a session that waits in line (`ui_session_start` returned `waiting`). Run in the background, it asks about the session every 30 s, which keeps its place, prints the place when it changes, and exits 0 when the session is active, 70 when it ended (printing the reason), 3 when still not active after `--timeout` (default 1200 s, at most 7200), 4 when the Mac was unreachable at the last check and 130 when interrupted. An agent therefore waits with one background command instead of polling from its conversation. `wait-session` reaches the Mac through the SSH connection that the MCP tools opened (an agent's sandbox cannot open its own): when it exits 4, call `mac_status` once and start it again; do not loop.
 
 ### CI
 
