@@ -4,6 +4,9 @@ import PackageDescription
 let package = Package(
     name: "mac-node",
     platforms: [.macOS(.v26)],
+    products: [
+        .library(name: "XCDriverCore", targets: ["XCDriverCore"])
+    ],
     targets: [
         .target(name: "MacRunCore", dependencies: ["UICore"]),
         .executableTarget(name: "mac-run", dependencies: ["MacRunCore"]),
@@ -14,6 +17,8 @@ let package = Package(
         .target(name: "UICore"),
         .executableTarget(name: "macui", dependencies: ["UICore"]),
         .testTarget(name: "UICoreTests", dependencies: ["UICore"]),
+        .target(name: "XCDriverCore", dependencies: ["UICore"]),
+        .testTarget(name: "XCDriverCoreTests", dependencies: ["XCDriverCore"]),
     ],
     swiftLanguageModes: [.v6]
 )
