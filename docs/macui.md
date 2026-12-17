@@ -7,6 +7,8 @@ Contract of the `macui` command line. `mac-run ui` is its only client in product
 
 `macui` launches one macOS app and acts on it for a UI session: screenshots, the accessibility tree, clicks, keys, text, scrolling, menus, window size. Its one rule is that it never acts on anything but that app. Every command except `launch`, `permissions` and `--version` is told the app (a pid, a bundle identifier and the path of the `.app`) and refuses (exit 77) when the process, the screen point or the accessibility element it would touch is not that app. `mac-run` takes the three values from the session's state, never from a client option.
 
+`macui` is the fallback driver of macOS sessions. By default `mac-run` acts on the app through the XCTest driver (see [mac-run](mac-run.md#the-xctest-driver) and [xcdriver](xcdriver.md)), which needs none of the privacy grants below; `macui` still launches and terminates the app in every session (neither needs a grant), and carries out the other commands only for a session started with `--driver macui`.
+
 `macui` sits beside `mac-run` (see mac-run.md, Tools beside mac-run). Version: `macui --version` prints `{"version": "0.5.0"}`.
 
 ## Output and errors

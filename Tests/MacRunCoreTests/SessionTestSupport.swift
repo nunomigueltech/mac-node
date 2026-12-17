@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import UICore
+import XCDriverCore
 
 @testable import MacRunCore
 
@@ -43,6 +44,7 @@ final class FakeDesktop: @unchecked Sendable {
     private var stubbornPIDs: Set<Int32> = []
     private var dialogs: [Frame] = []
     private var windowCountReadings: [[String: Int]] = [[:]]
+    private var windowlessAnswers = 0
     private var processes: [RunningProcess] = []
     private var unquittablePIDs: Set<Int32> = []
     private let eventLog: EventLog
@@ -61,6 +63,8 @@ final class FakeDesktop: @unchecked Sendable {
         }
     }
     func setSystemDialogs(_ newDialogs: [Frame]) { stateLock.withLock { dialogs = newDialogs } }
+    /// The next `count` checks for a window on screen answer no.
+    func setWindowlessAnswers(_ count: Int) { stateLock.withLock { windowlessAnswers = count } }
     /// Each read returns the next reading; the last one is returned from then on.
     func setWindowCountReadings(_ readings: [[String: Int]]) { stateLock.withLock { windowCountReadings = readings } }
 
@@ -68,6 +72,16 @@ final class FakeDesktop: @unchecked Sendable {
         DesktopPreparation(
             readApps: { self.stateLock.withLock { self.apps } },
             readSystemDialogs: { self.stateLock.withLock { self.dialogs } },
+            hasOnScreenWindow: { pid in
+                self.eventLog.append("window check \(pid)")
+                return self.stateLock.withLock {
+                    guard self.windowlessAnswers == 0 else {
+                        self.windowlessAnswers -= 1
+                        return false
+                    }
+                    return true
+                }
+            },
             readWindowCounts: {
                 self.stateLock.withLock {
                     self.windowCountReadings.count > 1 ? self.windowCountReadings.removeFirst() : self.windowCountReadings[0]
@@ -141,8 +155,10 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
     private var axeVersionOutput = AXePin.version
     private var macUIPermissionsOutput = #"{"accessibility":true,"screen_recording":true,"responsibility":"disclaimed"}"#
     private var scriptedRootLabels: [String] = []
-    private var windowlessTreeAnswers = 0
     private var eventLog: EventLog?
+    private var xcodebuildBehavior = XcodebuildBehavior.runsUntilStopped
+    private var xcodebuildTestRuns: [Data] = []
+    private var hasXcodebuildSeenStopFile = false
 
     init(dataDirectory: URL) {
         self.dataDirectory = dataDirectory
@@ -190,11 +206,6 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
         stateLock.withLock { scriptedRootLabels = labels }
     }
 
-    /// The next `count` `macui tree` calls report no window on screen.
-    func setWindowlessTreeAnswers(_ count: Int) {
-        stateLock.withLock { windowlessTreeAnswers = count }
-    }
-
     func record(into log: EventLog) {
         stateLock.withLock { eventLog = log }
     }
@@ -227,12 +238,56 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
         return stateLock.withLock { answer(executablePath, arguments) }
     }
 
+    /// What the `xcodebuild` that hosts the XCTest driver does.
+    enum XcodebuildBehavior {
+        /// Runs until the `stop` file appears beside its `.xctestrun`, as the driver's test does.
+        case runsUntilStopped
+        /// Prints `output` and exits with `status` at once.
+        case exits(status: Int32, output: String)
+    }
+
+    /// The `.xctestrun` that each `xcodebuild` started with, read when it started.
+    var testRunsOfXcodebuild: [Data] { stateLock.withLock { xcodebuildTestRuns } }
+    var didXcodebuildEndOnTheStopFile: Bool { stateLock.withLock { hasXcodebuildSeenStopFile } }
+
+    func setXcodebuildBehavior(_ behavior: XcodebuildBehavior) {
+        stateLock.withLock { xcodebuildBehavior = behavior }
+    }
+
+    /// Only the driver's `xcodebuild` is started this way; it reports no pid, so nothing can signal it.
     func runAppendingOutput(
         _ executablePath: String, _ arguments: [String], currentDirectory: URL?, logFile: URL,
         onLaunch: (@Sendable (Int32) -> Void)?
     ) throws -> Int32 {
-        Issue.record("A session must not append tool output to a log")
-        return 0
+        guard URL(filePath: executablePath).lastPathComponent == "xcodebuild" else {
+            Issue.record("A session appended the output of \(executablePath) to a log")
+            return 0
+        }
+        let behavior = stateLock.withLock {
+            recordedCalls.append(
+                RecordedToolCall(executable: executablePath, arguments: arguments, timeoutSeconds: nil, environment: [:]))
+            eventLog?.append("xcodebuild")
+            return xcodebuildBehavior
+        }
+        switch behavior {
+        case .exits(let status, let output):
+            try Data(output.utf8).write(to: logFile)
+            return status
+        case .runsUntilStopped:
+            try Data("Test Suite 'XCDriverSession' started\n".utf8).write(to: logFile)
+            let testRun = try #require(arguments.drop { $0 != "-xctestrun" }.dropFirst().first)
+            // The test run is in the products folder, which is in the driver's folder.
+            let stopFile = URL(filePath: testRun).deletingLastPathComponent().deletingLastPathComponent()
+                .appending(path: DriverWire.stopFileName)
+            let testRunContents = try Data(contentsOf: URL(filePath: testRun))
+            stateLock.withLock { xcodebuildTestRuns.append(testRunContents) }
+            let deadline = Date().addingTimeInterval(30)
+            while !FileManager.default.fileExists(atPath: stopFile.path), Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            stateLock.withLock { hasXcodebuildSeenStopFile = FileManager.default.fileExists(atPath: stopFile.path) }
+            return 0
+        }
     }
 
     /// `macui <command>` is keyed by its command, `axe` by "axe", `xcrun simctl <command>` by "simctl <command>".
@@ -249,7 +304,12 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
         case "macui": return answerMacUI(arguments)
         case "axe" where arguments.contains("describe-ui"): return answerDescribeUI()
         case "axe": return success(axeVersionOutput + "\n")
-        case "rsync": return success("")
+        case "rsync":
+            // Like rsync, it leaves the destination folder behind (the last argument).
+            if let destination = arguments.last {
+                try? FileManager.default.createDirectory(atPath: destination, withIntermediateDirectories: true)
+            }
+            return success("")
         default: return answerSimctl(Array(arguments.dropFirst()))
         }
     }
@@ -263,10 +323,6 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
     private func answerMacUI(_ arguments: [String]) -> ProcessOutput {
         if arguments.first == "permissions" { return success(macUIPermissionsOutput) }
         if arguments.first == "tree" {
-            guard windowlessTreeAnswers == 0 else {
-                windowlessTreeAnswers -= 1
-                return success(#"{"action":"tree","tree":[]}"#)
-            }
             return success(#"{"action":"tree","window":{"x":0,"y":0,"width":400,"height":300},"tree":[]}"#)
         }
         guard arguments.first == "launch" else { return success("{}") }
@@ -328,7 +384,8 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
 final class SessionTestEnvironment: @unchecked Sendable {
     let root: URL
     let paths: MacTestPaths
-    let executableDirectory = URL(filePath: "/opt/test-bin", directoryHint: .isDirectory)
+    /// A fake path, unless the test installs the XCTest driver, which needs a real folder.
+    let executableDirectory: URL
     let tools: FakeSessionTools
     let clock = FakeClock()
     let poolConfiguration: SimulatorPoolConfiguration
@@ -338,9 +395,17 @@ final class SessionTestEnvironment: @unchecked Sendable {
     var store: SessionStore { SessionStore(paths: paths) }
     var locks: LockTable { LockTable(paths: paths) }
 
-    init() throws {
+    init(installsXCTestDriver: Bool = false) throws {
         root = try makeTemporaryDirectory().resolvingSymlinksInPath()
         paths = makeTestPaths(root: root)
+        if installsXCTestDriver {
+            executableDirectory = root.appending(path: "bin", directoryHint: .isDirectory)
+            let driverDirectory = executableDirectory.appending(path: "xcdriver", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: driverDirectory, withIntermediateDirectories: true)
+            try recordedXCTestRunTemplate.write(to: driverDirectory.appending(path: XCTestRunFile.fileName))
+        } else {
+            executableDirectory = URL(filePath: "/opt/test-bin", directoryHint: .isDirectory)
+        }
         let allowedRoot = root.appending(path: "sims", directoryHint: .isDirectory)
         let deviceSet = allowedRoot.appending(path: "Devices", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: deviceSet, withIntermediateDirectories: true)
@@ -384,10 +449,12 @@ final class SessionTestEnvironment: @unchecked Sendable {
     }
 
     func createSession(
-        target: SessionTarget, device: String? = nil, client: ClientKind = .agent, app: SessionApp = sessionTestApp
+        target: SessionTarget, device: String? = nil, driver: SessionDriver = .macui, client: ClientKind = .agent,
+        app: SessionApp = sessionTestApp
     ) throws -> SessionID {
         let request = SessionRequest(
-            target: target, appJobID: "20261214-093000-a1b2c3", device: device, client: client, submittedAt: clock.now)
+            target: target, appJobID: "20261214-093000-a1b2c3", device: device,
+            driver: target == .mac ? driver : nil, client: client, submittedAt: clock.now)
         return try store.create(request, app: app, now: clock.now)
     }
 

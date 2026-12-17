@@ -23,6 +23,7 @@ clean-dist:
 # `make dist SIGN_IDENTITY="Developer ID Application: Name (TEAMID)"` signs macui with that identity, so its macOS
 # privacy grants survive an upgrade (scripts/sign-macui.sh). Without SIGN_IDENTITY macui stays ad-hoc signed by the
 # linker, and so do mac-run and mac-node-dispatch, which hold no privacy grant.
+# The XCTest session driver (scripts/build-xcdriver.sh) becomes dist/mac/xcdriver; its runner is ad-hoc signed and needs no grant.
 # AXe is fetched into dist/axe-fetch (fetch-axe.sh refuses an existing destination), then its payload,
 # the directory holding axe and Frameworks/, becomes dist/mac/AXe.
 dist-mac:
@@ -35,6 +36,7 @@ dist-mac:
 	done
 	[ "$${SIGN_IDENTITY+set}" != set ] || scripts/sign-macui.sh dist/mac/macui "$$SIGN_IDENTITY"
 	scripts/configure-rrsync.sh dist/mac
+	scripts/build-xcdriver.sh dist/mac/xcdriver
 	scripts/fetch-axe.sh dist/axe-fetch
 	payload=; \
 	for candidate in dist/axe-fetch dist/axe-fetch/*/; do \

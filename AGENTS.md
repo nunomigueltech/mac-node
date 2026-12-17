@@ -11,7 +11,7 @@ mac-node lets agents on a Linux VM build, test and drive native macOS and iOS ap
 - `Sources/` and `Tests/`: the Swift package (`mac-run`, `mac-node-dispatch`, `macui` and their cores). It builds and tests only on the Mac.
 - `vm/`: TypeScript that runs on the VM (`vm/src/mcp`, `vm/src/cli`, `vm/src/core`).
 - `install/`: `mac.sh`, `vm.sh`, `common.sh` and the systemd units. `scripts/`: helper scripts. `Makefile`: `make dist`.
-- `agent-skill/`: the skill text agents load. `.github/workflows/mac-app.yml`: the reusable CI workflow for client repos. `ci/`: the caller template for them. `fixtures/`: the small app and package used to test the service. `docs/`: the contracts of `mac-run` and `macui`.
+- `agent-skill/`: the skill text agents load. `.github/workflows/mac-app.yml`: the reusable CI workflow for client repos. `ci/`: the caller template for them. `fixtures/`: the small app and package used to test the service. `docs/`: the contracts of `mac-run`, `macui` and the XCTest driver.
 
 ## How to check your work
 
@@ -38,6 +38,7 @@ mac-node lets agents on a Linux VM build, test and drive native macOS and iOS ap
 
 ## macOS privacy rules that shape the design
 
+- The default XCTest driver (`xcdriver/`) needs no privacy grant; `macui` is the fallback (`driver: macui`), so the grants below matter only for it.
 - Privacy grants for an ad-hoc signed binary are tied to that exact build, so any rebuild of `macui` voids its Accessibility and Screen Recording grants. A change under `Sources/macui` or `Sources/UICore` relinks `macui`: batch such changes into one rebuild, compare `codesign -dvvv <macui> 2>&1 | grep CDHash` before and after a build, and tell the owner when it changes. After every install or upgrade the owner removes the old `macui` entries and adds the binary again ([Install](README.md#install), [Maintenance](README.md#maintenance)). macOS also shows a screen-capture alert for `macui` at its first capture and about monthly ([macui](docs/macui.md#permissions-and-the-responsibility-disclaim)).
 - `/Volumes/Build` is a removable volume. A process that is its own responsible process (an app, a UI test runner, or `macui`, which disclaims its parent) triggers a consent prompt when it touches files there, and nobody answers it. Anything launched into the desktop session therefore runs from the internal stage, never from `/Volumes/Build`. Processes that stay children of the SSH session (`xcodebuild`, compilers, `mac-run`) are covered by sshd's Full Disk Access. See [The test stage](docs/mac-run.md#the-test-stage).
 - launchd agents cannot reach `/Volumes/Build`, so jobs and session keepers are detached processes started from the SSH session, and schedules run from the VM.
@@ -57,6 +58,6 @@ mac-node lets agents on a Linux VM build, test and drive native macOS and iOS ap
 
 Follow the `pr-authoring` skill. When behaviour changes, update the docs in the same PR:
 
-- `docs/mac-run.md` is the contract the VM client is built from; `docs/macui.md` is the contract of `macui`.
+- `docs/mac-run.md` is the contract the VM client is built from; `docs/macui.md` is the contract of `macui`; `docs/xcdriver.md` is the contract of the XCTest session driver.
 - `README.md`, where it describes what changed.
 - `agent-skill/mac-node/SKILL.md`, when what agents may do changes.

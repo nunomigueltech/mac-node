@@ -7,6 +7,7 @@ struct SessionKeeper {
     static let loopIntervalSeconds: TimeInterval = 1
     private static let sessionLockWaitSeconds: TimeInterval = 5
     private static let failureExitCode = JobOutcome.error.exitCode
+    private static let xcTestDriverMarginSeconds = 120
 
     let paths: MacTestPaths
     let now: @Sendable () -> Date
@@ -75,7 +76,11 @@ struct SessionKeeper {
     private func start(_ session: RunningSession) throws {
         log("Starting \(session.request.target.rawValue) session for \(session.status.app.bundleID)", session)
         switch session.request.target {
-        case .mac: try appControl.requireMacUIPermissions()
+        case .mac:
+            switch session.request.driver {
+            case .xctest: try appControl.requireInstalledXCTestDriver()
+            case .macui, nil: try appControl.requireMacUIPermissions()
+            }
         case .ios: try appControl.requireInstalledAXe()
         }
         let resource = try takeResource(for: session)
@@ -89,6 +94,7 @@ struct SessionKeeper {
         case .mac: try launchMacApp(of: session)
         case .ios: try launchIOSApp(of: session, in: resource)
         }
+        if session.request.driver == .xctest { try startXCTestDriver(of: session) }
 
         let startedAt = now()
         session.status.startedAt = startedAt
@@ -169,6 +175,15 @@ struct SessionKeeper {
         session.status.homeGeneration = generation
     }
 
+    /// The driver runs for the length of the session plus a margin, so it also ends when the keeper dies.
+    private func startXCTestDriver(of session: RunningSession) throws {
+        try record(session, state: .starting, message: "Starting the XCTest driver")  // Also stores the app's pid for teardown.
+        let maxSeconds = Int(SessionLimits.durationSeconds) + Self.xcTestDriverMarginSeconds
+        session.xcTestDriver = try appControl.startXCTestDriver(
+            files: store.files(for: session.id), maxSeconds: maxSeconds, log: { log($0, session) })
+        log("The XCTest driver answers", session)
+    }
+
     private func launchIOSApp(of session: RunningSession, in slot: Resource) throws {
         let copy = try simulatorPool.checkOut(device: session.request.device, slot: slot, owner: .session(session.id))
         session.simulator = copy
@@ -209,6 +224,9 @@ struct SessionKeeper {
 
         if session.request.target == .mac { attempt("read the app's current pid", session) { try adoptStoredAppPid(of: session) } }
         attempt("write the ending state", session) { try record(session, state: .ending, message: "Ending") }
+        if let driver = session.xcTestDriver {
+            appControl.stopXCTestDriver(driver, files: store.files(for: session.id), log: { log($0, session) })
+        }
         if session.request.target == .mac {
             attempt("stop the app", session) { try appControl.terminateMacApp(session.status.app) }
             appControl.stopProcesses(inside: store.files(for: session.id).internalDirectory, log: { log($0, session) })
@@ -281,6 +299,7 @@ private final class RunningSession {
     var status: SessionStatus
     var resourceLock: HeldLock?
     var simulator: PooledSimulator?
+    var xcTestDriver: XCTestDriverRun?
 
     init(id: SessionID, request: SessionRequest, status: SessionStatus) {
         self.id = id

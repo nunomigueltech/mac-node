@@ -123,7 +123,7 @@ private struct CollectorFixture {
         appPath: String = "/elsewhere/App.app", state: SessionState, stateChangedDaysAgo: Double
     ) throws -> SessionID {
         let request = SessionRequest(
-            target: .mac, appJobID: makeJobID(1).rawValue, device: nil, client: .agent, submittedAt: now)
+            target: .mac, appJobID: makeJobID(1).rawValue, device: nil, driver: .macui, client: .agent, submittedAt: now)
         let app = SessionApp(path: appPath, bundleID: "dev.macnode.fixture", executableName: "Fixture")
         let id = try sessions.create(request, app: app, now: daysAgo(stateChangedDaysAgo))
         var status = try sessions.readStoredStatus(id)
