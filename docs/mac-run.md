@@ -29,7 +29,7 @@ A session is run by a detached keeper process (`mac-run run-session <id>`), star
 Clients use SSH with a forced command, `mac-node-dispatch`. It allows exactly these commands:
 
 - `mac-run <subcommand>` with subcommand one of `workspace-init`, `submit`, `job`, `results`, `cancel`, `status`, `session-start`, `session`, `session-end`, `ui`, `workspaces`, `gc`, `drain`, `reap`, `doctor`. `run-job` and `run-session` (internal) and `sims-setup` (local only) are refused.
-- `rsync --server ...`, executed through `rrsync` restricted to `<root>/workspaces/`. The rrsync is a copy configured to run Homebrew's rsync 3.5.2 (see `scripts/configure-rrsync.sh`; stock rrsync runs Apple's openrsync, which rejects options Homebrew clients send).
+- `rsync --server ...`, executed through `rrsync` restricted to `<root>/workspaces/`. The rrsync is a copy configured to run Homebrew's rsync 3.5.2 (see `scripts/configure-rrsync.sh`; stock rrsync runs Apple's openrsync, which rejects options Homebrew clients send). It runs with `-no-lock` because rrsync's lock covers the whole workspaces folder and made parallel CI syncs into different workspaces collide; the clients keep syncs into one workspace apart.
 
 `mac-run` is always the executable beside `mac-node-dispatch`; its path is never taken from argv or PATH.
 

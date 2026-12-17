@@ -1,0 +1,188 @@
+# Reusable workflow: builds and tests a client app repo on the Mac mini through mac-run. A client repo calls it from a short
+# caller workflow (the template is ci/mac-app.yml). What runs on which event, the versions and the runner rules: README, "CI".
+#
+# This file is public API: an input is renamed or removed only in a new major version.
+name: mac-app
+
+on:
+  workflow_call:
+    inputs:
+      project-subdir:
+        description: The folder inside the repository that holds the Xcode project or workspace. Empty when it is the repository root.
+        type: string
+      scheme:
+        description: The shared scheme to build and test.
+        type: string
+        required: true
+      package-subdir:
+        description: The folder inside the repository that holds the Swift package. Empty when the repository has none.
+        type: string
+      workspace-file:
+        description: Optional .xcworkspace to build, relative to the repository root (not to project-subdir). Empty lets mac-run pick the project.
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  mac:
+    runs-on: [self-hosted, mac-builder]
+    timeout-minutes: 90
+    strategy:
+      # One failing platform must not cancel or hide the other.
+      fail-fast: false
+      matrix:
+        platform: [macos, ios-sim]
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      PROJECT_SUBDIR: ${{ inputs.project-subdir }}
+      SCHEME: ${{ inputs.scheme }}
+      PACKAGE_SUBDIR: ${{ inputs.package-subdir }}
+      WORKSPACE_FILE: ${{ inputs.workspace-file }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Write the helper functions
+        run: |
+          cat > "$RUNNER_TEMP/mac-ci.sh" <<'HELPERS'
+          # bash on macOS is 3.2: an empty array expands to nothing only with the ${array[@]+...} form used below.
+          ssh_config="$HOME/.ssh/mac_node_local.config"
+          trap 'cancel_job' INT TERM
+
+          cancel_job() {
+            if [ -n "${job_id:-}" ]; then mac_run cancel "$job_id" > /dev/null || true; fi
+            exit 1
+          }
+
+          # Single-quotes one word, so that the command line survives mac-node-dispatch, which splits it again and
+          # refuses unquoted shell metacharacters.
+          quote_word() {
+            quoted=$(printf '%s' "$1" | /usr/bin/sed "s/'/'\\\\''/g")
+            printf "'%s'" "$quoted"
+          }
+
+          # Runs `mac-run <words>` on the Mac over ssh to localhost, through mac-node-dispatch.
+          mac_run() {
+            local word remote_command=mac-run
+            for word in "$@"; do remote_command="$remote_command $(quote_word "$word")"; done
+            /usr/bin/ssh -F "$ssh_config" -n -T mac-node-local "$remote_command"
+          }
+
+          # Copies the checkout into the workspace; sets workspace_id.
+          prepare_workspace() {
+            # plutil reads JSON from stdin on macOS 12 and later.
+            init_json=$(mac_run workspace-init --source-path "$GITHUB_WORKSPACE" --client ci)
+            workspace_id=$(printf '%s' "$init_json" | /usr/bin/plutil -extract workspace_id raw -o - -)
+            src_path=$(printf '%s' "$init_json" | /usr/bin/plutil -extract src_path raw -o - -)
+            [[ $src_path =~ ^[0-9a-f]{16}/src/$ ]] || { echo "unexpected src_path '$src_path'" >&2; exit 70; }
+            wait_for_idle_workspace
+            sync_checkout_to "$src_path"
+          }
+
+          # Runs rsync of the checkout into $1, the src_path relative to the folder that rrsync, behind mac-node-dispatch,
+          # is limited to. rrsync takes an exclusive lock on that folder, which holds every workspace, so a sync from another
+          # runner on the same Mac can be refused with the message below. That refusal ends as soon as the other sync does:
+          # retry it, at most 5 attempts in all, after 2, 4, 8 and 16 s. Any other failure ends the function at once.
+          sync_checkout_to() {
+            local rrsync_busy_message='Another instance of rrsync is already accessing this directory' max_attempts=5
+            local rsync_stderr_file="$RUNNER_TEMP/rsync-stderr.txt" attempt rsync_exit retry_delay_s=2
+            for ((attempt = 1; ; attempt++)); do
+              rsync_exit=0
+              /opt/homebrew/bin/rsync -a --delete --timeout=60 -e "/usr/bin/ssh -F $ssh_config -T" \
+                --exclude=.git --exclude=.claude/worktrees '--exclude=.env*' '--exclude=*.pem' '--exclude=*.p12' \
+                '--exclude=*.key' '--exclude=id_*' --exclude=DerivedData --exclude=.build --exclude=build/ \
+                --exclude=node_modules \
+                "$GITHUB_WORKSPACE/" "mac-node-local:$1" 2> "$rsync_stderr_file" || rsync_exit=$?
+              cat "$rsync_stderr_file" >&2
+              if [ "$rsync_exit" -eq 0 ]; then return 0; fi
+              if [ "$attempt" -ge "$max_attempts" ] || ! grep -q -F "$rrsync_busy_message" "$rsync_stderr_file"; then
+                return "$rsync_exit"
+              fi
+              echo "rrsync is busy with another sync (attempt $attempt of $max_attempts); retrying in $retry_delay_s s"
+              sleep "$retry_delay_s"
+              retry_delay_s=$((retry_delay_s * 2))
+            done
+          }
+
+          # Waits until no job of this workspace is queued or running: GitHub may kill a cancelled run before its trap has
+          # cancelled the job, and the next run's rsync must not replace the sources while that job still reads them.
+          # `status` lists only jobs that are not terminal.
+          wait_for_idle_workspace() {
+            local deadline=$((SECONDS + 1200)) busy_job_id
+            while true; do
+              busy_job_id=$(find_job_in_workspace "$(mac_run status)")
+              if [ -z "$busy_job_id" ]; then return 0; fi
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "Job $busy_job_id in workspace $workspace_id still has not ended after 20 minutes" >&2
+                exit 70
+              fi
+              echo "Waiting for job $busy_job_id in this workspace to end"
+              sleep 10
+            done
+          }
+
+          # Prints the id of the first job in the `status` JSON given as $1 that belongs to this workspace, or nothing.
+          find_job_in_workspace() {
+            local job_count index
+            job_count=$(printf '%s' "$1" | /usr/bin/plutil -extract jobs raw -o - -)
+            for ((index = 0; index < job_count; index++)); do
+              if [ "$(printf '%s' "$1" | /usr/bin/plutil -extract "jobs.$index.workspace_id" raw -o - -)" = "$workspace_id" ]; then
+                printf '%s' "$1" | /usr/bin/plutil -extract "jobs.$index.job_id" raw -o - -
+                return
+              fi
+            done
+          }
+
+          # Runs one job to the end in the prepared workspace: submit, follow, and always print the results.
+          # Exit code: the job's.
+          run_job() {
+            submit_json=$(mac_run submit --workspace "$workspace_id" --client ci "$@")
+            job_id=$(printf '%s' "$submit_json" | /usr/bin/plutil -extract job_id raw -o - -)
+            job_exit=0
+            # Followed in the background so that a cancelled workflow can run the trap while waiting.
+            mac_run job "$job_id" --follow &
+            wait "$!" || job_exit=$?
+            mac_run results "$job_id" || true
+            job_id=
+            return "$job_exit"
+          }
+
+          subdir_args=()
+          if [ -n "$PROJECT_SUBDIR" ]; then subdir_args=(--subdir "$PROJECT_SUBDIR"); fi
+          workspace_file_args=()
+          if [ -n "$WORKSPACE_FILE" ]; then workspace_file_args=(--workspace-file "$WORKSPACE_FILE"); fi
+          HELPERS
+      - name: Copy the checkout to the Mac workspace
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/mac-ci.sh"
+          prepare_workspace
+          echo "WORKSPACE_ID=$workspace_id" >> "$GITHUB_ENV"
+      - name: Package tests
+        if: matrix.platform == 'macos' && github.event_name != 'pull_request' && env.PACKAGE_SUBDIR != ''
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/mac-ci.sh"
+          workspace_id=$WORKSPACE_ID
+          run_job --action test --kind package --platform macos --subdir "$PACKAGE_SUBDIR"
+      - name: Build for ${{ matrix.platform }}
+        if: github.event_name == 'schedule'
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/mac-ci.sh"
+          workspace_id=$WORKSPACE_ID
+          run_job --action build --platform "$PLATFORM" --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"} \
+            ${workspace_file_args[@]+"${workspace_file_args[@]}"}
+      - name: UI tests on ${{ matrix.platform }}
+        if: github.event_name != 'schedule'
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/mac-ci.sh"
+          workspace_id=$WORKSPACE_ID
+          run_job --action test --kind ui --platform "$PLATFORM" --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"} \
+            ${workspace_file_args[@]+"${workspace_file_args[@]}"}
