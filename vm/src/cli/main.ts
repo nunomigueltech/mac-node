@@ -71,7 +71,6 @@ const cancelDeadlineMs = 30_000;
 const giveUpAfterUnreachableMs = 10 * 60_000;
 const maintenanceDeadlineMs = 120_000;
 const drainPollIntervalMs = 30_000;
-const waitFreePollIntervalMs = 15_000;
 /** Pause between two checks of a waiting session, so an answer that returns at once never makes a busy loop. */
 const waitSessionPauseMs = 1000;
 const waitSessionPollSeconds = 30;
@@ -80,17 +79,8 @@ const maxWaitTimeoutSeconds = 7200;
 
 const platforms = ["macos", "ios-sim"] as const;
 const testKinds = ["package", "unit", "ui", "all"] as const;
-const sessionTargets = ["mac", "ios"] as const;
-type SessionTarget = (typeof sessionTargets)[number];
-/** The resources a UI session of each target takes: any one free one lets it start. */
-const sessionResourceNames: Record<SessionTarget, readonly string[]> = {
-  mac: ["mac-desktop"],
-  ios: ["sim-slot-1", "sim-slot-2"],
-};
-
 const usage = `Usage:
   mac-test status
-  mac-test wait-free mac|ios [--timeout SECONDS]
   mac-test wait-session <session-id> [--timeout SECONDS]
   mac-test build <path> --platform macos|ios-sim [--scheme S] [--device D]
   mac-test test <path> --kind package|unit|ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]... [--test-timeout SECONDS]
@@ -102,8 +92,6 @@ const usage = `Usage:
 
 --device (ios-sim): iphone (default), ipad, or a simulator model name such as "iPhone 16e"; each run uses its own copy, deleted afterwards.
 --test-timeout (ui and all): time limit of each UI test in seconds, 1 to 600, default 300; a test that runs longer fails by name.
-
-wait-free waits until a UI session could start: mac-desktop is free (mac) or a simulator slot is free (ios), and nobody is waiting in line for it. It checks every 15 s and reserves nothing, so it is only a check: to get a session, start it with ui_session_start (it waits in line by itself) and use wait-session. --timeout: 1 to 7200 seconds, default 1200. It exits 0 when free, 3 when still busy at the timeout, 4 when the Mac was unreachable at the last check.
 
 wait-session waits until a UI session that waits in line for its resource is active, and keeps its place meanwhile: a waiting session gives up its place after 120 s without a call, and wait-session asks about it every 30 s. Run it as a background command instead of polling from the conversation. --timeout: 1 to 7200 seconds, default 1200. It exits 0 when the session is active, 70 when it ended, 3 when still not active at the timeout, 4 when the Mac was unreachable at the last check, 130 when interrupted.
 
@@ -117,7 +105,6 @@ class UsageError extends Error {}
 type Command =
   | { name: "help" }
   | { name: "status" }
-  | { name: "wait-free"; target: SessionTarget; timeoutSeconds: number }
   | { name: "wait-session"; sessionId: string; timeoutSeconds: number }
   | { name: "gc"; request: CleanupRequest }
   | { name: "drain"; isResume: boolean }
@@ -162,14 +149,6 @@ function parseTestTimeoutSeconds(text: string | undefined): number | undefined {
   return seconds;
 }
 
-function parseSessionTarget(text: string | undefined): SessionTarget {
-  const target = sessionTargets.find((candidate) => candidate === text);
-  if (target === undefined) {
-    throw new UsageError(`wait-free needs a target: ${sessionTargets.join(" or ")}`);
-  }
-  return target;
-}
-
 function parseWaitTimeoutSeconds(text: string | undefined): number {
   if (text === undefined) {
     return defaultWaitTimeoutSeconds;
@@ -190,14 +169,6 @@ function parseCommand(args: string[]): Command {
     case "status":
       parseOptions(rest, {}, 0);
       return { name: "status" };
-    case "wait-free": {
-      const { values, positionals } = parseOptions(rest, { timeout: { type: "string" } }, 1, "target");
-      return {
-        name: "wait-free",
-        target: parseSessionTarget(positionals[0]),
-        timeoutSeconds: parseWaitTimeoutSeconds(values.timeout),
-      };
-    }
     case "wait-session": {
       const { values, positionals } = parseOptions(rest, { timeout: { type: "string" } }, 1, "session-id");
       return { name: "wait-session", sessionId: positionals[0] ?? "", timeoutSeconds: parseWaitTimeoutSeconds(values.timeout) };
@@ -285,8 +256,6 @@ export async function runCli(args: string[], io: CliIo): Promise<number> {
         return 0;
       case "status":
         return await printStatus(io);
-      case "wait-free":
-        return await waitUntilSessionCouldStart(command.target, command.timeoutSeconds, io);
       case "wait-session":
         return await waitUntilSessionActive(command.sessionId, command.timeoutSeconds, io);
       case "job":
@@ -395,37 +364,6 @@ function formatBytes(bytes: number): string {
 }
 
 /**
- * Checks the Mac's status every 15 s until a resource the target's sessions take is free and nobody waits for it.
- * An unreachable Mac counts as busy until the timeout; the exit code then says which of the two the last check saw.
- */
-async function waitUntilSessionCouldStart(target: SessionTarget, timeoutSeconds: number, io: CliIo): Promise<number> {
-  let lastHoldersLine = "";
-  return pollMac(
-    {
-      timeoutSeconds,
-      pauseMs: waitFreePollIntervalMs,
-      rerunCommand: "mac-test wait-free",
-      timeoutMessage: `Still busy after ${timeoutSeconds} s`,
-      check: async () => {
-        const resources = findSessionResources(await readMacStatus(io.node), target);
-        const freeResource = resources.find((resource) => resource.holder === null && (resource.waiting ?? []).length === 0);
-        if (freeResource !== undefined) {
-          io.out(`${freeResource.name} is free`);
-          return 0;
-        }
-        const holdersLine = resources.map(describeResource).join("; ");
-        if (holdersLine !== lastHoldersLine) {
-          lastHoldersLine = holdersLine;
-          io.out(`${formatLocalTime(io.node.now())} ${holdersLine}`);
-        }
-        return undefined;
-      },
-    },
-    io,
-  );
-}
-
-/**
  * Asks about the session until it is active (`session --wait-seconds 30` answers as soon as its state changes).
  * On the Mac every such question counts as a poll that keeps a waiting session's place in line.
  */
@@ -516,15 +454,6 @@ async function pollMac(poll: MacPoll, io: CliIo): Promise<number> {
 /** The agent's sandbox cannot open a connection to the Mac: the MCP tools open the one that mac-test reuses. */
 function describeUnreachableAtTimeout(reason: string, command: string): string {
   return `Mac unreachable (${reason}): call mac_status once to reopen the connection, then run ${command} again; do not loop.`;
-}
-
-function findSessionResources(status: StatusResult, target: SessionTarget): ResourceStatus[] {
-  const names = sessionResourceNames[target];
-  const resources = status.resources.filter((resource) => names.includes(resource.name));
-  if (resources.length === 0) {
-    throw new Error(`The Mac's status lists none of ${names.join(", ")}`);
-  }
-  return resources;
 }
 
 async function runGc(request: CleanupRequest, io: CliIo): Promise<number> {
