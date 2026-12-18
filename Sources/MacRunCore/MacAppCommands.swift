@@ -14,12 +14,20 @@ struct MacAppAnswer: Decodable, Equatable {
 /// Accessibility and Screen Recording grants; the XCTest driver needs none.
 protocol MacAppCommandRunning {
     func run(_ arguments: [String]) throws -> MacAppAnswer
+    /// Only the XCTest driver can drag; `macui` refuses.
+    func drag(_ drag: DriverDrag) throws
 }
 
 extension AppControl: MacAppCommandRunning {
     func run(_ arguments: [String]) throws -> MacAppAnswer {
         try JSONDecoder().decode(
             MacAppAnswer.self, from: try runMacUI(arguments, timeoutSeconds: MacOSUIDriver.toolTimeoutSeconds))
+    }
+
+    func drag(_ drag: DriverDrag) throws {
+        throw CommandLineError.invalidInput(
+            "drag needs the XCTest driver, and this session uses driver \"macui\", which cannot start a drag; "
+                + "end it and start a new session with the default driver")
     }
 }
 
@@ -36,14 +44,29 @@ struct XCTestCommandRunner: MacAppCommandRunning {
         return MacAppAnswer(window: response.window, tree: response.tree)
     }
 
+    func drag(_ drag: DriverDrag) throws {
+        let response: DriverResponse
+        do {
+            response = try client.exchange(.drag(drag: drag))
+        } catch let failure as XCTestDriverClient.TransportFailure {
+            // macui cannot drag, so the advice to fall back to it does not apply.
+            throw CommandLineError.internalFailure("\(failure.description). End this session and start a new one.")
+        }
+        guard response.exitCode == 0 else { throw makeError(for: response, advice: nil) }
+    }
+
     /// 65 (invalid input) and 77 (refused) mean what they mean for `macui`. Any other code is the driver's own failure and
-    /// is reported as 70, with the driver's message and the advice to use `macui`.
-    private func makeError(for response: DriverResponse) -> CommandLineError {
+    /// is reported as 70, with the driver's message and `advice` when there is one.
+    private func makeError(
+        for response: DriverResponse, advice: String? = XCTestDriverClient.fallbackAdvice
+    ) -> CommandLineError {
         let message = response.message ?? ""
         if [65, 77].contains(response.exitCode) {
             return appControl.makeError(forMacUIExitStatus: response.exitCode, message: message)
         }
-        return .internalFailure(message.isEmpty ? XCTestDriverClient.fallbackAdvice : "\(message). \(XCTestDriverClient.fallbackAdvice)")
+        let sentences = [message, advice ?? ""].filter { !$0.isEmpty }
+        if sentences.isEmpty { return .internalFailure("The XCTest driver failed with exit code \(response.exitCode)") }
+        return .internalFailure(sentences.joined(separator: ". "))
     }
 
     private static func capturePath(of arguments: [String]) -> String? {

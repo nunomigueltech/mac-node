@@ -96,6 +96,46 @@ struct UICommandLineTests {
         #expect(exitCode("tap", ["--x", "1.5", "--y", "0"]) == 65)
     }
 
+    // MARK: Drag
+
+    @Test func parsesADragBetweenElementsAndPixelsWithADefaultHold() throws {
+        #expect(try parse("drag", ["--from-id", "src", "--to-label", "Target"])
+            == .drag(from: .element(.identifier("src")), to: .element(.label("Target")), modifiers: [], holdSeconds: 0.5))
+        #expect(try parse("drag", ["--from-x", "10", "--from-y", "20", "--to-x", "30", "--to-y", "40"])
+            == .drag(from: .pixel(PixelPoint(x: 10, y: 20)), to: .pixel(PixelPoint(x: 30, y: 40)), modifiers: [], holdSeconds: 0.5))
+    }
+
+    @Test func parsesDragModifiersAndHold() throws {
+        let operation = try parse(
+            "drag", ["--from-label", "A", "--to-id", "b", "--modifier", "option", "--modifier", "shift", "--hold-seconds", "1.25"])
+
+        #expect(operation == .drag(from: .element(.label("A")), to: .element(.identifier("b")), modifiers: [.option, .shift], holdSeconds: 1.25))
+    }
+
+    @Test func requiresExactlyOneSourceAndOneTargetForADrag() {
+        #expect(exitCode("drag") == 64)
+        #expect(exitCode("drag", ["--from-id", "a"]) == 64)
+        #expect(exitCode("drag", ["--to-id", "a"]) == 64)
+        #expect(exitCode("drag", ["--from-id", "a", "--from-label", "b", "--to-id", "c"]) == 64)
+        #expect(exitCode("drag", ["--from-id", "a", "--from-x", "1", "--from-y", "2", "--to-id", "c"]) == 64)
+        #expect(exitCode("drag", ["--from-id", "a", "--to-id", "c", "--to-label", "d"]) == 64)
+        #expect(exitCode("drag", ["--from-id", "a", "--to-x", "1"]) == 64)
+        #expect(exitCode("drag", ["--id", "a", "--to-id", "c"]) == 64)
+    }
+
+    @Test func rejectsABadHoldOrModifierOrCoordinateForADrag() {
+        let ends = ["--from-id", "a", "--to-id", "b"]
+        #expect(exitCode("drag", ends + ["--hold-seconds", "-0.1"]) == 65)
+        #expect(exitCode("drag", ends + ["--hold-seconds", "5.1"]) == 65)
+        #expect(exitCode("drag", ends + ["--hold-seconds", "soon"]) == 65)
+        #expect(exitCode("drag", ends + ["--hold-seconds", "nan"]) == 65)
+        #expect(exitCode("drag", ends + ["--modifier", "meta"]) == 65)
+        #expect(exitCode("drag", ["--from-id", "-a", "--to-id", "b"]) == 65)
+        #expect(exitCode("drag", ["--from-x", "10001", "--from-y", "0", "--to-id", "b"]) == 65)
+        #expect(exitCode("drag", ends + ["--hold-seconds", "0"]) == nil)
+        #expect(exitCode("drag", ends + ["--hold-seconds", "5"]) == nil)
+    }
+
     // MARK: Flag injection
 
     @Test func rejectsFreeFormValuesThatCouldBeReadAsFlags() {

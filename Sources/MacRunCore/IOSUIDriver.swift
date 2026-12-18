@@ -50,7 +50,7 @@ struct IOSUIDriver: UIDriver {
         case .grant(let service): try simctl(["privacy", simulator.udid, "grant", service.rawValue, status.app.bundleID])
         case .device(let button): try runAXe(AXeInvocation.button(button, udid: simulator.udid))
         case .appearance(let mode): try simctl(["ui", simulator.udid, "appearance", mode.rawValue])
-        case .menuSelect, .windowResize:
+        case .menuSelect, .windowResize, .drag:
             preconditionFailure("\(operation) is not supported on iOS and was refused before the driver")
         }
         return UIResult()

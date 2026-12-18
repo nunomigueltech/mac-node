@@ -8,13 +8,62 @@ public enum DriverWire {
     public static let stopFileName = "stop"
     public static let directoryVariable = "MACNODE_XCDRIVER_DIR"
     public static let maxSecondsVariable = "MACNODE_XCDRIVER_MAX_SECONDS"
+    /// The answer to a request whose command this driver cannot read.
+    public static let unknownCommandMessage =
+        "Unknown command; this session's XCTest driver is older than mac-run: end the session and start a new one."
 }
 
-/// What the driver is asked: to answer `hello`, or to run one command of macui's own argument list, the command's
-/// name first, then the target options and the command's options, as `macui` takes them.
+/// What the driver is asked: to answer `hello`, to run one command of macui's own argument list, the command's
+/// name first, then the target options and the command's options, as `macui` takes them, or to drag, which `macui`
+/// cannot do.
 public enum DriverCommand: Equatable, Codable, Sendable {
     case hello
     case macui(arguments: [String])
+    case drag(drag: DriverDrag)
+}
+
+/// One end of a drag: an element, which the driver resolves to its center, or a point in window points.
+public enum DragEndpoint: Equatable, Codable, Sendable {
+    case elementIdentifier(identifier: String)
+    case elementLabel(label: String)
+    case windowPoint(point: Point)
+}
+
+extension Modifier: Codable {}
+
+/// A drag on the app of the session. The app is named as it is in `macui`'s `--pid --bundle-id --app-path`, and the
+/// driver checks its identity and both end points before the gesture.
+public struct DriverDrag: Equatable, Codable, Sendable {
+    public static let holdSecondsRange = 0.0...5.0
+    public static let defaultHoldSeconds = 0.5
+
+    public var pid: Int32
+    public var bundleID: String
+    public var appPath: String
+    public var from: DragEndpoint
+    public var to: DragEndpoint
+    public var modifiers: [Modifier]
+    /// How long the pointer rests on the end point before it is released.
+    public var holdSeconds: Double
+
+    /// The decoder turns `bundle_id` into `bundleId`, so that is the key spelled here.
+    private enum CodingKeys: String, CodingKey {
+        case pid, appPath, from, to, modifiers, holdSeconds
+        case bundleID = "bundleId"
+    }
+
+    public init(
+        pid: Int32, bundleID: String, appPath: String, from: DragEndpoint, to: DragEndpoint,
+        modifiers: [Modifier], holdSeconds: Double
+    ) {
+        self.pid = pid
+        self.bundleID = bundleID
+        self.appPath = appPath
+        self.from = from
+        self.to = to
+        self.modifiers = modifiers
+        self.holdSeconds = holdSeconds
+    }
 }
 
 /// Written by `mac-run` to `<dir>/request.json` (`DriverWire.requestFileName`). The driver answers on `127.0.0.1:<port>`, sending `token` first.
@@ -30,6 +79,13 @@ public struct DriverRequest: Equatable, Codable, Sendable {
         self.token = token
         self.command = command
     }
+}
+
+/// The part of a request that is enough to answer it: what the driver needs when it cannot read the command.
+public struct DriverRequestHeader: Equatable, Codable, Sendable {
+    public var id: String
+    public var port: UInt16
+    public var token: String
 }
 
 /// `exitCode` is the exit code `macui` would give: 0 on success, 64, 65, 77, or 70 for a failure of the driver itself.
@@ -73,6 +129,10 @@ public enum DriverJSON {
 
     public static func decodeRequest(from data: Data) throws -> DriverRequest {
         try makeDecoder().decode(DriverRequest.self, from: data)
+    }
+
+    public static func decodeRequestHeader(from data: Data) throws -> DriverRequestHeader {
+        try makeDecoder().decode(DriverRequestHeader.self, from: data)
     }
 
     public static func decodeResponse(from data: Data) throws -> DriverResponse {

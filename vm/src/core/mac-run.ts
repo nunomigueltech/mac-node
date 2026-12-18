@@ -193,7 +193,7 @@ export interface Screenshot {
 }
 
 export type UiAction =
-  | "launch" | "terminate" | "reset" | "screenshot" | "tree" | "logs" | "tap" | "type" | "key" | "scroll"
+  | "launch" | "terminate" | "reset" | "screenshot" | "tree" | "logs" | "tap" | "type" | "key" | "drag" | "scroll"
   | "swipe" | "wait-for" | "menu-select" | "window-resize" | "open-url" | "set-location" | "push" | "grant"
   | "device" | "appearance";
 
@@ -218,10 +218,15 @@ export interface UiOptions {
   modifiers?: KeyModifier[];
   direction?: string;
   amount?: number;
+  fromId?: string;
+  fromLabel?: string;
   fromX?: number;
   fromY?: number;
+  toId?: string;
+  toLabel?: string;
   toX?: number;
   toY?: number;
+  holdSeconds?: number;
   timeoutSeconds?: number;
   gone?: boolean;
   items?: string[];

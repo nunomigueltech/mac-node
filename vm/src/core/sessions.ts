@@ -4,6 +4,7 @@ import { retryWhileMacUnreachable, type MacNode } from "./jobs.ts";
 import type {
   SessionDriver,
   SessionStateResult,
+  KeyModifier,
   SessionTarget,
   UiAction,
   UiOptions,
@@ -46,18 +47,27 @@ export interface TargetInput {
   y?: number;
 }
 
-/** Exactly one of id, label or (x and y); returns just that part. With `isRequired` false, no target at all is fine. */
-export function requireTarget(input: TargetInput, { isRequired }: { isRequired: boolean }): UiOptions {
+/**
+ * Exactly one of id, label or (x and y); returns just that part. With `isRequired` false, no target at all is fine.
+ * For one end of a drag, `end` prefixes the names in the messages (`from_id`).
+ */
+export function requireTarget(
+  input: TargetInput,
+  { isRequired, end }: { isRequired: boolean; end?: "from" | "to" },
+): UiOptions {
+  const name = (field: string) => (end === undefined ? field : `${end}_${field}`);
   const hasPoint = input.x !== undefined || input.y !== undefined;
   const givenKinds = [input.id !== undefined, input.label !== undefined, hasPoint].filter(Boolean).length;
   if (givenKinds === 0 && !isRequired) {
     return {};
   }
   if (givenKinds !== 1) {
-    throw new InvalidInputError("Give exactly one target: id, label, or both x and y");
+    throw new InvalidInputError(
+      `Give exactly one ${end ?? "target"}: ${name("id")}, ${name("label")}, or both ${name("x")} and ${name("y")}`,
+    );
   }
   if (hasPoint && (input.x === undefined || input.y === undefined)) {
-    throw new InvalidInputError("A coordinate target needs both x and y");
+    throw new InvalidInputError(`A coordinate ${end ?? "target"} needs both ${name("x")} and ${name("y")}`);
   }
   return { id: input.id, label: input.label, x: input.x, y: input.y };
 }
@@ -82,6 +92,30 @@ export function requireSwipeOptions(input: SwipeInput): UiOptions {
     return { fromX: input.from_x, fromY: input.from_y, toX: input.to_x, toY: input.to_y };
   }
   throw new InvalidInputError("Give either direction, or all of from_x, from_y, to_x and to_y");
+}
+
+export interface DragInput {
+  from_id?: string;
+  from_label?: string;
+  from_x?: number;
+  from_y?: number;
+  to_id?: string;
+  to_label?: string;
+  to_x?: number;
+  to_y?: number;
+  modifiers?: KeyModifier[];
+  hold_seconds?: number;
+}
+
+/** One source and one target, each exactly one of id, label or (x and y). */
+export function requireDragOptions(input: DragInput): UiOptions {
+  const from = requireTarget({ id: input.from_id, label: input.from_label, x: input.from_x, y: input.from_y }, { isRequired: true, end: "from" });
+  const to = requireTarget({ id: input.to_id, label: input.to_label, x: input.to_x, y: input.to_y }, { isRequired: true, end: "to" });
+  return {
+    fromId: from.id, fromLabel: from.label, fromX: from.x, fromY: from.y,
+    toId: to.id, toLabel: to.label, toX: to.x, toY: to.y,
+    modifiers: input.modifiers, holdSeconds: input.hold_seconds,
+  };
 }
 
 /**

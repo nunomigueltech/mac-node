@@ -33,6 +33,8 @@ struct MacOSUIDriver: UIDriver {
         case .type(let text): try type(text)
         case .key(let key, let modifiers):
             try run("key", ["--key", key.name] + modifiers.flatMap { ["--modifier", $0.rawValue] })
+        case .drag(let from, let to, let modifiers, let holdSeconds):
+            try drag(from: from, to: to, modifiers: modifiers, holdSeconds: holdSeconds)
         case .scroll(let direction, let amount, let pixel): try scroll(direction, amount: amount, at: pixel)
         case .waitFor(let query, let timeoutSeconds, let toBeGone):
             try waitForElement(query, toBeGone: toBeGone, timeoutSeconds: timeoutSeconds) {
@@ -99,6 +101,24 @@ struct MacOSUIDriver: UIDriver {
     private func click(at pixel: PixelPoint) throws {
         let point = try windowPoint(of: pixel)
         try run("click", ["--x", String(point.x), "--y", String(point.y)])
+    }
+
+    private func drag(from: UITarget, to: UITarget, modifiers: [Modifier], holdSeconds: Double) throws {
+        try commands.drag(
+            DriverDrag(
+                pid: try appControl.runningPID(of: status.app), bundleID: status.app.bundleID, appPath: status.app.path,
+                from: try dragEndpoint(of: from), to: try dragEndpoint(of: to), modifiers: modifiers,
+                holdSeconds: holdSeconds))
+    }
+
+    private func dragEndpoint(of target: UITarget) throws -> DragEndpoint {
+        switch target {
+        case .element(.identifier(let identifier)): return .elementIdentifier(identifier: identifier)
+        case .element(.label(let label)): return .elementLabel(label: label)
+        case .pixel(let pixel):
+            let point = try windowPoint(of: pixel)
+            return .windowPoint(point: Point(x: Double(point.x), y: Double(point.y)))
+        }
     }
 
     private func scroll(_ direction: ScrollDirection, amount: Int, at pixel: PixelPoint?) throws {

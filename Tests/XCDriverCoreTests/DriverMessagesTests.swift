@@ -29,6 +29,30 @@ private func encodedText(_ response: DriverResponse) throws -> String {
     #expect(try decodeRequest(text) == request)
 }
 
+private let sampleDrag = DriverDrag(
+    pid: 4242, bundleID: "dev.example.app", appPath: "/Stage/App.app",
+    from: .elementIdentifier(identifier: "dragSource"), to: .windowPoint(point: Point(x: 120, y: 80)),
+    modifiers: [.option], holdSeconds: 1.5)
+
+@Test func carriesADragInTheRequestAsLabelledJSON() throws {
+    let request = DriverRequest(id: "r3", port: 50123, token: "t", command: .drag(drag: sampleDrag))
+
+    let text = try encodedText(request)
+
+    #expect(
+        text
+            == #"{"command":{"drag":{"drag":{"app_path":"/Stage/App.app","bundle_id":"dev.example.app","from":{"element_identifier":{"identifier":"dragSource"}},"hold_seconds":1.5,"modifiers":["option"],"pid":4242,"to":{"window_point":{"point":{"x":120,"y":80}}}}}},"id":"r3","port":50123,"token":"t"}"#
+    )
+    #expect(try decodeRequest(text) == request)
+}
+
+@Test func readsTheHeaderOfARequestWhoseCommandItDoesNotKnow() throws {
+    let json = #"{"id": "r4", "port": 4000, "token": "t4", "command": {"teleport": {"where": "home"}}}"#
+
+    #expect(throws: (any Error).self) { try decodeRequest(json) }
+    #expect(try DriverJSON.decodeRequestHeader(from: Data(json.utf8)) == DriverRequestHeader(id: "r4", port: 4000, token: "t4"))
+}
+
 @Test func decodesHelloWithoutArguments() throws {
     let request = try decodeRequest(#"{"id": "r2", "port": 1, "token": "t", "command": {"hello": {}}}"#)
     #expect(request.command == .hello)

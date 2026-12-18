@@ -126,10 +126,14 @@ struct AppControl {
     /// `--pid --bundle-id --app-path`, which every target-bound macui command needs. They always come
     /// from the session's state, never from a client option.
     func macUITargetArguments(for app: SessionApp) throws -> [String] {
+        ["--pid", String(try runningPID(of: app)), "--bundle-id", app.bundleID, "--app-path", app.path]
+    }
+
+    func runningPID(of app: SessionApp) throws -> Int32 {
         guard let pid = app.pid else {
             throw CommandLineError.invalidInput("The app of this session is not running; launch it first")
         }
-        return ["--pid", String(pid), "--bundle-id", app.bundleID, "--app-path", app.path]
+        return pid
     }
 
     /// Runs macui and returns its standard output. Its exit codes become mac-run's: 65 invalid input or

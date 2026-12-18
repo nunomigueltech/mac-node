@@ -1,5 +1,6 @@
 import Foundation
 import UICore
+import XCDriverCore
 
 /// The `--service` values of `ui grant`; they are `simctl privacy` service names.
 enum PrivacyService: String, CaseIterable, Equatable {
@@ -43,6 +44,7 @@ enum UIOperation: Equatable {
     case tap(UITarget)
     case type(text: String)
     case key(Key, modifiers: [Modifier])
+    case drag(from: UITarget, to: UITarget, modifiers: [Modifier], holdSeconds: Double)
     case scroll(ScrollDirection, amount: Int, at: PixelPoint?)
     case swipe(SwipeMotion)
     case waitFor(ElementQuery, timeoutSeconds: Int, toBeGone: Bool)
@@ -58,7 +60,7 @@ enum UIOperation: Equatable {
     /// Whether the app of a session on `target` can do this; the other actions work on one platform only.
     func isSupported(on target: SessionTarget) -> Bool {
         switch self {
-        case .menuSelect, .windowResize: target == .mac
+        case .menuSelect, .windowResize, .drag: target == .mac
         case .swipe, .openURL, .setLocation, .push, .grant, .device, .appearance: target == .ios
         default: true
         }
@@ -81,7 +83,7 @@ struct UIRequest: Equatable {
 
 /// The action names of `mac-run ui` with the options each one takes besides `--session`.
 enum UIAction: String, CaseIterable {
-    case launch, terminate, reset, screenshot, tree, logs, tap, type, key, scroll, swipe
+    case launch, terminate, reset, screenshot, tree, logs, tap, type, key, drag, scroll, swipe
     case waitFor = "wait-for"
     case menuSelect = "menu-select"
     case windowResize = "window-resize"
@@ -98,6 +100,12 @@ enum UIAction: String, CaseIterable {
         case .tap: OptionSpec(valued: ["--id", "--label", "--x", "--y"])
         case .type: OptionSpec(valued: ["--text"])
         case .key: OptionSpec(valued: ["--key", "--modifier"], repeatable: ["--modifier"])
+        case .drag:
+            OptionSpec(
+                valued: [
+                    "--from-id", "--from-label", "--from-x", "--from-y", "--to-id", "--to-label", "--to-x", "--to-y",
+                    "--modifier", "--hold-seconds",
+                ], repeatable: ["--modifier"])
         case .scroll: OptionSpec(valued: ["--direction", "--amount", "--x", "--y"])
         case .swipe: OptionSpec(valued: ["--direction", "--from-x", "--from-y", "--to-x", "--to-y"])
         case .waitFor: OptionSpec(valued: ["--id", "--label", "--timeout-seconds"], flags: ["--gone"])
@@ -148,6 +156,7 @@ extension CommandParser {
         case .tap: return .tap(try parseRequiredTarget(arguments))
         case .type: return .type(text: try parseText(arguments))
         case .key: return try parseKey(arguments)
+        case .drag: return try parseDrag(arguments)
         case .scroll: return try parseScroll(arguments)
         case .swipe: return .swipe(try parseSwipeMotion(arguments))
         case .waitFor: return try parseWaitFor(arguments)
@@ -175,14 +184,29 @@ extension CommandParser {
 
     // MARK: Targets
 
-    private static func parseRequiredTarget(_ arguments: ParsedOptions) throws -> UITarget {
-        let element = try arguments.elementQuery()
-        let pixel = try parsePixel(arguments, xOption: "--x", yOption: "--y")
+    /// A target given by `--<prefix>id`, `--<prefix>label` or `--<prefix>x` with `--<prefix>y`; `role` names it in messages.
+    private static func parseRequiredTarget(
+        _ arguments: ParsedOptions, prefix: String = "", role: String = "target"
+    ) throws -> UITarget {
+        let element = try parseElementQuery(arguments, prefix: prefix)
+        let pixel = try parsePixel(arguments, xOption: "--\(prefix)x", yOption: "--\(prefix)y")
+        let choices = "--\(prefix)id, --\(prefix)label or --\(prefix)x with --\(prefix)y"
         switch (element, pixel) {
         case (let query?, nil): return .element(query)
         case (nil, let point?): return .pixel(point)
-        case (nil, nil): throw CommandLineError.usage("Missing target: pass --id, --label or --x with --y")
-        default: throw CommandLineError.usage("Pass exactly one target: --id, --label or --x with --y")
+        case (nil, nil): throw CommandLineError.usage("Missing \(role): pass \(choices)")
+        default: throw CommandLineError.usage("Pass exactly one \(role): \(choices)")
+        }
+    }
+
+    private static func parseElementQuery(_ arguments: ParsedOptions, prefix: String = "") throws -> ElementQuery? {
+        let idOption = "--\(prefix)id"
+        let labelOption = "--\(prefix)label"
+        switch (try arguments.freeFormValue(idOption), try arguments.freeFormValue(labelOption)) {
+        case (let identifier?, nil): return .identifier(identifier)
+        case (nil, let label?): return .label(label)
+        case (nil, nil): return nil
+        default: throw CommandLineError.usage("Pass exactly one of \(idOption) or \(labelOption)")
         }
     }
 
@@ -200,10 +224,23 @@ extension CommandParser {
 
     private static func parseKey(_ arguments: ParsedOptions) throws -> UIOperation {
         let key = try UIRules.parseKey(arguments.requiredValue("--key"))
-        let modifiers = try arguments.freeFormValues("--modifier").map {
+        return .key(key, modifiers: try parseModifiers(arguments))
+    }
+
+    private static func parseModifiers(_ arguments: ParsedOptions) throws -> [Modifier] {
+        try arguments.freeFormValues("--modifier").map {
             try OptionValue.enumCase(Modifier.self, $0, option: "--modifier")
         }
-        return .key(key, modifiers: modifiers)
+    }
+
+    private static func parseDrag(_ arguments: ParsedOptions) throws -> UIOperation {
+        .drag(
+            from: try parseRequiredTarget(arguments, prefix: "from-", role: "source"),
+            to: try parseRequiredTarget(arguments, prefix: "to-"),
+            modifiers: try parseModifiers(arguments),
+            holdSeconds: try arguments.value("--hold-seconds").map {
+                try parseNumber($0, "--hold-seconds", in: DriverDrag.holdSecondsRange)
+            } ?? DriverDrag.defaultHoldSeconds)
     }
 
     private static func parseScroll(_ arguments: ParsedOptions) throws -> UIOperation {
@@ -227,7 +264,7 @@ extension CommandParser {
     }
 
     private static func parseWaitFor(_ arguments: ParsedOptions) throws -> UIOperation {
-        guard let query = try arguments.elementQuery() else {
+        guard let query = try parseElementQuery(arguments) else {
             throw CommandLineError.usage("Missing target: pass --id or --label")
         }
         return .waitFor(
@@ -291,7 +328,10 @@ extension CommandParser {
     private static func requiredNumber(
         _ arguments: ParsedOptions, _ option: String, in range: ClosedRange<Double>
     ) throws -> Double {
-        let text = try arguments.requiredValue(option)
+        try parseNumber(try arguments.requiredValue(option), option, in: range)
+    }
+
+    private static func parseNumber(_ text: String, _ option: String, in range: ClosedRange<Double>) throws -> Double {
         guard let number = Double(text), number.isFinite, range.contains(number) else {
             throw invalidValue(text, option, "must be a number from \(range.lowerBound) to \(range.upperBound)")
         }
@@ -315,6 +355,8 @@ extension Usage {
           tap (--id I | --label L | --x N --y N)
           type --text T                  no line breaks; press return with key
           key --key K [--modifier M]...  M is cmd, shift, option or control
+          drag (--from-id I | --from-label L | --from-x N --from-y N) (--to-id I | --to-label L | --to-x N --to-y N)
+               [--modifier M]... [--hold-seconds 0..5]   macOS only; starts a real drag (default hold 0.5 s)
           scroll --direction up|down|left|right [--amount 1..20] [--x N --y N]
           swipe (--direction D | --from-x N --from-y N --to-x N --to-y N)   iOS only
           wait-for (--id I | --label L) [--timeout-seconds 1..30] [--gone]

@@ -100,11 +100,11 @@ after(async () => {
 });
 
 describe("mac-node-mcp server", () => {
-  it("lists the seven job and cleanup tools and the twenty-three UI tools", async () => {
+  it("lists the seven job and cleanup tools and the twenty-four UI tools", async () => {
     const { tools } = await client.listTools();
 
     assert.deepEqual(tools.map((tool) => tool.name).sort(), [
-      "app_launch", "app_reset", "app_terminate", "click", "device", "grant_permission", "logs",
+      "app_launch", "app_reset", "app_terminate", "click", "device", "drag", "grant_permission", "logs",
       "mac_build", "mac_cancel", "mac_gc", "mac_job", "mac_results", "mac_status", "mac_test",
       "menu_select", "open_url", "press_key", "push_notification", "screenshot", "scroll", "set_appearance",
       "set_location", "swipe", "tap", "type_text", "ui_session_end", "ui_session_start", "ui_tree",
@@ -132,6 +132,33 @@ describe("mac-node-mcp server", () => {
 
     assert.equal(isError, true);
     assert.equal(output.error, "invalid_input");
+    assert.equal(await fs.readFile(sshCallsFile, "utf8"), "");
+  });
+
+  it("turnsADragIntoTheDragActionWithItsSourceTargetModifiersAndHold", async () => {
+    await setMacMode("screenshot");
+    await fs.writeFile(sshWordsFile, "");
+
+    const { isError } = await callTool("drag", {
+      session_id: sessionId, from_id: "dragSource", to_x: 30, to_y: 40, modifiers: ["option"], hold_seconds: 1.5,
+    });
+
+    assert.equal(isError, false);
+    assert.match(
+      await fs.readFile(sshWordsFile, "utf8"),
+      /'drag' '--session' '\d{8}-\d{6}-[0-9a-f]{6}' '--from-id' 'dragSource' '--to-x' '30' '--to-y' '40' '--modifier' 'option' '--hold-seconds' '1.5'/,
+    );
+  });
+
+  it("rejectsADragWithoutATargetOrWithAHoldOutsideZeroToFiveWithoutCallingTheMac", async () => {
+    await fs.writeFile(sshCallsFile, "");
+
+    const withoutTarget = await callTool("drag", { session_id: sessionId, from_id: "a" });
+    const holdTooLong = await callTool("drag", { session_id: sessionId, from_id: "a", to_id: "b", hold_seconds: 6 });
+
+    assert.equal(withoutTarget.isError, true);
+    assert.equal(withoutTarget.output.error, "invalid_input");
+    assert.equal(holdTooLong.isError, true);
     assert.equal(await fs.readFile(sshCallsFile, "utf8"), "");
   });
 
