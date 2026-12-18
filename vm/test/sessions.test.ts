@@ -4,7 +4,7 @@ import { InvalidInputError, MacUnreachableError } from "../src/core/errors.ts";
 import { requireSessionId } from "../src/core/ids.ts";
 import type { MacNode } from "../src/core/jobs.ts";
 import { createMacRunClient } from "../src/core/mac-run.ts";
-import { callUi, endSession, requireSwipeOptions, requireTarget, startSession } from "../src/core/sessions.ts";
+import { callUi, endSession, requireDragOptions, requireSwipeOptions, requireTarget, startSession } from "../src/core/sessions.ts";
 
 const sessionId = "20260101-000000-abcdef";
 const appJobId = "20260101-000000-123456";
@@ -165,6 +165,33 @@ describe("requireTarget", () => {
   it("allowsNoTargetWhenItIsOptional", () => {
     assert.deepEqual(requireTarget({}, { isRequired: false }), {});
     assert.throws(() => requireTarget({ id: "a", label: "b" }, { isRequired: false }), InvalidInputError);
+  });
+});
+
+describe("requireDragOptions", () => {
+  it("mapsEachEndToItsOwnOptionsAndPassesModifiersAndHold", () => {
+    assert.deepEqual(
+      requireDragOptions({ from_label: "Item", to_x: 5, to_y: 6, modifiers: ["cmd"], hold_seconds: 2 }),
+      {
+        fromId: undefined, fromLabel: "Item", fromX: undefined, fromY: undefined,
+        toId: undefined, toLabel: undefined, toX: 5, toY: 6, modifiers: ["cmd"], holdSeconds: 2,
+      },
+    );
+  });
+
+  it("rejectsAMissingTwoOrHalfAnEndNamingTheEnd", () => {
+    const inputs = [
+      { to_id: "b" },
+      { from_id: "a" },
+      { from_id: "a", from_label: "A", to_id: "b" },
+      { from_id: "a", to_id: "b", to_label: "B" },
+      { from_x: 1, to_id: "b" },
+      { from_id: "a", to_y: 2 },
+    ];
+    for (const input of inputs) {
+      assert.throws(() => requireDragOptions(input), InvalidInputError);
+    }
+    assert.throws(() => requireDragOptions({ from_id: "a" }), /exactly one to: to_id, to_label/);
   });
 });
 

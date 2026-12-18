@@ -10,11 +10,54 @@ public enum DriverWire {
     public static let maxSecondsVariable = "MACNODE_XCDRIVER_MAX_SECONDS"
 }
 
-/// What the driver is asked: to answer `hello`, or to run one command of macui's own argument list, the command's
-/// name first, then the target options and the command's options, as `macui` takes them.
+/// What the driver is asked: to answer `hello`, to run one command of macui's own argument list, the command's
+/// name first, then the target options and the command's options, as `macui` takes them, or to drag, which `macui`
+/// cannot do.
 public enum DriverCommand: Equatable, Codable, Sendable {
     case hello
     case macui(arguments: [String])
+    case drag(DriverDrag)
+}
+
+/// One end of a drag: an element, which the driver resolves to its center, or a point in window points.
+public enum DragEndpoint: Equatable, Codable, Sendable {
+    case elementIdentifier(String)
+    case elementLabel(String)
+    case windowPoint(Point)
+}
+
+extension Modifier: Codable {}
+
+/// A drag on the app of the session, which the driver does with the click-then-drag gesture: that is the one that
+/// starts real AppKit drag sessions (`press(forDuration:thenDragTo:)` never does). The app is named as it is in
+/// `macui`'s `--pid --bundle-id --app-path`, and the driver checks its identity and both points as for a click.
+public struct DriverDrag: Equatable, Codable, Sendable {
+    public static let holdSecondsRange = 0.0...5.0
+    public static let defaultHoldSeconds = 0.5
+    public static let pressSeconds = 0.5
+    public static let velocityInPointsPerSecond = 100.0
+
+    public var pid: Int32
+    public var bundleIdentifier: String
+    public var appPath: String
+    public var from: DragEndpoint
+    public var to: DragEndpoint
+    public var modifiers: [Modifier]
+    /// How long the pointer rests on the end point before it is released.
+    public var holdSeconds: Double
+
+    public init(
+        pid: Int32, bundleIdentifier: String, appPath: String, from: DragEndpoint, to: DragEndpoint,
+        modifiers: [Modifier], holdSeconds: Double
+    ) {
+        self.pid = pid
+        self.bundleIdentifier = bundleIdentifier
+        self.appPath = appPath
+        self.from = from
+        self.to = to
+        self.modifiers = modifiers
+        self.holdSeconds = holdSeconds
+    }
 }
 
 /// Written by `mac-run` to `<dir>/request.json` (`DriverWire.requestFileName`). The driver answers on `127.0.0.1:<port>`, sending `token` first.

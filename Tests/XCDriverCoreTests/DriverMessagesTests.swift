@@ -29,6 +29,18 @@ private func encodedText(_ response: DriverResponse) throws -> String {
     #expect(try decodeRequest(text) == request)
 }
 
+@Test func carriesADragWithItsEndpointsModifiersAndHoldInTheRequest() throws {
+    let drag = DriverDrag(
+        pid: 4242, bundleIdentifier: "dev.example.app", appPath: "/Stage/App.app",
+        from: .elementIdentifier("dragSource"), to: .windowPoint(Point(x: 120, y: 80)), modifiers: [.option, .shift],
+        holdSeconds: 1.5)
+    let request = DriverRequest(id: "r3", port: 50123, token: "t", command: .drag(drag))
+
+    let decoded = try decodeRequest(try encodedText(request))
+
+    #expect(decoded == request)
+}
+
 @Test func decodesHelloWithoutArguments() throws {
     let request = try decodeRequest(#"{"id": "r2", "port": 1, "token": "t", "command": {"hello": {}}}"#)
     #expect(request.command == .hello)

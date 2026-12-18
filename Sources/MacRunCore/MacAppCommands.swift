@@ -14,12 +14,20 @@ struct MacAppAnswer: Decodable, Equatable {
 /// Accessibility and Screen Recording grants; the XCTest driver needs none.
 protocol MacAppCommandRunning {
     func run(_ arguments: [String]) throws -> MacAppAnswer
+    /// Only the XCTest driver can drag; `macui` refuses.
+    func drag(_ drag: DriverDrag) throws
 }
 
 extension AppControl: MacAppCommandRunning {
     func run(_ arguments: [String]) throws -> MacAppAnswer {
         try JSONDecoder().decode(
             MacAppAnswer.self, from: try runMacUI(arguments, timeoutSeconds: MacOSUIDriver.toolTimeoutSeconds))
+    }
+
+    func drag(_ drag: DriverDrag) throws {
+        throw CommandLineError.invalidInput(
+            "drag needs the XCTest driver, and this session uses driver \"macui\", which cannot start a drag; "
+                + "end it and start a new session with the default driver")
     }
 }
 
@@ -34,6 +42,11 @@ struct XCTestCommandRunner: MacAppCommandRunning {
         guard response.exitCode == 0 else { throw makeError(for: response) }
         if let outputPath = Self.capturePath(of: arguments) { try writePNG(of: response, to: outputPath) }
         return MacAppAnswer(window: response.window, tree: response.tree)
+    }
+
+    func drag(_ drag: DriverDrag) throws {
+        let response = try client.run(.drag(drag))
+        guard response.exitCode == 0 else { throw makeError(for: response) }
     }
 
     /// 65 (invalid input) and 77 (refused) mean what they mean for `macui`. Any other code is the driver's own failure and

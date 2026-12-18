@@ -4,6 +4,7 @@ import { retryWhileMacUnreachable, type MacNode } from "./jobs.ts";
 import type {
   SessionDriver,
   SessionStateResult,
+  KeyModifier,
   SessionTarget,
   UiAction,
   UiOptions,
@@ -82,6 +83,43 @@ export function requireSwipeOptions(input: SwipeInput): UiOptions {
     return { fromX: input.from_x, fromY: input.from_y, toX: input.to_x, toY: input.to_y };
   }
   throw new InvalidInputError("Give either direction, or all of from_x, from_y, to_x and to_y");
+}
+
+export interface DragInput {
+  from_id?: string;
+  from_label?: string;
+  from_x?: number;
+  from_y?: number;
+  to_id?: string;
+  to_label?: string;
+  to_x?: number;
+  to_y?: number;
+  modifiers?: KeyModifier[];
+  hold_seconds?: number;
+}
+
+/** Exactly one of `<end>_id`, `<end>_label` or (`<end>_x` and `<end>_y`) for each of the two ends of a drag. */
+export function requireDragOptions(input: DragInput): UiOptions {
+  const from = requireDragEnd("from", { id: input.from_id, label: input.from_label, x: input.from_x, y: input.from_y });
+  const to = requireDragEnd("to", { id: input.to_id, label: input.to_label, x: input.to_x, y: input.to_y });
+  return {
+    fromId: from.id, fromLabel: from.label, fromX: from.x, fromY: from.y,
+    toId: to.id, toLabel: to.label, toX: to.x, toY: to.y,
+    modifiers: input.modifiers, holdSeconds: input.hold_seconds,
+  };
+}
+
+function requireDragEnd(end: "from" | "to", target: TargetInput): TargetInput {
+  const hasPoint = target.x !== undefined || target.y !== undefined;
+  const givenKinds = [target.id !== undefined, target.label !== undefined, hasPoint].filter(Boolean).length;
+  if (givenKinds !== 1) {
+    throw new InvalidInputError(`Give exactly one ${end}: ${end}_id, ${end}_label, or both ${end}_x and ${end}_y`);
+  }
+  const hasBothCoordinates = target.x !== undefined && target.y !== undefined;
+  if (hasPoint && !hasBothCoordinates) {
+    throw new InvalidInputError(`A coordinate ${end} needs both ${end}_x and ${end}_y`);
+  }
+  return target;
 }
 
 /**

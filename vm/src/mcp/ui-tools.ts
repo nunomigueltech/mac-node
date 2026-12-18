@@ -5,6 +5,8 @@ import type { UiAction, UiOptions, UiResult } from "../core/mac-run.ts";
 import {
   callUi,
   endSession,
+  requireDragOptions,
+  type DragInput,
   requireSwipeOptions,
   requireTarget,
   startSession,
@@ -141,6 +143,21 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
       modifiers: z.array(z.enum(["cmd", "shift", "option", "control"])).optional(),
     },
     ({ key, modifiers }) => ({ action: "key", options: { key, modifiers } }));
+
+  const dragEnd = (end: "from" | "to") => ({
+    [`${end}_id`]: z.string().optional().describe("Accessibility identifier of the element; its center is used."),
+    [`${end}_label`]: z.string().optional().describe("Exact accessibility label of the element; its center is used."),
+    [`${end}_x`]: pixel().optional().describe(`With ${end}_y: a point. ${coordinateNote}`),
+    [`${end}_y`]: pixel().optional().describe(`With ${end}_x: a point. ${coordinateNote}`),
+  });
+  addTool("drag", `Drags with the mouse inside the app: presses at the source, moves to the target, rests there for hold_seconds, then releases, optionally holding modifier keys. It starts real AppKit drag sessions (SwiftUI onDrag/onDrop, NSDraggingSource), so use it for drag and drop, reordering, and dragging a selection. Source: exactly one of from_id, from_label, or from_x and from_y together. Target: exactly one of to_id, to_label, or to_x and to_y together. ${coordinateNote} Both points must be on the app's own window, with no other window in front and no notification banner over them; otherwise the call is refused and nothing moves. ${macOnly} Needs the default xctest driver: a session started with driver macui refuses it. ${screenshotNote} ${sessionRules}`,
+    {
+      ...dragEnd("from"),
+      ...dragEnd("to"),
+      modifiers: z.array(z.enum(["cmd", "shift", "option", "control"])).optional().describe("Keys held during the drag, e.g. option to copy."),
+      hold_seconds: z.number().min(0).max(5).optional().describe("How long to rest on the target before releasing, so the target can react to the hover. Default 0.5."),
+    },
+    (input) => ({ action: "drag", options: requireDragOptions(input as DragInput) }));
 
   addTool("scroll", `Scrolls the app's content. On macOS it scrolls over the point x, y (${coordinateNote}), or the middle of the window when you omit them; on iOS it scrolls the whole screen and takes no point. ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
     {

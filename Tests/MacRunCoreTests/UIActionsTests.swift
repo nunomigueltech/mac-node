@@ -226,6 +226,7 @@ private struct XCTestScenario {
         self.scenario = scenario
         let pngFolder = scenario.environment.root
         driver = FakeXCTestDriver(directory: scenario.files.xcTestDriverDirectory) { request in
+            if case .drag = request.command, let answer = answers["drag"] { return DriverResponse(copying: answer, id: request.id) }
             guard case .macui(let arguments) = request.command else { return DriverResponse(id: request.id) }
             if let answer = arguments.first.flatMap({ answers[$0] }) { return DriverResponse(copying: answer, id: request.id) }
             switch arguments.first {
@@ -251,6 +252,13 @@ private struct XCTestScenario {
         driver.requests.compactMap {
             guard case .macui(let arguments) = $0.command else { return nil }
             return arguments
+        }
+    }
+
+    var drags: [DriverDrag] {
+        driver.requests.compactMap {
+            guard case .drag(let drag) = $0.command else { return nil }
+            return drag
         }
     }
 
@@ -395,6 +403,42 @@ struct XCTestUIActionTests {
 
         #expect(error?.exitCode == 70)
         #expect(error?.description == XCTestDriverClient.fallbackAdvice)
+    }
+
+    @Test func sendsADragToTheDriverWithTheAppOfTheSessionAndWindowPointsConvertedFromPixels() throws {
+        let fixture = try XCTestScenario(windowPoints: Size(width: 2000, height: 1000))  // Screenshots are at scale 0.64.
+        defer { fixture.driver.stop() }
+
+        try fixture.scenario.ui(
+            "drag", ["--from-id", "dragSource", "--to-x", "640", "--to-y", "320", "--modifier", "option", "--hold-seconds", "2"])
+
+        #expect(fixture.drags == [
+            DriverDrag(
+                pid: 4321, bundleIdentifier: sessionTestApp.bundleID, appPath: sessionTestApp.path,
+                from: .elementIdentifier("dragSource"), to: .windowPoint(Point(x: 1000, y: 500)), modifiers: [.option],
+                holdSeconds: 2)
+        ])
+    }
+
+    @Test func aDragReturnsAScreenshotAfterTheDrop() throws {
+        let fixture = try XCTestScenario()
+        defer { fixture.driver.stop() }
+
+        let output = try fixture.scenario.ui("drag", ["--from-label", "Item", "--to-label", "Bin"])
+
+        #expect(output["action"] as? String == "drag")
+        #expect(output["screenshot"] != nil)
+    }
+
+    @Test func aRefusedDragEndIsAnExit77AndTheDragIsNotRetried() throws {
+        let message = "Point (50, 60) lands on Finder's window, not on a window of Fixture"
+        let fixture = try XCTestScenario(answers: ["drag": DriverResponse(id: "", exitCode: 77, message: message)])
+        defer { fixture.driver.stop() }
+
+        let error = fixture.scenario.uiFailure("drag", ["--from-id", "a", "--to-x", "50", "--to-y", "60"])
+
+        #expect(error == .refused(message))
+        #expect(fixture.drags.count == 1)
     }
 
     @Test func aRefusalNamesTheWindowInFrontWithoutRunningAnythingElse() throws {
@@ -661,6 +705,16 @@ struct MacUIActionTests {
         #expect(scenario.uiFailure("device", ["--action", "home"])?.exitCode == 65)
     }
 
+    @Test func refusesADragBecauseMacUICannotStartOne() throws {
+        let scenario = try UIScenario(target: .mac)
+
+        let error = scenario.uiFailure("drag", ["--from-id", "a", "--to-id", "b"])
+
+        #expect(error?.exitCode == 65)
+        #expect(error?.description.hasPrefix("drag needs the XCTest driver") == true)
+        #expect(scenario.tools.calls("click").isEmpty)
+    }
+
     @Test func refusesAppearanceWithoutRelaunchingTheApp() throws {
         let scenario = try UIScenario(target: .mac)
 
@@ -718,6 +772,15 @@ struct MacUIActionTests {
 }
 
 struct IOSUIActionTests {
+    @Test func refusesADrag() throws {
+        let scenario = try UIScenario(target: .ios)
+
+        let error = scenario.uiFailure("drag", ["--from-id", "a", "--to-id", "b"])
+
+        #expect(error?.exitCode == 65)
+        #expect(error?.description == "drag is macOS only")
+    }
+
     @Test func screenshotUsesTheScreenPointSizeFromDescribeUI() throws {
         let scenario = try UIScenario(target: .ios)
 

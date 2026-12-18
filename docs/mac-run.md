@@ -351,6 +351,7 @@ Option values are validated before anything runs (the rules in Value rules). Pid
 | `tap` | target | `--id`/`--label`: presses the element (`AXPress`; an element without a press action is clicked at its centre). `--x/--y`: clicks there | `--id`/`--label`/pixel: a tap | yes |
 | `type` | `--text T` | Types into the app | Types into the focused field | yes |
 | `key` | `--key K [--modifier M]...` | Presses the key (with modifiers) in the app | Presses the key; with modifiers a key combination | yes |
+| `drag` | source `--from-id I`, `--from-label L` or `--from-x N --from-y N`; target `--to-id I`, `--to-label L` or `--to-x N --to-y N`; `[--modifier M]...`; `[--hold-seconds 0..5]` (0.5) | Presses at the source, moves to the target, rests on it for `--hold-seconds`, releases, with the modifier keys held. Starts a real AppKit drag session (SwiftUI `.onDrag`/`.onDrop`, `NSDraggingSource`). `xctest` driver only: under `macui` it is 65 (see below). An element end is its centre | 65 `drag is macOS only` | yes |
 | `scroll` | `--direction up\|down\|left\|right [--amount 1..20] [--x N --y N]` | Scrolls with the mouse wheel (5 lines per amount) at the point, default the middle of the window | Scrolls the whole screen by 0.05 of its size per amount (at most 0.95); `--x`/`--y` is 65 | yes |
 | `swipe` | `--direction D` or `--from-x --from-y --to-x --to-y` | iOS only: 65 `swipe is iOS only; use scroll` | A direction swipes from the opposite screen edge (up starts at the bottom edge); or from point to point | yes |
 | `wait-for` | `--id I` or `--label L`, `[--timeout-seconds 1..30]` (10), `[--gone]` | Reads the tree every 0.5 s until exactly one element matches (with `--gone`: none matches); 65 on timeout | same | yes |
@@ -365,6 +366,7 @@ Option values are validated before anything runs (the rules in Value rules). Pid
 
 - `--service` is one of `all`, `calendar`, `contacts-limited`, `contacts`, `location`, `location-always`, `photos-add`, `photos`, `media-library`, `microphone`, `motion`, `reminders`, `siri`.
 - `--key` is one of `return`, `escape`, `tab`, `space`, `delete`, `forward-delete`, `up`, `down`, `left`, `right`, `home`, `end`, `page-up`, `page-down`, `a` to `z`, `0` to `9`; `--modifier` (repeatable) is `cmd`, `shift`, `option` or `control`.
+- `drag` takes a source and a target, each exactly one of an id, a label or an `x`/`y` pair (`--from-*` and `--to-*`; none, two kinds or half a pair is 64). `--hold-seconds` is a number from 0 to 5, default 0.5. Pixels are screenshot pixels, as for `tap`. Both ends pass the point checks of a click (the app's window, nothing in front, no banner), and a refused end is 77 with nothing moved: a drag cannot end on another app.
 - `--text` must not be empty and must not contain NUL or line breaks; press `return` with `key` instead. It may start with `-`. Typed text never travels as an argument: it is written to `type.txt` in the session's internal folder, which the driver of the session reads; the file is readable by the owner only, exists for the length of the call and is removed on every path.
 - `launch --arg` values are passed to the app and may start with `-`; they may not be empty or contain NUL or line breaks.
 - On macOS an action that needs the app to run (every target-bound one) fails with 65 `The app of this session is not running; launch it first` after `terminate`. `launch`, `terminate`, `reset`, `screenshot` and `logs` still work (a screenshot is then omitted).
@@ -393,10 +395,11 @@ Output: one object with `session_id`, `action` and the action's result. Interact
 | `type` | Keyboard events to the app (`typeText`); the app must have the focus, so tap the field first | Keyboard events posted to the app's pid |
 | `key` | `typeKey` with the key and its modifiers | Posts the key |
 | `scroll` | A scroll-wheel gesture at the point, default the middle of the window | Mouse-wheel events at the point (5 lines per amount) |
+| `drag` | A click-then-drag gesture (`XCUICoordinate.click(forDuration:thenDragTo:withVelocity:thenHoldForDuration:)`: 0.5 s press, 100 points per second, then the hold), inside `perform(withKeyModifiers:)` when modifiers are given. Both the start and the end point pass the point checks below before anything moves, so a drag that would end on another app, under another window or under a banner is refused (77). The press-then-drag gesture (`press(forDuration:thenDragTo:)`) never starts an AppKit drag session, which is why this one is not used | 65 `drag needs the XCTest driver`: `macui` has no drag. End the session and start a new one with the default driver |
 | `menu-select` | Opens the menu bar items in turn and clicks the last; an item that does not appear is 65 | Presses the items through the Accessibility API |
 | `window-resize` | A drag of the window's bottom right corner, repeated until the window has the size or the attempts are used; a window that fell short is 65, naming both sizes (see [Resize](xcdriver.md#resize)) | Sets the size through the Accessibility API |
 
-The XCTest driver checks, before every command, that the process with the recorded pid is the app, and before a click that the point lies on the app's window and under no notification banner. A check that fails is exit 77 and never clicks. The checks and their messages are in [xcdriver.md](xcdriver.md#identity-point-and-banner-checks).
+The XCTest driver checks, before every command, that the process with the recorded pid is the app, and before a click, and before both ends of a drag, that the point lies on the app's window and under no notification banner. A check that fails is exit 77 and never clicks. The checks and their messages are in [xcdriver.md](xcdriver.md#identity-point-and-banner-checks).
 
 ### `workspaces`
 

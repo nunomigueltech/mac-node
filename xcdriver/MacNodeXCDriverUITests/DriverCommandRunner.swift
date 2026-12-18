@@ -4,9 +4,9 @@ import UICore
 import XCDriverCore
 import XCTest
 
-/// Runs one request's command on the app under test and turns whatever it throws into a response. The command is
-/// macui's own argument list, parsed and validated by `MacUICommandLine` before anything else, and its checks come
-/// in macui's order: identity, then the window part of the point check, then the action.
+/// Runs one request's command on the app under test and turns whatever it throws into a response. A command is
+/// macui's own argument list, parsed and validated by `MacUICommandLine` before anything else, or a drag, which macui
+/// cannot do. The checks come in macui's order: identity, then the window part of the point check, then the action.
 @MainActor
 struct DriverCommandRunner {
     private static let notificationCenterBundleId = "com.apple.notificationcenterui"
@@ -28,16 +28,28 @@ struct DriverCommandRunner {
                 guard case .targetBound(let target, let action) = try MacUICommandLine.parse(arguments) else {
                     throw unservedCommand(arguments.first ?? "")
                 }
-                let appURL = URL(filePath: target.appPath)
-                let expected = ExpectedTarget(
-                    pid: target.pid, bundleID: target.bundleID, appPath: appURL.resolvingSymlinksInPath().path)
-                try TargetGuard.checkIdentity(of: observeProcess(pid: target.pid), expected: expected)
-                let runner = DriverCommandRunner(requestID: request.id, expected: expected)
-                return try runner.perform(action, on: XCUIApplication(url: appURL))
+                return try serve(request.id, target) { runner, app in try runner.perform(action, on: app) }
+            case .drag(let drag):
+                let target = ExpectedTarget(pid: drag.pid, bundleID: drag.bundleIdentifier, appPath: drag.appPath)
+                return try serve(request.id, target) { runner, app in
+                    try runner.drag(drag, in: app)
+                    return DriverResponse(id: request.id)
+                }
             }
         } catch {
             return DriverResponse(id: request.id, error: error)
         }
+    }
+
+    /// Checks that `target` is the process it was named as, then hands `act` a runner for its app.
+    private static func serve(
+        _ requestID: String, _ target: ExpectedTarget, _ act: (DriverCommandRunner, XCUIApplication) throws -> DriverResponse
+    ) throws -> DriverResponse {
+        let appURL = URL(filePath: target.appPath)
+        let expected = ExpectedTarget(
+            pid: target.pid, bundleID: target.bundleID, appPath: appURL.resolvingSymlinksInPath().path)
+        try TargetGuard.checkIdentity(of: observeProcess(pid: target.pid), expected: expected)
+        return try act(DriverCommandRunner(requestID: requestID, expected: expected), XCUIApplication(url: appURL))
     }
 
     private static func unservedCommand(_ name: String) -> MacUIError {
@@ -195,12 +207,43 @@ struct DriverCommandRunner {
         text.isEmpty ? nil : text
     }
 
-    /// Clicks the element's center; the check of that point is the one `macui` makes before its fallback click.
+    /// Clicks the element's center.
     private func press(_ query: ElementQuery, in app: XCUIApplication) throws {
+        try click(in: app, atScreenPoint: try checkedCenter(of: query, in: app))
+    }
+
+    /// The element's center, after the point check that `macui` makes before its fallback click.
+    private func checkedCenter(of query: ElementQuery, in app: XCUIApplication) throws -> Point {
         let element = try query.findSingleMatch(in: [try Self.node(from: try app.snapshot())])
         let center = element.frame.center
         try checkScreenPoint(center)
-        try click(in: app, atScreenPoint: center)
+        return center
+    }
+
+    /// Both ends are checked before anything moves, so a drag that would end on another app or under a banner never starts.
+    /// The press-then-drag gesture never starts an AppKit drag session; the click-then-drag one does.
+    private func drag(_ drag: DriverDrag, in app: XCUIApplication) throws {
+        let start = try windowCoordinate(in: app, atScreenPoint: try screenPoint(of: drag.from, in: app))
+        let end = try windowCoordinate(in: app, atScreenPoint: try screenPoint(of: drag.to, in: app))
+        let performDrag = {
+            start.click(
+                forDuration: DriverDrag.pressSeconds, thenDragTo: end,
+                withVelocity: XCUIGestureVelocity(CGFloat(DriverDrag.velocityInPointsPerSecond)),
+                thenHoldForDuration: drag.holdSeconds)
+        }
+        if drag.modifiers.isEmpty {
+            performDrag()
+        } else {
+            XCUIElement.perform(withKeyModifiers: Self.flags(of: drag.modifiers), block: performDrag)
+        }
+    }
+
+    private func screenPoint(of endpoint: DragEndpoint, in app: XCUIApplication) throws -> Point {
+        switch endpoint {
+        case .windowPoint(let windowPoint): try screenPoint(forWindowPoint: windowPoint)
+        case .elementIdentifier(let identifier): try checkedCenter(of: .identifier(identifier), in: app)
+        case .elementLabel(let label): try checkedCenter(of: .label(label), in: app)
+        }
     }
 
     private static func flags(of modifiers: [Modifier]) -> XCUIElement.KeyModifierFlags {

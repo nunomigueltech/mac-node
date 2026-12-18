@@ -24,7 +24,9 @@ A call is one request and one response:
 3. The driver runs the command and connects to the port. It sends the token and a newline, then the response as one line of JSON, and closes. When it cannot connect it logs and goes on with the next request.
 4. `mac-run` accepts one connection, requires the token line and the request's `id`, decodes the response and removes `request.json`.
 
-The request is `{id, port, token, command}`. `command` is `{"hello": {}}`, which the driver answers with an empty success, or `{"macui": {"arguments": [...]}}`: the argument list of a target-bound `macui` command, its name first, then `--pid --bundle-id --app-path` and the command's options. The driver parses and validates the list with `MacUICommandLine`, the parser of `macui`, so the input rules are `macui`'s and are checked before anything else.
+The request is `{id, port, token, command}`. `command` is `{"hello": {}}`, which the driver answers with an empty success, `{"macui": {"arguments": [...]}}`, or `{"drag": {...}}`. The `macui` form is the argument list of a target-bound `macui` command, its name first, then `--pid --bundle-id --app-path` and the command's options. The driver parses and validates the list with `MacUICommandLine`, the parser of `macui`, so the input rules are `macui`'s and are checked before anything else.
+
+The `drag` form is a request of its own, because `macui` has no drag: `{pid, bundle_identifier, app_path, from, to, modifiers, hold_seconds}`. The first three name the app, as `--pid --bundle-id --app-path` do. `from` and `to` are each one of an element identifier, an element label or a window point (window points, which `mac-run` has converted from screenshot pixels), tagged by case name. `modifiers` are `cmd`, `shift`, `option` or `control`; `hold_seconds` is 0 to 5, and `mac-run` has validated it.
 
 The response is `{id, exit_code, message?, window?, tree?, png_base64?}`, keys in snake case. `window` is the frontmost window's frame in screen points.
 
@@ -54,17 +56,33 @@ The driver serves these `macui` commands. Everything else, `launch`, `terminate`
 | `menu` | Clicks the menu bar items in turn. An item that does not appear within 2 s is 65 |
 | `resize` | Drags the window's corner; see Resize |
 
+The `drag` request is served too; see Drag.
+
 ## Identity, point and banner checks
 
 Before every command the driver checks that the process with the pid in the request is the app: the same identity rule as `macui` (`TargetGuard`), on the pid, the bundle identifier and the real path of the app. A process that exited, or whose pid was reused, is refused (77).
 
-Before a click (`click`, `press`, `scroll`, and each drag of `resize`) it checks the screen point:
+Before a click (`click`, `press`, `scroll`, each drag of `resize`, and both ends of a `drag`) it checks the screen point:
 
 - The app must have a window on screen: otherwise 77 `<bundle id> has no window on screen`.
 - The first normal window under the point must be the app's: otherwise 77 `Point (x, y) lands on Finder's window, not on a window of <app>`. This is the window part of `macui`'s point check (`TargetGuard`, read from the window list). There is no counterpart of `macui`'s accessibility hit test.
 - No notification banner may be over the point: otherwise 77 `Point (x, y) is under a notification banner`. Banners are not windows of their own, so their frames come from the accessibility snapshot of Notification Center (`NotificationOverlay`). When that snapshot cannot be read the point is refused.
 
 A refusal never clicks. The checks come in `macui`'s order: input, identity, the window part of the point check, the action.
+
+## Drag
+
+The `drag` request does a click-then-drag with the coordinates of the two ends:
+
+```swift
+start.click(forDuration: 0.5, thenDragTo: end, withVelocity: XCUIGestureVelocity(100), thenHoldForDuration: holdSeconds)
+```
+
+- `press(forDuration:thenDragTo:)` is not used: on the real Mac it never started an AppKit drag session, whatever the velocity or hold, while this gesture started one and delivered the drop for SwiftUI `.onDrag` with any provider and for `NSDraggingSource` (`beginDraggingSession`).
+- An element end is resolved as for `press`: exactly one match in the snapshot (else 65), its centre. A window point is turned into a screen point as for `click`.
+- Both ends are checked (identity, window, banner) before the gesture starts; the first refusal is 77 and nothing moves, so a drag cannot end on another app.
+- Modifiers are held by `XCUIElement.perform(withKeyModifiers:block:)`, built from the same flags as `key`.
+- The gesture takes about the press, the travel at 100 points per second and the hold, which is within the reply timeout for any point of the window.
 
 ## Resize
 
