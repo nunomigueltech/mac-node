@@ -26,14 +26,21 @@ public enum DragGuard {
     public static let pathSampleSpacingInPoints = 20.0
     public static let longestDragSeconds = 20.0
 
+    /// The owner name of macOS's Automation Mode overlay, which covers the desktop while XCUITest drives it.
+    public static let automationOverlayOwnerName = "AutomationModeUI"
+
     /// Refuses a point under a visible window of another app. `windows` are front to back. A window of the app ends the
-    /// search, because whatever lies behind it is not under the pointer. Notification Center's own windows are skipped:
-    /// it always has a full-screen one, and its banners have their own check.
+    /// search, because whatever lies behind it is not under the pointer. Two kinds of windows are skipped: Notification
+    /// Center's, which always has a full-screen one (its banners have their own check), and the Automation Mode overlay
+    /// (`automationOverlayOwnerName`), which is on screen all through an XCUITest session and takes no clicks.
     public static func checkNoOtherWindow(
         at point: Point, windows: [ScreenWindow], appPID: Int32, notificationCenterPID: Int32?
     ) throws {
         let windowsUnderPoint = windows.filter { $0.layer >= 0 && $0.alpha > 0 && $0.bounds.contains(point) }
-        for window in windowsUnderPoint where window.ownerPID != notificationCenterPID {
+        let windowsThatCount = windowsUnderPoint.filter {
+            $0.ownerPID != notificationCenterPID && $0.ownerName != automationOverlayOwnerName
+        }
+        for window in windowsThatCount {
             if window.ownerPID == appPID { return }
             throw MacUIError.refused("Point \(describe(point)) is under \(window.ownerName)'s window")
         }
