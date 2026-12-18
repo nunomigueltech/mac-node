@@ -63,25 +63,27 @@ private func counts(total: Int, passed: Int, failed: Int) -> TestCounts {
         #expect(ScreenLookupRetry.screenIDs(in: failures) == [24, 26])
     }
 
-    @Test func collectsDistinctDisplayIDsFromXcodebuildOutput() {
+    @Test func collectsDisplayIDsOnlyFromLinesThatListOneDisplay() {
         let log = """
             Test Case '-[UITests testOne]' started.
             2026-12-18 10:00:00.1 xcodebuild[1:2] [DisplayManager] Found 1 displays containing rect (0.0, 0.0, 10.0, 10.0): [2]
             [mac-run] some [bracketed] note
             2026-12-18 10:00:09.1 xcodebuild[1:2] [DisplayManager] Found 1 displays containing rect (0.0, 0.0, 10.0, 10.0): [26]  
             2026-12-18 10:00:10.1 xcodebuild[1:2] [DisplayManager] Found 1 displays containing rect (0.0, 0.0, 10.0, 10.0): [2]
-            [DisplayManager] Found 2 displays containing rect (0, 0, 1, 1): [24, 2]
+            [DisplayManager] Found 2 displays containing rect (0, 0, 1, 1): [24, 7]
+            [DisplayManager] Found 0 displays containing rect (0, 0, 1, 1): []
             """
 
-        #expect(ScreenLookupRetry.displayIDs(inLog: log) == [2, 24, 26])
+        #expect(ScreenLookupRetry.displayIDs(inLog: log) == [2, 26])
         #expect(ScreenLookupRetry.displayIDs(inLog: "nothing here").isEmpty)
     }
 
-    @Test func formatsTheLogLinesAndTheWarning() {
-        let retry = ScreenLookupRetryResult(
-            run: TestRunResult(exitStatus: 0, counts: nil, failures: [], attachments: []),
-            retriedTests: ["T/A/testOne()", "T/A/testTwo()", "T/A/testThree()"],
-            failedAgainTests: ["T/A/testThree()"], wasRetryRead: true, screenIDs: [24, 26])
+    @Test func formatsTheLogLinesAndTheWarnings() {
+        let bundles = ScreenLookupRetry.BundleNames(firstRun: "test.xcresult", retry: "test-retry.xcresult")
+        let retried = ["T/A/testOne()", "T/A/testTwo()", "T/A/testThree()", "T/A/testFour()"]
+        let results: [String: TestCaseResult] = [
+            "T/A/testOne()": .passed, "T/A/testTwo()": .skipped, "T/A/testThree()": .failed, "T/A/testFour()": .other,
+        ]
 
         #expect(
             ScreenLookupRetry.logLine(retriedCount: 3, screenIDs: [24, 26])
@@ -89,99 +91,133 @@ private func counts(total: Int, passed: Int, failed: Int) -> TestCounts {
         #expect(
             ScreenLookupRetry.logLine(retriedCount: 1, screenIDs: [26])
                 == "Re-ran 1 test that failed to look up screen 26 (the display changed during the run)")
+        #expect(
+            ScreenLookupRetry.unreadLogLine(retriedCount: 2)
+                == "The re-run of 2 tests could not be read; the first run stands")
         #expect(ScreenLookupRetry.displayIDsLine([2, 26]) == "Display IDs seen during the run: 2, 26")
         #expect(
-            ScreenLookupRetry.warning(
-                for: retry, firstBundleName: "test.xcresult", retryBundleName: "test-retry.xcresult", displayIDs: [2, 24, 26])
-                == "Re-ran 3 tests that failed to look up screen 24, 26 (the display changed during the run): "
-                + "T/A/testOne(), T/A/testTwo(), T/A/testThree(). "
-                + "After the re-run, 2 passed and 1 failed again: T/A/testThree(). "
-                + "Display IDs seen during the run: 2, 24, 26. "
-                + "Counts, failures and failure screenshots combine both runs, the re-run replacing the first run for those tests. "
-                + "Both result bundles are kept: test.xcresult (first run), test-retry.xcresult (re-run).")
-    }
-
-    @Test func leavesOutTheDisplayIDsFromTheWarningWhenThereIsOnlyOne() {
-        let retry = ScreenLookupRetryResult(
-            run: TestRunResult(exitStatus: 0, counts: nil, failures: [], attachments: []),
-            retriedTests: ["T/A/testOne()"], failedAgainTests: [], wasRetryRead: true, screenIDs: [26])
-
-        let warning = ScreenLookupRetry.warning(
-            for: retry, firstBundleName: "a", retryBundleName: "b", displayIDs: [26])
-
-        #expect(!warning.contains("Display IDs"))
+            ScreenLookupRetry.warning(retriedTests: retried, retryResults: results, screenIDs: [26], bundles: bundles)
+                == "Re-ran 4 tests that failed to look up screen 26 (the display changed during the run): "
+                + "T/A/testOne(), T/A/testTwo(), T/A/testThree(), T/A/testFour(). "
+                + "After the re-run: 1 passed, 2 failed again, 1 skipped. "
+                + "Failed again: T/A/testThree(), T/A/testFour(). "
+                + "Result bundles: test.xcresult (first run), test-retry.xcresult (re-run); see docs/mac-run.md#screen-lookup-re-run.")
+        #expect(
+            ScreenLookupRetry.unreadWarning(retriedTests: ["T/A/testOne()"], bundles: bundles)
+                == "The re-run of 1 test could not be read; the first run stands: T/A/testOne(). "
+                + "Result bundles: test.xcresult (first run), test-retry.xcresult (re-run); see docs/mac-run.md#screen-lookup-re-run.")
     }
 
     // MARK: Combining
 
-    private let first = TestRunResult(
-        exitStatus: 65,
-        counts: counts(total: 5, passed: 2, failed: 3),
-        failures: [
-            failure("T/A/testOne()", lookupMessage),
-            failure("T/A/testTwo()", lookupMessage),
-            failure("T/A/testReal()", "XCTAssertEqual failed"),
-        ],
-        attachments: [
-            FailureAttachment(testIdentifier: "A/testOne()", path: "attachments/one.mp4"),
-            FailureAttachment(testIdentifier: "T/A/testTwo()", path: "attachments/two.mp4"),
-            FailureAttachment(testIdentifier: "A/testReal()", path: "attachments/real.mp4"),
-            FailureAttachment(testIdentifier: nil, path: "attachments/unknown.mp4"),
-        ])
     private let retried = ["T/A/testOne()", "T/A/testTwo()"]
 
-    @Test func combinesAPassingRerunIntoAPassedRun() {
-        let retry = TestRunResult(exitStatus: 0, counts: counts(total: 2, passed: 2, failed: 0), failures: [], attachments: [])
-
-        let combined = ScreenLookupRetry.combine(first: first, retry: retry, retriedTests: retried)
-
-        #expect(combined.run.counts == counts(total: 5, passed: 4, failed: 1))
-        #expect(combined.run.failures.map(\.test) == ["T/A/testReal()"])
-        #expect(combined.run.attachments.map(\.path) == ["attachments/real.mp4", "attachments/unknown.mp4"])
-        #expect(combined.run.exitStatus == 65)
-        #expect(combined.failedAgainTests.isEmpty)
-        #expect(combined.wasRetryRead)
+    private func makeFirstRun(
+        counts firstCounts: TestCounts = counts(total: 5, passed: 2, failed: 3),
+        failures: [TestFailure]? = nil
+    ) -> TestRunResult {
+        TestRunResult(
+            exitStatus: 65, counts: firstCounts,
+            failures: failures ?? [
+                failure("T/A/testOne()", lookupMessage),
+                failure("T/A/testTwo()", lookupMessage),
+                failure("T/A/testReal()", "XCTAssertEqual failed"),
+            ],
+            caseResults: nil,
+            attachments: [
+                FailureAttachment(testIdentifier: "A/testOne()", path: "attachments/one.mp4"),
+                FailureAttachment(testIdentifier: "T/A/testTwo()", path: "attachments/two.mp4"),
+                FailureAttachment(testIdentifier: "A/testReal()", path: "attachments/real.mp4"),
+                FailureAttachment(testIdentifier: nil, path: "attachments/unknown.mp4"),
+            ])
     }
 
-    @Test func combinesARunWhoseOnlyFailuresWereRerunAndPassedIntoExitStatusZero() {
-        let onlyLookupFailures = TestRunResult(
-            exitStatus: 65, counts: counts(total: 3, passed: 1, failed: 2), failures: Array(first.failures.prefix(2)),
-            attachments: [])
-        let retry = TestRunResult(exitStatus: 0, counts: counts(total: 2, passed: 2, failed: 0), failures: [], attachments: [])
-
-        let combined = ScreenLookupRetry.combine(first: onlyLookupFailures, retry: retry, retriedTests: retried)
-
-        #expect(combined.run.counts == counts(total: 3, passed: 3, failed: 0))
-        #expect(combined.run.exitStatus == 0)
+    private func makeRetry(
+        exitStatus: Int32 = 0, counts retryCounts: TestCounts? = counts(total: 2, passed: 2, failed: 0),
+        failures: [TestFailure]? = [], results: [String: TestCaseResult]? = nil,
+        attachments: [FailureAttachment] = []
+    ) -> TestRunResult {
+        TestRunResult(
+            exitStatus: exitStatus, counts: retryCounts, failures: failures,
+            caseResults: results ?? ["T/A/testOne()": .passed, "T/A/testTwo()": .passed], attachments: attachments)
     }
 
-    @Test func keepsTheRerunsFailuresAndAttachmentsWhenTheRerunFails() {
+    @Test func combinesAPassingRerunAndKeepsTheOtherFailureAndExitStatus() throws {
+        let combined = try #require(ScreenLookupRetry.combine(first: makeFirstRun(), retry: makeRetry(), retriedTests: retried))
+
+        #expect(combined.counts == counts(total: 5, passed: 4, failed: 1))
+        #expect(combined.failures?.map(\.test) == ["T/A/testReal()"])
+        #expect(combined.attachments.map(\.path) == ["attachments/real.mp4", "attachments/unknown.mp4"])
+        #expect(combined.exitStatus == 65)
+    }
+
+    @Test func takesTheRerunsExitStatusWhenTheRetriedTestsExplainEveryFirstRunFailure() throws {
+        let first = makeFirstRun(counts: counts(total: 3, passed: 1, failed: 2), failures: Array(makeFirstRun().failures!.prefix(2)))
+
+        let combined = try #require(ScreenLookupRetry.combine(first: first, retry: makeRetry(), retriedTests: retried))
+
+        #expect(combined.counts == counts(total: 3, passed: 3, failed: 0))
+        #expect(combined.exitStatus == 0)
+    }
+
+    @Test func keepsTheFirstRunsExitStatusForAFailureTheRetriedTestsDoNotExplain() throws {
+        let failuresOfRetriedTestsOnly = Array(makeFirstRun().failures!.prefix(2))
+        let moreFailedThanListed = makeFirstRun(counts: counts(total: 3, passed: 0, failed: 3), failures: failuresOfRetriedTestsOnly)
+        let countsDoNotAddUp = makeFirstRun(counts: counts(total: 9, passed: 1, failed: 2), failures: failuresOfRetriedTestsOnly)
+        let extraFailedTest = makeFirstRun()
+
+        for first in [moreFailedThanListed, countsDoNotAddUp, extraFailedTest] {
+            let combined = try #require(ScreenLookupRetry.combine(first: first, retry: makeRetry(), retriedTests: retried))
+
+            #expect(combined.exitStatus == 65)
+        }
+    }
+
+    @Test func keepsTheRerunsFailuresAndAttachmentsWhenTheRerunFails() throws {
         let rerunFailure = failure("T/A/testTwo()", "XCTAssertTrue failed")
-        let retry = TestRunResult(
+        let retry = makeRetry(
             exitStatus: 65, counts: counts(total: 2, passed: 1, failed: 1), failures: [rerunFailure],
+            results: ["T/A/testOne()": .passed, "T/A/testTwo()": .failed],
             attachments: [FailureAttachment(testIdentifier: "A/testTwo()", path: "attachments-retry/two.mp4")])
 
-        let combined = ScreenLookupRetry.combine(first: first, retry: retry, retriedTests: retried)
+        let combined = try #require(ScreenLookupRetry.combine(first: makeFirstRun(), retry: retry, retriedTests: retried))
 
-        #expect(combined.run.counts == counts(total: 5, passed: 3, failed: 2))
-        #expect(combined.run.failures.map(\.message) == ["XCTAssertEqual failed", "XCTAssertTrue failed"])
+        #expect(combined.counts == counts(total: 5, passed: 3, failed: 2))
+        #expect(combined.failures?.map(\.message) == ["XCTAssertEqual failed", "XCTAssertTrue failed"])
         #expect(
-            combined.run.attachments.map(\.path)
+            combined.attachments.map(\.path)
                 == ["attachments/real.mp4", "attachments/unknown.mp4", "attachments-retry/two.mp4"])
-        #expect(combined.failedAgainTests == ["T/A/testTwo()"])
-        #expect(combined.run.exitStatus == 65)
     }
 
-    @Test func keepsTheFirstRunWhenTheRerunHasNoCountsOrFewerTestsThanRetried() {
-        let noCounts = TestRunResult(exitStatus: 65, counts: nil, failures: [], attachments: [])
-        let tooFewTests = TestRunResult(exitStatus: 0, counts: counts(total: 1, passed: 1, failed: 0), failures: [], attachments: [])
+    @Test func doesNotReadARerunWithoutResultsForEveryRetriedTest() {
+        let missingTest = makeRetry(results: ["T/A/testOne()": .passed])
+        let totalDiffers = makeRetry(counts: counts(total: 3, passed: 3, failed: 0))
+        let noCounts = makeRetry(counts: nil)
+        let noFailures = makeRetry(failures: nil)
+        let noResults = TestRunResult(
+            exitStatus: 0, counts: counts(total: 2, passed: 2, failed: 0), failures: [], caseResults: nil, attachments: [])
 
-        for retry in [noCounts, tooFewTests] {
-            let combined = ScreenLookupRetry.combine(first: first, retry: retry, retriedTests: retried)
-
-            #expect(combined.run == first)
-            #expect(combined.failedAgainTests == retried)
-            #expect(!combined.wasRetryRead)
+        for retry in [missingTest, totalDiffers, noCounts, noFailures, noResults] {
+            #expect(ScreenLookupRetry.combine(first: makeFirstRun(), retry: retry, retriedTests: retried) == nil)
         }
+        let fewerFailedThanRetried = makeFirstRun(counts: counts(total: 5, passed: 5, failed: 0))
+        #expect(ScreenLookupRetry.combine(first: fewerFailedThanRetried, retry: makeRetry(), retriedTests: retried) == nil)
+    }
+
+    @Test func keepsAnAttachmentWhoseIdentifierFitsMoreThanOneFailedTest() throws {
+        let first = makeFirstRun(
+            counts: counts(total: 5, passed: 2, failed: 3),
+            failures: [
+                failure("T/A/testOne()", lookupMessage),
+                failure("T/B/testOne()", "XCTAssertEqual failed"),
+                failure("T/A/testTwo()", lookupMessage),
+            ])
+        let ambiguous = FailureAttachment(testIdentifier: "testOne()", path: "attachments/ambiguous.mp4")
+        let firstRun = TestRunResult(
+            exitStatus: 65, counts: first.counts, failures: first.failures, caseResults: nil, attachments: [ambiguous])
+
+        let combined = try #require(ScreenLookupRetry.combine(first: firstRun, retry: makeRetry(), retriedTests: retried))
+
+        #expect(combined.attachments == [ambiguous])
     }
 }

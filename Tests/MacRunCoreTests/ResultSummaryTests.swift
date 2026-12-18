@@ -269,9 +269,25 @@ func readsBuildErrorWithoutSourceLocation() throws {
 
 @Test
 func listsExportedMediaOfFailedTestsRelativeToTheResultsDirectory() throws {
-    let screenshots = try ResultParsing.failureScreenshots(fromManifest: attachmentsManifest, attachmentsDirectoryName: "attachments")
+    let attachments = try ResultParsing.failureAttachments(fromManifest: attachmentsManifest, attachmentsDirectoryName: "attachments")
 
-    #expect(screenshots == ["attachments/3BAF4682-8D1A-4D4C-B00E-DBD1C7350176.mp4"])
+    #expect(
+        attachments == [
+            FailureAttachment(
+                testIdentifier: "MacNodeFixtureUITests/testIncrementUpdatesLabel()",
+                path: "attachments/3BAF4682-8D1A-4D4C-B00E-DBD1C7350176.mp4")
+        ])
+}
+
+@Test
+func readsTheResultOfEveryTestCase() throws {
+    let results = try ResultParsing.testCaseResults(fromTests: failingRunTests)
+
+    #expect(
+        results == [
+            "MacNodeFixtureTests/CounterTests/testStartsAtZero()": .passed,
+            "MacNodeFixtureUITests/MacNodeFixtureUITests/testIncrementUpdatesLabel()": .failed,
+        ])
 }
 
 @Test

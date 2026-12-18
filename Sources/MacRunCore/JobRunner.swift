@@ -346,7 +346,7 @@ final class JobExecution {
         }
     }
 
-    private func makeVerdict(for error: any Error) -> JobVerdict {
+    func makeVerdict(for error: any Error) -> JobVerdict {
         switch error {
         case let verdict as JobVerdict:
             return verdict

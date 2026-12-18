@@ -39,19 +39,6 @@ public struct TestFailure: Codable, Equatable, Sendable {
     }
 }
 
-/// A file `xcresulttool export attachments` wrote for a failed test.
-public struct FailureAttachment: Equatable, Sendable {
-    /// As the manifest names the test; nil when it does not.
-    public var testIdentifier: String?
-    /// Relative to the job's results directory.
-    public var path: String
-
-    public init(testIdentifier: String?, path: String) {
-        self.testIdentifier = testIdentifier
-        self.path = path
-    }
-}
-
 public struct BuildIssue: Codable, Equatable, Sendable {
     public var message: String
     public var file: String?
@@ -142,6 +129,26 @@ public enum ResultParsingError: Error, Equatable, CustomStringConvertible {
     }
 }
 
+/// A file `xcresulttool export attachments` wrote for a failed test.
+public struct FailureAttachment: Equatable, Sendable {
+    /// As the manifest names the test; nil when it does not.
+    public var testIdentifier: String?
+    /// Relative to the job's results directory.
+    public var path: String
+
+    public init(testIdentifier: String?, path: String) {
+        self.testIdentifier = testIdentifier
+        self.path = path
+    }
+}
+
+/// The result of one test case in the tests tree.
+public enum TestCaseResult: Equatable, Sendable {
+    case passed, failed, skipped
+    /// Expected failures and results xcresulttool does not name.
+    case other
+}
+
 public enum ResultParsing {
     private static let maximumErrorLines = 40
     private static let tailLineCount = 40
@@ -163,7 +170,22 @@ public enum ResultParsing {
     /// has no file or line; the tests tree carries them in `sourceLocation`.
     public static func testFailures(fromTests data: Data) throws -> [TestFailure] {
         let document = try decode(TestTreeDocument.self, from: data, source: "test results tree")
-        return document.testNodes.flatMap { collectFailures(in: $0, bundleName: nil) }
+        return document.testNodes
+            .flatMap { collectTestCases(in: $0, bundleName: nil) }
+            .filter { $0.node.result == "Failed" }
+            .flatMap(makeFailures)
+    }
+
+    /// The result of every test case, by the identifier `testFailures` reports it under. A test case that
+    /// occurs more than once counts as failed when any occurrence failed.
+    public static func testCaseResults(fromTests data: Data) throws -> [String: TestCaseResult] {
+        let document = try decode(TestTreeDocument.self, from: data, source: "test results tree")
+        var results: [String: TestCaseResult] = [:]
+        for testCase in document.testNodes.flatMap({ collectTestCases(in: $0, bundleName: nil) }) {
+            let result = parseTestCaseResult(testCase.node.result)
+            if results[testCase.identifier] != .failed { results[testCase.identifier] = result }
+        }
+        return results
     }
 
     public static func buildErrors(fromBuildResults data: Data) throws -> [BuildIssue] {
@@ -172,10 +194,6 @@ public enum ResultParsing {
             let location = error.sourceURL.flatMap(parseSourceLocation)
             return BuildIssue(message: error.message, file: location?.file, line: location?.line)
         }
-    }
-
-    public static func failureScreenshots(fromManifest data: Data, attachmentsDirectoryName: String) throws -> [String] {
-        try failureAttachments(fromManifest: data, attachmentsDirectoryName: attachmentsDirectoryName).map(\.path)
     }
 
     /// The media files of the manifest, each with the test it belongs to.
@@ -237,27 +255,45 @@ public enum ResultParsing {
         }
     }
 
-    private static func collectFailures(in node: TestNode, bundleName: String?) -> [TestFailure] {
+    private struct TestCaseNode {
+        let identifier: String
+        let bundleName: String?
+        let node: TestNode
+    }
+
+    private static func collectTestCases(in node: TestNode, bundleName: String?) -> [TestCaseNode] {
         if node.nodeType == "Test Case" {
-            return node.result == "Failed" ? makeFailures(forTestCase: node, bundleName: bundleName) : []
+            let caseIdentifier = node.nodeIdentifier ?? node.name
+            let identifier = bundleName.map { "\($0)/\(caseIdentifier)" } ?? caseIdentifier
+            return [TestCaseNode(identifier: identifier, bundleName: bundleName, node: node)]
         }
         let isTestBundle = node.nodeType == "Unit test bundle" || node.nodeType == "UI test bundle"
         let childBundleName = isTestBundle ? node.name : bundleName
-        return (node.children ?? []).flatMap { collectFailures(in: $0, bundleName: childBundleName) }
+        return (node.children ?? []).flatMap { collectTestCases(in: $0, bundleName: childBundleName) }
     }
 
-    private static func makeFailures(forTestCase testCase: TestNode, bundleName: String?) -> [TestFailure] {
-        let caseIdentifier = testCase.nodeIdentifier ?? testCase.name
-        let testIdentifier = bundleName.map { "\($0)/\(caseIdentifier)" } ?? caseIdentifier
-        let failureMessages = findFailureMessages(in: testCase)
+    private static func parseTestCaseResult(_ result: String?) -> TestCaseResult {
+        switch result {
+        case "Passed": .passed
+        case "Failed": .failed
+        case "Skipped": .skipped
+        default: .other
+        }
+    }
+
+    private static func makeFailures(forTestCase testCase: TestCaseNode) -> [TestFailure] {
+        let failureMessages = findFailureMessages(in: testCase.node)
 
         guard !failureMessages.isEmpty else {
-            return [TestFailure(test: testIdentifier, target: bundleName, message: "Test failed without a failure message")]
+            return [
+                TestFailure(
+                    test: testCase.identifier, target: testCase.bundleName, message: "Test failed without a failure message")
+            ]
         }
         return failureMessages.map { message in
             TestFailure(
-                test: testIdentifier,
-                target: bundleName,
+                test: testCase.identifier,
+                target: testCase.bundleName,
                 message: message.name,
                 file: message.sourceLocation?.filePath,
                 line: message.sourceLocation?.lineNumber
