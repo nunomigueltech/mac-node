@@ -32,6 +32,7 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
     private var testResultsByBundleName: [String: (summary: String, tests: String)] = [:]
     private var outputOfNextTestRuns: [[String]] = []
     private var testRunCount = 0
+    private var enumeratedTests: [String]?
     private var numberOfTestRunThatThrows: Int?
 
     init(schemes: [String], simulatorDataDirectory: URL, appendBehavior: @escaping AppendBehavior) {
@@ -52,6 +53,11 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
     /// Answers `xcresulttool` for the bundle with these documents instead of three passing tests.
     func stubTestResults(bundleName: String, summary: String, tests: String) {
         stateLock.withLock { testResultsByBundleName[bundleName] = (summary, tests) }
+    }
+
+    /// Makes the test enumeration list these tests instead of the default two.
+    func stubEnumeratedTests(_ identifiers: [String]) {
+        stateLock.withLock { enumeratedTests = identifiers }
     }
 
     /// Makes the `number`th `test-without-building` run fail to start.
@@ -208,11 +214,10 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
         """
 
     private func writeEnumeration(to path: String) {
-        let enumeration = """
-            {"values":[{"enabledTests":[
-            {"identifier":"UITests/UITests/testLaunchPerformance()"},
-            {"identifier":"UITests/UITests/testIncrement()"}]}]}
-            """
+        let identifiers = stateLock.withLock { enumeratedTests }
+            ?? ["UITests/UITests/testLaunchPerformance()", "UITests/UITests/testIncrement()"]
+        let tests = identifiers.map { "{\"identifier\":\"\($0)\"}" }.joined(separator: ",")
+        let enumeration = "{\"values\":[{\"enabledTests\":[\(tests)]}]}"
         try? Data(enumeration.utf8).write(to: URL(filePath: path))
     }
 
@@ -966,7 +971,7 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
 @Suite struct ScreenLookupRetryRunTests {
     /// A first run of four tests in which `failures` failed, and a re-run in which every re-run test passed.
     private func makeHarness(
-        failures: [(name: String, message: String)], rerunTests: [String]? = nil,
+        failures: [(name: String, message: String)], rerunTests: [String]? = nil, firstRunTotal: Int = 4,
         edit: @escaping @Sendable (_ testRunNumber: Int, _ harnessPaths: HarnessPaths) -> Void = { _, _ in }
     ) throws -> Harness {
         let testRuns = Observations()
@@ -979,8 +984,10 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
         })
         harness.tools.stubTestResults(
             bundleName: "test.xcresult",
-            summary: resultsSummaryJSON(total: 4, passed: 4 - failures.count, failed: failures.count),
+            summary: resultsSummaryJSON(
+                total: firstRunTotal, passed: firstRunTotal - failures.count, failed: failures.count),
             tests: uiTestsJSON(failures.map { ($0.name, $0.message) }))
+        harness.tools.stubEnumeratedTests((0..<4).map { "UITests/Suite/test\($0)()" })
         let rerunNames = rerunTests ?? failures.filter { $0.message == screenLookupMessage }.map(\.name)
         harness.tools.stubTestResults(
             bundleName: "test-retry.xcresult",
@@ -1037,6 +1044,18 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
         #expect(onlyTesting(testRunCalls(harness)[1]) == ["-only-testing:UITests/Suite/testA()"])
         #expect(try harness.status(of: id).message == "Tests failed: 1 of 4")
         #expect(try harness.summary(of: id).failures.map(\.test) == ["UITests/Suite/testB()"])
+    }
+
+    @Test func keepsTheFirstRunsFailureWhenItExecutedFewerTestsThanTheSchemeHas() throws {
+        let harness = try makeHarness(
+            failures: [("testA", screenLookupMessage), ("testB", screenLookupMessage)], firstRunTotal: 3)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, kind: .ui)
+
+        #expect(harness.runner.run(id) == 1)
+
+        #expect(try harness.summary(of: id).counts?.failed == 0)
+        #expect(try harness.status(of: id).outcome == .testsFailed)
     }
 
     @Test func neverRerunsASecondTimeWhenTheRerunFailsTheSameWay() throws {

@@ -249,6 +249,17 @@ func findsOnlyPerformanceTests() throws {
     )
 }
 
+@Test
+func countsTheTestsARunIsExpectedToExecute() {
+    let enumerated = ["UI/Login/testA()", "UI/Login/testB()", "UI/Perf/testSpeed()", "Unit/Math/testC()"]
+
+    #expect(TestPlanning.expectedTestCount(among: enumerated, onlyTesting: [], skipTesting: []) == 4)
+    #expect(TestPlanning.expectedTestCount(among: enumerated, onlyTesting: ["UI", "Unit"], skipTesting: ["UI/Perf/testSpeed()"]) == 3)
+    #expect(TestPlanning.expectedTestCount(among: enumerated, onlyTesting: ["UI/Login"], skipTesting: []) == 2)
+    #expect(TestPlanning.expectedTestCount(among: enumerated, onlyTesting: ["Unit/Math/testC"], skipTesting: []) == 1)
+    #expect(TestPlanning.expectedTestCount(among: enumerated, onlyTesting: ["Un"], skipTesting: []) == 0)
+}
+
 // MARK: - selecting targets
 
 @Test

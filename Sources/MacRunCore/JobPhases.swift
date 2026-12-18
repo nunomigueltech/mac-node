@@ -155,7 +155,11 @@ extension JobExecution {
 
         let destination = try chooseDestination(holding: testLock)
         defer { destination.simulatorCopy.map(simulatorPool.checkIn) }
-        let skipTesting = findPerformanceTests(in: xctestrun, destination: destination)
+        let enumeratedTests = enumerateTests(in: xctestrun, destination: destination)
+        let skipTesting = findPerformanceTests(among: enumeratedTests)
+        let expectedTestCount = enumeratedTests.map {
+            TestPlanning.expectedTestCount(among: $0, onlyTesting: onlyTesting, skipTesting: skipTesting)
+        }
 
         func runTests(_ pass: TestPass, _ onlyTesting: [String], _ skipTesting: [String]) throws -> TestRunResult {
             let resultBundle = resultsDirectory.appending(path: pass.resultBundleName)
@@ -178,7 +182,7 @@ extension JobExecution {
         var warnings: [String] = []
         if isMacUITestRun(kind) {
             do {
-                let retry = try retryScreenLookupFailures(of: firstRun) { try runTests(.screenLookupRetry, $0, []) }
+                let retry = try retryScreenLookupFailures(of: firstRun, expectedTestCount: expectedTestCount) { try runTests(.screenLookupRetry, $0, []) }
                 finalRun = retry.run
                 warnings += retry.warnings
             } catch let interruption as JobInterruption {
@@ -217,7 +221,7 @@ extension JobExecution {
     /// test lock still held. Returns the first run when nothing qualifies or the re-run cannot stand for the
     /// tests; only an interruption is thrown.
     private func retryScreenLookupFailures(
-        of firstRun: TestRunResult, rerun: ([String]) throws -> TestRunResult
+        of firstRun: TestRunResult, expectedTestCount: Int?, rerun: ([String]) throws -> TestRunResult
     ) throws -> (run: TestRunResult, warnings: [String]) {
         try throwIfInterrupted()
         let testsToRetry = ScreenLookupRetry.testsToRetry(in: firstRun.failures ?? [])
@@ -245,7 +249,8 @@ extension JobExecution {
             log(ScreenLookupRetry.unreadLogLine(retriedCount: testsToRetry.count))
             return firstRunStands()
         }
-        guard let combinedRun = ScreenLookupRetry.combine(first: firstRun, retry: retryRun, retriedTests: testsToRetry),
+        guard let combinedRun = ScreenLookupRetry.combine(
+            first: firstRun, retry: retryRun, retriedTests: testsToRetry, expectedTestCount: expectedTestCount),
             let retryResults = retryRun.caseResults
         else {
             log(ScreenLookupRetry.unreadLogLine(retriedCount: testsToRetry.count))
@@ -327,18 +332,22 @@ extension JobExecution {
         }
     }
 
-    /// Performance tests are skipped unless requested. A failed enumeration skips nothing.
-    private func findPerformanceTests(in xctestrun: URL, destination: TestDestination) -> [String] {
-        guard !request.includePerformance else { return [] }
+    /// The tests the xctestrun lists, or nil when the enumeration fails.
+    private func enumerateTests(in xctestrun: URL, destination: TestDestination) -> [String]? {
         let enumerationFile = resultsDirectory.appending(path: "tests.json")
-        let identifiers = attempt("enumerate tests, so performance tests will run") {
+        return attempt("enumerate tests") {
             _ = try captureOutput(
                 XcodebuildInvocation.xcodebuildPath,
                 XcodebuildInvocation.enumerateTests(
                     xctestrun: xctestrun, destination: destination.argument, outputFile: enumerationFile))
             return try TestPlanning.testIdentifiers(fromEnumeration: Data(contentsOf: enumerationFile))
         }
-        let performanceTests = TestPlanning.performanceTests(in: identifiers ?? [])
+    }
+
+    /// Performance tests are skipped unless requested. A failed enumeration skips nothing.
+    private func findPerformanceTests(among enumeratedTests: [String]?) -> [String] {
+        guard !request.includePerformance else { return [] }
+        let performanceTests = TestPlanning.performanceTests(in: enumeratedTests ?? [])
         log("Skipping \(performanceTests.count) performance test(s)")
         return performanceTests
     }

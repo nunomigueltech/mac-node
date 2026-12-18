@@ -44,8 +44,11 @@ enum ScreenLookupRetry {
 
     /// The first run with `retriedTests` replaced by their re-run, or nil when the re-run cannot be trusted
     /// to stand for them: then the first run stands. The retry's exit status replaces the first run's only
-    /// when the retried tests explain every failure of the first run.
-    static func combine(first: TestRunResult, retry: TestRunResult, retriedTests: [String]) -> TestRunResult? {
+    /// when the retried tests explain every failure of the first run and the first run executed every test
+    /// it was expected to (a bundle that did not load leaves its tests out of `total`).
+    static func combine(
+        first: TestRunResult, retry: TestRunResult, retriedTests: [String], expectedTestCount: Int?
+    ) -> TestRunResult? {
         guard let firstCounts = first.counts, let firstFailures = first.failures,
             let retryCounts = retry.counts, let retryFailures = retry.failures, let retryResults = retry.caseResults,
             retryCounts.total == retriedTests.count,
@@ -57,6 +60,7 @@ enum ScreenLookupRetry {
         let firstFailedTests = Set(firstFailures.map(\.test))
         let isEveryFirstFailureRetried = firstFailedTests == Set(retriedTests)
             && firstCounts.failed == retriedTests.count && isConsistent(firstCounts)
+            && firstCounts.total == expectedTestCount
         return TestRunResult(
             exitStatus: isEveryFirstFailureRetried ? retry.exitStatus : first.exitStatus,
             counts: TestCounts(

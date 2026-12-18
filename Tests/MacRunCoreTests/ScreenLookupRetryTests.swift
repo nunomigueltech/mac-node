@@ -142,8 +142,14 @@ private func counts(total: Int, passed: Int, failed: Int) -> TestCounts {
             caseResults: results ?? ["T/A/testOne()": .passed, "T/A/testTwo()": .passed], attachments: attachments)
     }
 
+    /// Combines as if the first run executed every test it was expected to.
+    private func combineExpectingEveryTest(first: TestRunResult, retry: TestRunResult) -> TestRunResult? {
+        ScreenLookupRetry.combine(
+            first: first, retry: retry, retriedTests: retried, expectedTestCount: first.counts?.total)
+    }
+
     @Test func combinesAPassingRerunAndKeepsTheOtherFailureAndExitStatus() throws {
-        let combined = try #require(ScreenLookupRetry.combine(first: makeFirstRun(), retry: makeRetry(), retriedTests: retried))
+        let combined = try #require(combineExpectingEveryTest(first: makeFirstRun(), retry: makeRetry()))
 
         #expect(combined.counts == counts(total: 5, passed: 4, failed: 1))
         #expect(combined.failures?.map(\.test) == ["T/A/testReal()"])
@@ -154,7 +160,7 @@ private func counts(total: Int, passed: Int, failed: Int) -> TestCounts {
     @Test func takesTheRerunsExitStatusWhenTheRetriedTestsExplainEveryFirstRunFailure() throws {
         let first = makeFirstRun(counts: counts(total: 3, passed: 1, failed: 2), failures: Array(makeFirstRun().failures!.prefix(2)))
 
-        let combined = try #require(ScreenLookupRetry.combine(first: first, retry: makeRetry(), retriedTests: retried))
+        let combined = try #require(combineExpectingEveryTest(first: first, retry: makeRetry()))
 
         #expect(combined.counts == counts(total: 3, passed: 3, failed: 0))
         #expect(combined.exitStatus == 0)
@@ -167,10 +173,28 @@ private func counts(total: Int, passed: Int, failed: Int) -> TestCounts {
         let extraFailedTest = makeFirstRun()
 
         for first in [moreFailedThanListed, countsDoNotAddUp, extraFailedTest] {
-            let combined = try #require(ScreenLookupRetry.combine(first: first, retry: makeRetry(), retriedTests: retried))
+            let combined = try #require(combineExpectingEveryTest(first: first, retry: makeRetry()))
 
             #expect(combined.exitStatus == 65)
         }
+    }
+
+    @Test func keepsTheFirstRunsExitStatusWhenItExecutedFewerTestsThanExpectedOrTheCountIsUnknown() throws {
+        let screenFailures = Array(makeFirstRun().failures!.prefix(2))
+        let eightOfTenTests = makeFirstRun(counts: counts(total: 8, passed: 6, failed: 2), failures: screenFailures)
+
+        for expectedTestCount in [10, nil] {
+            let combined = try #require(
+                ScreenLookupRetry.combine(
+                    first: eightOfTenTests, retry: makeRetry(), retriedTests: retried, expectedTestCount: expectedTestCount))
+
+            #expect(combined.counts?.failed == 0)
+            #expect(combined.exitStatus == 65)
+        }
+        let allTenTests = makeFirstRun(counts: counts(total: 10, passed: 8, failed: 2), failures: screenFailures)
+        let combined = try #require(
+            ScreenLookupRetry.combine(first: allTenTests, retry: makeRetry(), retriedTests: retried, expectedTestCount: 10))
+        #expect(combined.exitStatus == 0)
     }
 
     @Test func keepsTheRerunsFailuresAndAttachmentsWhenTheRerunFails() throws {
@@ -180,7 +204,7 @@ private func counts(total: Int, passed: Int, failed: Int) -> TestCounts {
             results: ["T/A/testOne()": .passed, "T/A/testTwo()": .failed],
             attachments: [FailureAttachment(testIdentifier: "A/testTwo()", path: "attachments-retry/two.mp4")])
 
-        let combined = try #require(ScreenLookupRetry.combine(first: makeFirstRun(), retry: retry, retriedTests: retried))
+        let combined = try #require(combineExpectingEveryTest(first: makeFirstRun(), retry: retry))
 
         #expect(combined.counts == counts(total: 5, passed: 3, failed: 2))
         #expect(combined.failures?.map(\.message) == ["XCTAssertEqual failed", "XCTAssertTrue failed"])
@@ -198,10 +222,10 @@ private func counts(total: Int, passed: Int, failed: Int) -> TestCounts {
             exitStatus: 0, counts: counts(total: 2, passed: 2, failed: 0), failures: [], caseResults: nil, attachments: [])
 
         for retry in [missingTest, totalDiffers, noCounts, noFailures, noResults] {
-            #expect(ScreenLookupRetry.combine(first: makeFirstRun(), retry: retry, retriedTests: retried) == nil)
+            #expect(combineExpectingEveryTest(first: makeFirstRun(), retry: retry) == nil)
         }
         let fewerFailedThanRetried = makeFirstRun(counts: counts(total: 5, passed: 5, failed: 0))
-        #expect(ScreenLookupRetry.combine(first: fewerFailedThanRetried, retry: makeRetry(), retriedTests: retried) == nil)
+        #expect(combineExpectingEveryTest(first: fewerFailedThanRetried, retry: makeRetry()) == nil)
     }
 
     @Test func keepsAnAttachmentWhoseIdentifierFitsMoreThanOneFailedTest() throws {
@@ -216,7 +240,7 @@ private func counts(total: Int, passed: Int, failed: Int) -> TestCounts {
         let firstRun = TestRunResult(
             exitStatus: 65, counts: first.counts, failures: first.failures, caseResults: nil, attachments: [ambiguous])
 
-        let combined = try #require(ScreenLookupRetry.combine(first: firstRun, retry: makeRetry(), retriedTests: retried))
+        let combined = try #require(combineExpectingEveryTest(first: firstRun, retry: makeRetry()))
 
         #expect(combined.attachments == [ambiguous])
     }
