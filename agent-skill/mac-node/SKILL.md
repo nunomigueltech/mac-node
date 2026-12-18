@@ -18,6 +18,8 @@ The Mac has one desktop, shared by every macOS UI test, every interactive sessio
 2. Do not run a whole `ui` kind while you are still changing code.
 3. The whole suite runs once, at the end. If the repo's CI runs the UI suites on pull requests that are ready for review (its AGENTS.md says so), open the pull request as a draft, mark it ready when your targeted tests pass, and let that CI run be the full run; do not also run the whole suite yourself. In a repo with no such CI, run the whole `ui` kind once before you report done.
 
+A macOS UI run re-runs once, in a new `xcodebuild` run, the tests that failed only with `Failed to look up screen N` (the Mac's display changed during the run, for example when the owner connected with Screen Sharing). `mac_results` reports it in `warnings`; a test counts as passed only if the re-run passed it. Do not re-run those tests yourself.
+
 A UI test that runs longer than its time limit (300 s by default) fails by name; raise the limit per call with `test_timeout_seconds`, up to 600 s.
 
 `mac_build` is for a build without tests. Pass `path` (a folder under `~/.paseo/worktrees`, `~/dev` or `~/projects`), `platform` (`macos` or `ios-sim`) and, when needed, `scheme`, `device` (`iphone` by default, `ipad`) and `only` (narrows a test run). A build uses the build slot, so it does not wait behind UI tests.

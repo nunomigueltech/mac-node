@@ -39,6 +39,19 @@ public struct TestFailure: Codable, Equatable, Sendable {
     }
 }
 
+/// A file `xcresulttool export attachments` wrote for a failed test.
+public struct FailureAttachment: Equatable, Sendable {
+    /// As the manifest names the test; nil when it does not.
+    public var testIdentifier: String?
+    /// Relative to the job's results directory.
+    public var path: String
+
+    public init(testIdentifier: String?, path: String) {
+        self.testIdentifier = testIdentifier
+        self.path = path
+    }
+}
+
 public struct BuildIssue: Codable, Equatable, Sendable {
     public var message: String
     public var file: String?
@@ -162,12 +175,18 @@ public enum ResultParsing {
     }
 
     public static func failureScreenshots(fromManifest data: Data, attachmentsDirectoryName: String) throws -> [String] {
+        try failureAttachments(fromManifest: data, attachmentsDirectoryName: attachmentsDirectoryName).map(\.path)
+    }
+
+    /// The media files of the manifest, each with the test it belongs to.
+    public static func failureAttachments(fromManifest data: Data, attachmentsDirectoryName: String) throws -> [FailureAttachment] {
         let tests = try decode([AttachmentManifestTest].self, from: data, source: "attachments manifest")
-        return tests
-            .flatMap(\.attachments)
-            .map(\.exportedFileName)
-            .filter { mediaFileExtensions.contains(URL(fileURLWithPath: $0).pathExtension.lowercased()) }
-            .map { "\(attachmentsDirectoryName)/\($0)" }
+        return tests.flatMap { test in
+            test.attachments
+                .map(\.exportedFileName)
+                .filter { mediaFileExtensions.contains(URL(fileURLWithPath: $0).pathExtension.lowercased()) }
+                .map { FailureAttachment(testIdentifier: test.testIdentifier, path: "\(attachmentsDirectoryName)/\($0)") }
+        }
     }
 
     /// Passed is total minus failed and skipped, since XCTest's xunit file has no passed counter.
@@ -309,6 +328,7 @@ private struct AttachmentManifestTest: Decodable {
         let exportedFileName: String
     }
 
+    let testIdentifier: String?
     let attachments: [Attachment]
 }
 

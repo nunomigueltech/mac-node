@@ -29,6 +29,8 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
     private var simctlSubcommandThatTimesOut: String?
     private var failingSimctl: (subcommand: String, beforeFailing: () -> Void)?
     private var rsyncError: String?
+    private var testResultsByBundleName: [String: (summary: String, tests: String)] = [:]
+    private var outputOfNextTestRuns: [[String]] = []
 
     init(schemes: [String], simulatorDataDirectory: URL, appendBehavior: @escaping AppendBehavior) {
         self.schemes = schemes
@@ -43,6 +45,16 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
 
     func makeSimctlTimeOut(subcommand: String) {
         stateLock.withLock { simctlSubcommandThatTimesOut = subcommand }
+    }
+
+    /// Answers `xcresulttool` for the bundle with these documents instead of three passing tests.
+    func stubTestResults(bundleName: String, summary: String, tests: String) {
+        stateLock.withLock { testResultsByBundleName[bundleName] = (summary, tests) }
+    }
+
+    /// Makes each `test-without-building` run print the lines of the next entry to the job log.
+    func printInNextTestRuns(_ lineGroups: [[String]]) {
+        stateLock.withLock { outputOfNextTestRuns = lineGroups }
     }
 
     func makeRsyncFail(withError text: String) {
@@ -95,7 +107,14 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
         onLaunch: (@Sendable (Int32) -> Void)?
     ) throws -> Int32 {
         record(executablePath, arguments)
+        if arguments.first == "test-without-building" {
+            for line in takeOutputOfNextTestRun() { try LogFile.appendLine(line, to: logFile) }
+        }
         return appendBehavior(arguments)
+    }
+
+    private func takeOutputOfNextTestRun() -> [String] {
+        stateLock.withLock { outputOfNextTestRuns.isEmpty ? [] : outputOfNextTestRuns.removeFirst() }
     }
 
     private func record(_ executable: String, _ arguments: [String]) {
@@ -118,10 +137,15 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
         if arguments.starts(with: ["xcresulttool", "get", "build-results"]) {
             return "{\"errors\":[{\"message\":\"boom\",\"sourceURL\":\"file:///a/B.swift#StartingLineNumber=3\"}]}"
         }
+        let stubbedResults = stateLock.withLock {
+            testResultsByBundleName[URL(filePath: argument(after: "--path", in: arguments)).lastPathComponent]
+        }
         if arguments.starts(with: ["xcresulttool", "get", "test-results", "summary"]) {
+            if let stubbedResults { return stubbedResults.summary }
             return "{\"totalTestCount\":3,\"passedTests\":3,\"failedTests\":0,\"skippedTests\":0,\"expectedFailures\":0}"
         }
         if arguments.starts(with: ["xcresulttool", "get", "test-results", "tests"]) {
+            if let stubbedResults { return stubbedResults.tests }
             return "{\"testNodes\":[]}"
         }
         return ""
@@ -900,5 +924,181 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         let id = try harness.submit(action: .test, kind: kind, edit: edit)
         _ = harness.runner.run(id)
         return try #require(harness.tools.calls(startingWith: "test-without-building").last).arguments
+    }
+}
+
+// MARK: - Screen lookup retry
+
+private let screenLookupMessage = "Failed to look up screen 26: Failed to match screen with displayID 26."
+
+private func resultsSummaryJSON(total: Int, passed: Int, failed: Int) -> String {
+    "{\"totalTestCount\":\(total),\"passedTests\":\(passed),\"failedTests\":\(failed),\"skippedTests\":0,\"expectedFailures\":0}"
+}
+
+/// The tests tree of a UI test bundle in which each `(name, message)` test failed with that message.
+private func failedUITestsJSON(_ failures: [(name: String, message: String)]) -> String {
+    let testCases = failures.map {
+        """
+        {"name":"\($0.name)()","nodeIdentifier":"Suite/\($0.name)()","nodeType":"Test Case","result":"Failed",
+        "children":[{"name":"\($0.message)","nodeType":"Failure Message"}]}
+        """
+    }
+    return """
+        {"testNodes":[{"name":"Plan","nodeType":"Test Plan","children":[{"name":"UITests","nodeType":"UI test bundle",
+        "children":[{"name":"Suite","nodeType":"Test Suite","children":[\(testCases.joined(separator: ","))]}]}]}]}
+        """
+}
+
+@Suite struct ScreenLookupRetryRunTests {
+    private func makeHarness(
+        firstRunFailures: [(name: String, message: String)],
+        retry: (summary: String, tests: String)? = nil,
+        retryExitStatus: Int32 = 0
+    ) throws -> (harness: Harness, testRuns: Observations) {
+        let testRuns = Observations()
+        let harness = try Harness(appendBehavior: { arguments, paths in
+            if isBuildForTesting(arguments) { paths.writeXctestrun(platform: .macos) }
+            guard arguments.first == "test-without-building" else { return 0 }
+            testRuns.note("run")
+            return testRuns.facts.count == 1 ? (firstRunFailures.isEmpty ? 0 : 65) : retryExitStatus
+        })
+        let failedCount = firstRunFailures.count
+        harness.tools.stubTestResults(
+            bundleName: "test.xcresult",
+            summary: resultsSummaryJSON(total: 4, passed: 4 - failedCount, failed: failedCount),
+            tests: failedUITestsJSON(firstRunFailures))
+        if let retry { harness.tools.stubTestResults(bundleName: "test-retry.xcresult", summary: retry.summary, tests: retry.tests) }
+        return (harness, testRuns)
+    }
+
+    private func testRunCalls(_ harness: Harness) -> [ToolCall] {
+        harness.tools.calls(startingWith: "test-without-building").filter { !$0.arguments.contains("-enumerate-tests") }
+    }
+
+    private func onlyTesting(_ call: ToolCall) -> [String] {
+        call.arguments.filter { $0.hasPrefix("-only-testing:") }
+    }
+
+    @Test func rerunsScreenLookupFailuresOnceAndCountsThemPassedWhenTheRerunPasses() throws {
+        let (harness, _) = try makeHarness(
+            firstRunFailures: [("testA", screenLookupMessage), ("testB", screenLookupMessage)],
+            retry: (resultsSummaryJSON(total: 2, passed: 2, failed: 0), "{\"testNodes\":[]}"))
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        harness.tools.printInNextTestRuns([["[DisplayManager] Found 1 displays containing rect (0, 0, 1, 1): [2]"], [
+            "[DisplayManager] Found 1 displays containing rect (0, 0, 1, 1): [26]",
+        ]])
+        let id = try harness.submit(action: .test, kind: .ui)
+
+        #expect(harness.runner.run(id) == 0)
+
+        let runs = testRunCalls(harness)
+        #expect(runs.count == 2)
+        #expect(onlyTesting(runs[1]) == ["-only-testing:UITests/Suite/testA()", "-only-testing:UITests/Suite/testB()"])
+        #expect(!runs[1].arguments.contains { $0.hasPrefix("-skip-testing:") })
+        #expect(argument(after: "-resultBundlePath", in: runs[1].arguments).hasSuffix("/test-retry.xcresult"))
+        let summary = try harness.summary(of: id)
+        #expect(summary.counts == TestCounts(total: 4, passed: 4, failed: 0, skipped: 0, expectedFailures: 0))
+        #expect(summary.failures.isEmpty)
+        let warning = try #require(summary.warnings?.first)
+        #expect(warning.contains("Re-ran 2 tests that failed to look up screen 26"))
+        #expect(warning.contains("After the re-run, 2 passed."))
+        #expect(warning.contains("Display IDs seen during the run: 2, 26."))
+        #expect(warning.contains("test.xcresult (first run), test-retry.xcresult (re-run)"))
+        let log = try harness.log(of: id)
+        #expect(log.contains("[mac-run] Re-ran 2 tests that failed to look up screen 26 (the display changed during the run)"))
+        #expect(log.contains("[mac-run] Display IDs seen during the run: 2, 26"))
+    }
+
+    @Test func retriesOnlyTheScreenLookupFailuresAndKeepsEveryOtherFailure() throws {
+        let (harness, _) = try makeHarness(
+            firstRunFailures: [
+                ("testA", screenLookupMessage), ("testB", screenLookupMessage), ("testC", "XCTAssertEqual failed"),
+            ],
+            retry: (
+                resultsSummaryJSON(total: 2, passed: 1, failed: 1),
+                failedUITestsJSON([("testB", "XCTAssertTrue failed")])
+            ),
+            retryExitStatus: 65)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, kind: .all)
+
+        #expect(harness.runner.run(id) == 1)
+
+        let runs = testRunCalls(harness)
+        #expect(onlyTesting(runs[1]) == ["-only-testing:UITests/Suite/testA()", "-only-testing:UITests/Suite/testB()"])
+        let summary = try harness.summary(of: id)
+        #expect(summary.counts == TestCounts(total: 4, passed: 2, failed: 2, skipped: 0, expectedFailures: 0))
+        #expect(summary.failures.map(\.test) == ["UITests/Suite/testC()", "UITests/Suite/testB()"])
+        #expect(summary.failures.map(\.message) == ["XCTAssertEqual failed", "XCTAssertTrue failed"])
+        #expect(try #require(summary.warnings?.first).contains("After the re-run, 1 passed and 1 failed again: UITests/Suite/testB()."))
+        #expect(try harness.status(of: id).message == "Tests failed: 2 of 4")
+    }
+
+    @Test func neverRerunsASecondTimeWhenTheRerunFailsTheSameWay() throws {
+        let (harness, _) = try makeHarness(
+            firstRunFailures: [("testA", screenLookupMessage)],
+            retry: (resultsSummaryJSON(total: 1, passed: 0, failed: 1), failedUITestsJSON([("testA", screenLookupMessage)])),
+            retryExitStatus: 65)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, kind: .ui)
+
+        #expect(harness.runner.run(id) == 1)
+
+        #expect(testRunCalls(harness).count == 2)
+        let summary = try harness.summary(of: id)
+        #expect(summary.failures.map(\.test) == ["UITests/Suite/testA()"])
+        #expect(summary.counts?.failed == 1)
+    }
+
+    @Test func letsTheFirstRunStandWhenTheRerunLeavesNoResults() throws {
+        let (harness, _) = try makeHarness(
+            firstRunFailures: [("testA", screenLookupMessage)],
+            retry: (resultsSummaryJSON(total: 0, passed: 0, failed: 0), "{\"testNodes\":[]}"),
+            retryExitStatus: 65)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, kind: .ui)
+
+        #expect(harness.runner.run(id) == 1)
+
+        let summary = try harness.summary(of: id)
+        #expect(summary.failures.map(\.test) == ["UITests/Suite/testA()"])
+        #expect(try #require(summary.warnings?.first).contains("could not be read, so the first run's failures stand"))
+    }
+
+    @Test func runsOnceAndAddsNoWarningWhenNoFailureIsAScreenLookupFailure() throws {
+        let (harness, _) = try makeHarness(firstRunFailures: [("testA", "XCTAssertEqual failed")])
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, kind: .ui)
+
+        #expect(harness.runner.run(id) == 1)
+
+        #expect(testRunCalls(harness).count == 1)
+        #expect(try harness.summary(of: id).warnings == nil)
+        #expect(try !harness.log(of: id).contains("Re-ran"))
+    }
+
+    @Test func reportsSeveralDisplayIDsEvenWhenNothingIsRerun() throws {
+        let (harness, _) = try makeHarness(firstRunFailures: [])
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        harness.tools.printInNextTestRuns([[
+            "[DisplayManager] Found 1 displays containing rect (0, 0, 1, 1): [2]",
+            "[DisplayManager] Found 1 displays containing rect (0, 0, 1, 1): [26]",
+        ]])
+        let id = try harness.submit(action: .test, kind: .ui)
+
+        #expect(harness.runner.run(id) == 0)
+
+        #expect(try harness.summary(of: id).warnings == ["Display IDs seen during the run: 2, 26"])
+        #expect(try harness.log(of: id).contains("[mac-run] Display IDs seen during the run: 2, 26"))
+    }
+
+    @Test func doesNotRerunUnitTests() throws {
+        let (harness, _) = try makeHarness(firstRunFailures: [("testA", screenLookupMessage)])
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, kind: .unit)
+
+        _ = harness.runner.run(id)
+
+        #expect(testRunCalls(harness).count == 1)
     }
 }

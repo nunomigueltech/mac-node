@@ -152,21 +152,92 @@ extension JobExecution {
         defer { destination.simulatorCopy.map(simulatorPool.checkIn) }
         let skipTesting = findPerformanceTests(in: xctestrun, destination: destination)
 
-        let resultBundle = resultsDirectory.appending(path: "test.xcresult")
+        let target = TestRunTarget(project: project, xctestrun: xctestrun, destination: destination, kind: kind)
+        let firstRun = try runTests(target, pass: .first, onlyTesting: onlyTesting, skipTesting: skipTesting)
+        var finalRun = firstRun
+        var warnings: [String] = []
+        if isMacUITestRun(kind) {
+            let retry = try retryScreenLookupFailures(of: firstRun, target)
+            finalRun = retry?.run ?? firstRun
+            warnings += describeScreenLookupRun(retry)
+            warnings += warnAboutWindowsLeftOpen(since: windowCountsBeforeTests) ?? []
+        }
+        var summary = makeSummary(of: finalRun)
+        summary.warnings = warnings.isEmpty ? nil : warnings
+        return makeTestVerdict(exitStatus: finalRun.exitStatus, summary: summary)
+    }
+
+    private struct TestRunTarget {
+        let project: XcodeProject
+        let xctestrun: URL
+        let destination: TestDestination
+        let kind: TestKind
+    }
+
+    private enum TestPass {
+        case first, screenLookupRetry
+
+        var resultBundleName: String { self == .first ? "test.xcresult" : "test-retry.xcresult" }
+        var attachmentsDirectoryName: String { self == .first ? "attachments" : "attachments-retry" }
+    }
+
+    private func runTests(
+        _ target: TestRunTarget, pass: TestPass, onlyTesting: [String], skipTesting: [String]
+    ) throws -> TestRunResult {
+        let resultBundle = resultsDirectory.appending(path: pass.resultBundleName)
         let arguments = XcodebuildInvocation.testWithoutBuilding(
-            xctestrun: xctestrun,
-            destination: destination.argument,
+            xctestrun: target.xctestrun,
+            destination: target.destination.argument,
             resultBundle: resultBundle,
             onlyTesting: onlyTesting,
             skipTesting: skipTesting,
-            isSerial: TestPlanning.runsSerially(kind, platform: request.platform),
-            testTimeoutSeconds: kind.includesUITests
+            isSerial: TestPlanning.runsSerially(target.kind, platform: request.platform),
+            testTimeoutSeconds: target.kind.includesUITests
                 ? request.testTimeoutSeconds ?? XcodebuildInvocation.defaultTestTimeoutSeconds : nil
         )
-        let exitStatus = try runLogged(XcodebuildInvocation.xcodebuildPath, arguments, in: project.directory)
-        var summary = summarizeTestRun(resultBundle: resultBundle)
-        if isMacUITestRun(kind) { summary.warnings = warnAboutWindowsLeftOpen(since: windowCountsBeforeTests) }
-        return makeTestVerdict(exitStatus: exitStatus, summary: summary)
+        let exitStatus = try runLogged(XcodebuildInvocation.xcodebuildPath, arguments, in: target.project.directory)
+        return readTestRun(exitStatus: exitStatus, resultBundle: resultBundle, attachmentsName: pass.attachmentsDirectoryName)
+    }
+
+    // MARK: Screen lookup retry
+
+    /// Runs the tests that failed only because the display changed once more, in a new xcodebuild run. The desktop
+    /// is prepared and the stage stopped as before the first run; the test lock stays held. Returns nil when
+    /// no test qualifies or the desktop is not ready (a system dialog), in which case the first run stands.
+    private func retryScreenLookupFailures(of firstRun: TestRunResult, _ target: TestRunTarget) throws -> ScreenLookupRetryResult? {
+        let testsToRetry = ScreenLookupRetry.testsToRetry(in: firstRun.failures)
+        guard !testsToRetry.isEmpty else { return nil }
+
+        desktop.stopProcesses(inside: stageDirectory, log: log)
+        do {
+            try desktop.requireNoSystemDialog()
+        } catch {
+            log("Not re-running: \(describeForUser(error))")
+            return nil
+        }
+        desktop.hideOtherApps(except: nil, log: log)
+        log(ScreenLookupRetry.logLine(retriedCount: testsToRetry.count, screenIDs: ScreenLookupRetry.screenIDs(in: firstRun.failures)))
+
+        let retryRun = try runTests(target, pass: .screenLookupRetry, onlyTesting: testsToRetry, skipTesting: [])
+        return ScreenLookupRetry.combine(first: firstRun, retry: retryRun, retriedTests: testsToRetry)
+    }
+
+    /// Logs the display IDs the run saw when there is more than one, and returns the warnings about the retry and the IDs.
+    private func describeScreenLookupRun(_ retry: ScreenLookupRetryResult?) -> [String] {
+        let displayIDsInLog = attempt("read the job log") {
+            ScreenLookupRetry.displayIDs(inLog: try store.readLog(id, fromOffset: 0, maxBytes: Int.max).text)
+        }
+        let displayIDs = Set((displayIDsInLog ?? []) + (retry?.screenIDs ?? [])).sorted()
+        if displayIDs.count > 1 { log(ScreenLookupRetry.displayIDsLine(displayIDs)) }
+
+        if let retry {
+            return [
+                ScreenLookupRetry.warning(
+                    for: retry, firstBundleName: TestPass.first.resultBundleName,
+                    retryBundleName: TestPass.screenLookupRetry.resultBundleName, displayIDs: displayIDs)
+            ]
+        }
+        return displayIDs.count > 1 ? [ScreenLookupRetry.displayIDsLine(displayIDs)] : []
     }
 
     /// Stops the app under test first, so its own windows are not counted, then logs and returns a warning for
@@ -242,20 +313,25 @@ extension JobExecution {
         return performanceTests
     }
 
-    private func summarizeTestRun(resultBundle: URL) -> ResultSummary {
-        var summary = ResultSummary()
-        summary.counts = attempt("read test counts") {
+    private func readTestRun(exitStatus: Int32, resultBundle: URL, attachmentsName: String) -> TestRunResult {
+        let counts = attempt("read test counts") {
             try ResultParsing.testCounts(
                 fromSummary: captureOutput(
                     XcresultTool.xcrunPath, XcresultTool.testSummaryArguments(bundle: resultBundle)))
         }
-        summary.failures =
+        let failures =
             attempt("read test failures") {
                 try ResultParsing.testFailures(
                     fromTests: captureOutput(
                         XcresultTool.xcrunPath, XcresultTool.testsArguments(bundle: resultBundle)))
             } ?? []
-        summary.failureScreenshots = exportFailureScreenshots(resultBundle: resultBundle)
+        let attachments = exportFailureAttachments(resultBundle: resultBundle, attachmentsName: attachmentsName)
+        return TestRunResult(exitStatus: exitStatus, counts: counts, failures: failures, attachments: attachments)
+    }
+
+    private func makeSummary(of run: TestRunResult) -> ResultSummary {
+        var summary = ResultSummary(counts: run.counts, failures: run.failures)
+        summary.failureScreenshots = run.attachments.map(\.path)
         summary.failurePreviews = makeFailurePreviews(for: summary.failureScreenshots)
         return summary
     }
@@ -267,18 +343,17 @@ extension JobExecution {
         return previews?.isEmpty == false ? previews : nil
     }
 
-    private func exportFailureScreenshots(resultBundle: URL) -> [String] {
-        let attachmentsName = "attachments"
+    private func exportFailureAttachments(resultBundle: URL, attachmentsName: String) -> [FailureAttachment] {
         let attachmentsDirectory = resultsDirectory.appending(path: attachmentsName, directoryHint: .isDirectory)
-        let screenshots = attempt("export attachments") {
+        let attachments = attempt("export attachments") {
             try FileManager.default.createDirectory(at: attachmentsDirectory, withIntermediateDirectories: true)
             _ = try captureOutput(
                 XcresultTool.xcrunPath,
                 XcresultTool.exportAttachmentsArguments(bundle: resultBundle, outputDirectory: attachmentsDirectory))
             let manifest = try Data(contentsOf: attachmentsDirectory.appending(path: "manifest.json"))
-            return try ResultParsing.failureScreenshots(fromManifest: manifest, attachmentsDirectoryName: attachmentsName)
+            return try ResultParsing.failureAttachments(fromManifest: manifest, attachmentsDirectoryName: attachmentsName)
         }
-        return screenshots ?? []
+        return attachments ?? []
     }
 }
 
