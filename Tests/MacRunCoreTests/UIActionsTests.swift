@@ -534,13 +534,13 @@ struct MacUIActionTests {
         #expect(scenario.tools.calls("terminate").count == 1)
     }
 
-    @Test func rejectsALaunchArgumentThatStartsWithADash() throws {
+    @Test func passesLaunchArgumentsThatStartWithADashToTheApp() throws {
         let scenario = try UIScenario(target: .mac)
 
-        let error = scenario.uiFailure("launch", ["--arg", "--home=/"])
+        try scenario.ui("launch", ["--arg", "--fixture=plan", "--arg", "-x"])
 
-        #expect(error?.exitCode == 65)
-        #expect(scenario.tools.calls.isEmpty)
+        let launch = try #require(scenario.tools.calls("launch").first)
+        #expect(Array(launch.suffix(4)) == ["--arg", "--fixture=plan", "--arg", "-x"])
     }
 
     @Test func rejectsALabelThatStartsWithADashBeforeAnyToolRuns() throws {

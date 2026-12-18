@@ -102,9 +102,15 @@ struct UICommandLineTests {
         #expect(exitCode("tap", ["--label", "-x"]) == 65)
         #expect(exitCode("tap", ["--id", "--udid"]) == 65)
         #expect(exitCode("wait-for", ["--label", "-x"]) == 65)
-        #expect(exitCode("launch", ["--arg", "--home=/"]) == 65)
         #expect(exitCode("menu-select", ["--item", "File", "--item", "-x"]) == 65)
         #expect(exitCode("open-url", ["--url", "-https://example.com"]) == 65)
+    }
+
+    @Test func acceptsLaunchArgumentsThatStartWithADash() throws {
+        let operation = try parse("launch", ["--arg", "--fixture=plan", "--arg", "-x"])
+
+        #expect(operation == .launch(arguments: ["--fixture=plan", "-x"]))
+        #expect(exitCode("launch", ["--arg", ""]) == 65)
     }
 
     @Test func rejectsEmptyValuesAndLineBreaksInFreeFormValues() {

@@ -61,7 +61,7 @@ Free-form values are `--scheme`, `--device`, each `--only`, `--workspace-file`, 
 - `--source-path` must be absolute (start with `/`).
 - `--subdir`, `--workspace-file`, `--project` must be relative (no leading `/`) and have no `..` component. If the path already exists in the workspace's `src/`, submit also resolves it (following symlinks) and rejects it if it leaves `src/`. Paths that do not exist yet are only checked syntactically; the runner checks again when it runs.
 - Option values are always the next argument, even if it starts with `-`; that is how `--scheme -evil` is reported as a bad value rather than a missing one.
-- The same rule applies to the free-form values of the session commands: `--app-job`, `--device`, and for `ui` each `--id`, `--label`, `--url`, `--item`, `--arg`. `--text` (the one value that may start with `-`) must not be empty or contain NUL, `\n` or `\r`; `--payload` is described under `ui`. Session ids and job ids must have the id syntax (65 otherwise).
+- The same rule applies to the free-form values of the session commands: `--app-job`, `--device`, and for `ui` each `--id`, `--label`, `--url`, `--item` (`--arg`, below, may start with `-`). `--text` (which may also start with `-`) must not be empty or contain NUL, `\n` or `\r`; `--payload` is described under `ui`. Session ids and job ids must have the id syntax (65 otherwise).
 
 ## Subcommands
 
