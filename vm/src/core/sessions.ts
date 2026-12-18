@@ -47,18 +47,27 @@ export interface TargetInput {
   y?: number;
 }
 
-/** Exactly one of id, label or (x and y); returns just that part. With `isRequired` false, no target at all is fine. */
-export function requireTarget(input: TargetInput, { isRequired }: { isRequired: boolean }): UiOptions {
+/**
+ * Exactly one of id, label or (x and y); returns just that part. With `isRequired` false, no target at all is fine.
+ * For one end of a drag, `end` prefixes the names in the messages (`from_id`).
+ */
+export function requireTarget(
+  input: TargetInput,
+  { isRequired, end }: { isRequired: boolean; end?: "from" | "to" },
+): UiOptions {
+  const name = (field: string) => (end === undefined ? field : `${end}_${field}`);
   const hasPoint = input.x !== undefined || input.y !== undefined;
   const givenKinds = [input.id !== undefined, input.label !== undefined, hasPoint].filter(Boolean).length;
   if (givenKinds === 0 && !isRequired) {
     return {};
   }
   if (givenKinds !== 1) {
-    throw new InvalidInputError("Give exactly one target: id, label, or both x and y");
+    throw new InvalidInputError(
+      `Give exactly one ${end ?? "target"}: ${name("id")}, ${name("label")}, or both ${name("x")} and ${name("y")}`,
+    );
   }
   if (hasPoint && (input.x === undefined || input.y === undefined)) {
-    throw new InvalidInputError("A coordinate target needs both x and y");
+    throw new InvalidInputError(`A coordinate ${end ?? "target"} needs both ${name("x")} and ${name("y")}`);
   }
   return { id: input.id, label: input.label, x: input.x, y: input.y };
 }
@@ -98,28 +107,15 @@ export interface DragInput {
   hold_seconds?: number;
 }
 
-/** Exactly one of `<end>_id`, `<end>_label` or (`<end>_x` and `<end>_y`) for each of the two ends of a drag. */
+/** One source and one target, each exactly one of id, label or (x and y). */
 export function requireDragOptions(input: DragInput): UiOptions {
-  const from = requireDragEnd("from", { id: input.from_id, label: input.from_label, x: input.from_x, y: input.from_y });
-  const to = requireDragEnd("to", { id: input.to_id, label: input.to_label, x: input.to_x, y: input.to_y });
+  const from = requireTarget({ id: input.from_id, label: input.from_label, x: input.from_x, y: input.from_y }, { isRequired: true, end: "from" });
+  const to = requireTarget({ id: input.to_id, label: input.to_label, x: input.to_x, y: input.to_y }, { isRequired: true, end: "to" });
   return {
     fromId: from.id, fromLabel: from.label, fromX: from.x, fromY: from.y,
     toId: to.id, toLabel: to.label, toX: to.x, toY: to.y,
     modifiers: input.modifiers, holdSeconds: input.hold_seconds,
   };
-}
-
-function requireDragEnd(end: "from" | "to", target: TargetInput): TargetInput {
-  const hasPoint = target.x !== undefined || target.y !== undefined;
-  const givenKinds = [target.id !== undefined, target.label !== undefined, hasPoint].filter(Boolean).length;
-  if (givenKinds !== 1) {
-    throw new InvalidInputError(`Give exactly one ${end}: ${end}_id, ${end}_label, or both ${end}_x and ${end}_y`);
-  }
-  const hasBothCoordinates = target.x !== undefined && target.y !== undefined;
-  if (hasPoint && !hasBothCoordinates) {
-    throw new InvalidInputError(`A coordinate ${end} needs both ${end}_x and ${end}_y`);
-  }
-  return target;
 }
 
 /**

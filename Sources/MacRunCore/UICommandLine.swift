@@ -153,7 +153,7 @@ extension CommandParser {
         case .logs:
             return .logs(
                 maxBytes: try arguments.integer("--max-bytes", in: uiLogsMaxBytesRange) ?? defaultMaxLogBytes)
-        case .tap: return .tap(try parseRequiredTarget(arguments, options: .tap))
+        case .tap: return .tap(try parseRequiredTarget(arguments))
         case .type: return .type(text: try parseText(arguments))
         case .key: return try parseKey(arguments)
         case .drag: return try parseDrag(arguments)
@@ -184,40 +184,29 @@ extension CommandParser {
 
     // MARK: Targets
 
-    /// The option names that give one target, and what the target is called in messages.
-    private struct TargetOptions {
-        let role: String
-        let id: String
-        let label: String
-        let x: String
-        let y: String
-
-        static let tap = TargetOptions(role: "target", id: "--id", label: "--label", x: "--x", y: "--y")
-        static let dragSource = TargetOptions(
-            role: "source", id: "--from-id", label: "--from-label", x: "--from-x", y: "--from-y")
-        static let dragDestination = TargetOptions(
-            role: "target", id: "--to-id", label: "--to-label", x: "--to-x", y: "--to-y")
-
-        var choices: String { "\(id), \(label) or \(x) with \(y)" }
-    }
-
-    private static func parseRequiredTarget(_ arguments: ParsedOptions, options: TargetOptions) throws -> UITarget {
-        let element = try parseElementQuery(arguments, options: options)
-        let pixel = try parsePixel(arguments, xOption: options.x, yOption: options.y)
+    /// A target given by `--<prefix>id`, `--<prefix>label` or `--<prefix>x` with `--<prefix>y`; `role` names it in messages.
+    private static func parseRequiredTarget(
+        _ arguments: ParsedOptions, prefix: String = "", role: String = "target"
+    ) throws -> UITarget {
+        let element = try parseElementQuery(arguments, prefix: prefix)
+        let pixel = try parsePixel(arguments, xOption: "--\(prefix)x", yOption: "--\(prefix)y")
+        let choices = "--\(prefix)id, --\(prefix)label or --\(prefix)x with --\(prefix)y"
         switch (element, pixel) {
         case (let query?, nil): return .element(query)
         case (nil, let point?): return .pixel(point)
-        case (nil, nil): throw CommandLineError.usage("Missing \(options.role): pass \(options.choices)")
-        default: throw CommandLineError.usage("Pass exactly one \(options.role): \(options.choices)")
+        case (nil, nil): throw CommandLineError.usage("Missing \(role): pass \(choices)")
+        default: throw CommandLineError.usage("Pass exactly one \(role): \(choices)")
         }
     }
 
-    private static func parseElementQuery(_ arguments: ParsedOptions, options: TargetOptions) throws -> ElementQuery? {
-        switch (try arguments.freeFormValue(options.id), try arguments.freeFormValue(options.label)) {
+    private static func parseElementQuery(_ arguments: ParsedOptions, prefix: String = "") throws -> ElementQuery? {
+        let idOption = "--\(prefix)id"
+        let labelOption = "--\(prefix)label"
+        switch (try arguments.freeFormValue(idOption), try arguments.freeFormValue(labelOption)) {
         case (let identifier?, nil): return .identifier(identifier)
         case (nil, let label?): return .label(label)
         case (nil, nil): return nil
-        default: throw CommandLineError.usage("Pass exactly one of \(options.id) or \(options.label)")
+        default: throw CommandLineError.usage("Pass exactly one of \(idOption) or \(labelOption)")
         }
     }
 
@@ -246,8 +235,8 @@ extension CommandParser {
 
     private static func parseDrag(_ arguments: ParsedOptions) throws -> UIOperation {
         .drag(
-            from: try parseRequiredTarget(arguments, options: .dragSource),
-            to: try parseRequiredTarget(arguments, options: .dragDestination),
+            from: try parseRequiredTarget(arguments, prefix: "from-", role: "source"),
+            to: try parseRequiredTarget(arguments, prefix: "to-"),
             modifiers: try parseModifiers(arguments),
             holdSeconds: try arguments.value("--hold-seconds").map {
                 try parseNumber($0, "--hold-seconds", in: DriverDrag.holdSecondsRange)
@@ -275,7 +264,7 @@ extension CommandParser {
     }
 
     private static func parseWaitFor(_ arguments: ParsedOptions) throws -> UIOperation {
-        guard let query = try arguments.elementQuery() else {
+        guard let query = try parseElementQuery(arguments) else {
             throw CommandLineError.usage("Missing target: pass --id or --label")
         }
         return .waitFor(

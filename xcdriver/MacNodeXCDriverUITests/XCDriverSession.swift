@@ -32,6 +32,7 @@ final class XCDriverSession: XCTestCase {
                 request = try DriverJSON.decodeRequest(from: data)
             } catch {
                 NSLog("xcdriver: cannot read %@: %@", requestPath, "\(error)")
+                answerUnreadableCommand(in: data)
                 continue
             }
             let response = DriverCommandRunner.respond(to: request)
@@ -40,6 +41,18 @@ final class XCDriverSession: XCTestCase {
             } catch {
                 NSLog("xcdriver: cannot reply to request %@ on port %d: %@", request.id, Int(request.port), "\(error)")
             }
+        }
+    }
+
+    /// A request that names the reply port and token but whose command this driver does not know comes from a newer
+    /// `mac-run`; saying so ends the call at once instead of at its timeout.
+    private func answerUnreadableCommand(in data: Data) {
+        guard let header = try? DriverJSON.decodeRequestHeader(from: data) else { return }
+        let response = DriverResponse(id: header.id, exitCode: 64, message: DriverWire.unknownCommandMessage)
+        do {
+            try LoopbackReply.send(response, token: header.token, toPort: header.port)
+        } catch {
+            NSLog("xcdriver: cannot reply to request %@ on port %d: %@", header.id, Int(header.port), "\(error)")
         }
     }
 

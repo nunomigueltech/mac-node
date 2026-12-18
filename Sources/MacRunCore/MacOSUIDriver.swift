@@ -106,18 +106,18 @@ struct MacOSUIDriver: UIDriver {
     private func drag(from: UITarget, to: UITarget, modifiers: [Modifier], holdSeconds: Double) throws {
         try commands.drag(
             DriverDrag(
-                pid: try appControl.runningPID(of: status.app), bundleIdentifier: status.app.bundleID, appPath: status.app.path,
+                pid: try appControl.runningPID(of: status.app), bundleID: status.app.bundleID, appPath: status.app.path,
                 from: try dragEndpoint(of: from), to: try dragEndpoint(of: to), modifiers: modifiers,
                 holdSeconds: holdSeconds))
     }
 
     private func dragEndpoint(of target: UITarget) throws -> DragEndpoint {
         switch target {
-        case .element(.identifier(let identifier)): return .elementIdentifier(identifier)
-        case .element(.label(let label)): return .elementLabel(label)
+        case .element(.identifier(let identifier)): return .elementIdentifier(identifier: identifier)
+        case .element(.label(let label)): return .elementLabel(label: label)
         case .pixel(let pixel):
             let point = try windowPoint(of: pixel)
-            return .windowPoint(Point(x: Double(point.x), y: Double(point.y)))
+            return .windowPoint(point: Point(x: Double(point.x), y: Double(point.y)))
         }
     }
 

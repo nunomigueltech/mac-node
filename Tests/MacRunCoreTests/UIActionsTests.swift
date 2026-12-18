@@ -414,8 +414,8 @@ struct XCTestUIActionTests {
 
         #expect(fixture.drags == [
             DriverDrag(
-                pid: 4321, bundleIdentifier: sessionTestApp.bundleID, appPath: sessionTestApp.path,
-                from: .elementIdentifier("dragSource"), to: .windowPoint(Point(x: 1000, y: 500)), modifiers: [.option],
+                pid: 4321, bundleID: sessionTestApp.bundleID, appPath: sessionTestApp.path,
+                from: .elementIdentifier(identifier: "dragSource"), to: .windowPoint(point: Point(x: 1000, y: 500)), modifiers: [.option],
                 holdSeconds: 2)
         ])
     }
@@ -439,6 +439,16 @@ struct XCTestUIActionTests {
 
         #expect(error == .refused(message))
         #expect(fixture.drags.count == 1)
+    }
+
+    @Test func aDriverFailureOfADragDoesNotAdviseMacUIBecauseMacUICannotDrag() throws {
+        let message = "Unknown command; this session's XCTest driver is older than mac-run: end the session and start a new one."
+        let fixture = try XCTestScenario(answers: ["drag": DriverResponse(id: "", exitCode: 64, message: message)])
+        defer { fixture.driver.stop() }
+
+        let error = fixture.scenario.uiFailure("drag", ["--from-id", "a", "--to-id", "b"])
+
+        #expect(error == .internalFailure(message))
     }
 
     @Test func aRefusalNamesTheWindowInFrontWithoutRunningAnythingElse() throws {
