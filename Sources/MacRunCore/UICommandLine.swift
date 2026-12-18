@@ -137,7 +137,7 @@ extension CommandParser {
 
     private static func parseOperation(_ action: UIAction, _ arguments: ParsedOptions) throws -> UIOperation {
         switch action {
-        case .launch: return .launch(arguments: try arguments.freeFormValues("--arg"))
+        case .launch: return .launch(arguments: try parseLaunchArguments(arguments))
         case .terminate: return .terminate
         case .reset: return .reset
         case .screenshot: return .screenshot
@@ -239,6 +239,13 @@ extension CommandParser {
 
     // MARK: Values
 
+    /// Unlike the other free-form values, a launch argument may start with "-" (`--fixture=plan`): the app reads
+    /// it after `open --args` or `simctl launch <udid> <bundle id>`, and `macui launch --arg` takes the next token
+    /// as its value, so no tool reads it as an option.
+    private static func parseLaunchArguments(_ arguments: ParsedOptions) throws -> [String] {
+        try arguments.values("--arg").map { try OptionValue.freeForm($0, option: "--arg", allowingLeadingDash: true) }
+    }
+
     /// Unlike the free-form values, the text may start with "-": it travels in a file, never as an argument.
     private static func parseText(_ arguments: ParsedOptions) throws -> String {
         let text = try arguments.requiredValue("--text")
@@ -317,7 +324,8 @@ extension Usage {
           push --payload <JSON object, at most 4096 bytes> | grant --service S | device --action home|lock|siri   iOS only
           appearance --mode light|dark   iOS only
 
-        Values of --id, --label, --url, --item and --arg must not be empty, start with "-" or contain line breaks.
+        Values of --id, --label, --url and --item must not be empty, start with "-" or contain line breaks.
+        Values of --arg may start with "-" but must not be empty or contain line breaks.
         Coordinates are pixels of the latest screenshot (0..10000). --service is one of: \
         \(PrivacyService.allCases.map(\.rawValue).joined(separator: ", ")).
         Prints one JSON object with session_id, action, the action's result and, except for tree and logs,
