@@ -52,6 +52,14 @@ private func checkWindows(_ windows: [ScreenWindow]) -> String? {
     #expect(checkWindows([banners, invisible, window(pid: appPID), desktop]) == nil)
 }
 
+@Test func skipsTheAutomationModeOverlayButStillRefusesTheDock() {
+    let overlay = window(pid: 400, name: "AutomationModeUI", layer: 25)
+    let dock = window(pid: 300, name: "Dock", layer: 20)
+
+    #expect(checkWindows([overlay, window(pid: appPID)]) == nil)
+    #expect(checkWindows([overlay, dock, window(pid: appPID)]) == "Point (50, 60) is under Dock's window")
+}
+
 @Test func ignoresWindowsThatDoNotContainThePoint() {
     let elsewhere = window(pid: 300, layer: 20, bounds: Frame(x: 500, y: 500, width: 10, height: 10))
 

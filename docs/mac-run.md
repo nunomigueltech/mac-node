@@ -399,7 +399,7 @@ Output: one object with `session_id`, `action` and the action's result. Interact
 | `menu-select` | Opens the menu bar items in turn and clicks the last; an item that does not appear is 65 | Presses the items through the Accessibility API |
 | `window-resize` | A drag of the window's bottom right corner, repeated until the window has the size or the attempts are used; a window that fell short is 65, naming both sizes (see [Resize](xcdriver.md#resize)) | Sets the size through the Accessibility API |
 
-The XCTest driver checks, before every command, that the process with the recorded pid is the app, and before a click, and before both ends of a drag, that the point lies on the app's window and under no notification banner. A check that fails is exit 77 and never clicks. A drag also refuses an end under another app's window, the Dock or the menu bar, an end within 8 points of the screen edge, a path over another app's window, and (65) a drag that would take over 20 s. The checks and their messages are in [xcdriver.md](xcdriver.md#identity-point-and-banner-checks).
+The XCTest driver checks, before every command, that the process with the recorded pid is the app, and before a click, and before both ends of a drag, that the point lies on the app's window and under no notification banner. A check that fails is exit 77 and never clicks. A drag also refuses an end under another app's window, the Dock or the menu bar, an end within 8 points of the screen edge, a path over another app's window (the Automation Mode overlay, `AutomationModeUI`, that XCUITest keeps on screen does not count as one), and (65) a drag that would take over 20 s. The checks and their messages are in [xcdriver.md](xcdriver.md#identity-point-and-banner-checks).
 
 ### `workspaces`
 
