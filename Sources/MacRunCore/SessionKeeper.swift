@@ -118,9 +118,11 @@ struct SessionKeeper {
             submittedAt: session.request.submittedAt, lockNames: candidates.map(\.name))
         let holder = LockHolder(sessionID: session.id.rawValue, client: session.request.client, since: now())
 
+        let startedWaiting = now()
         let heldLock = try LockLine(paths: paths, now: now).acquire(
             candidates, as: waiter, holder: holder, deadline: .distantFuture, pollInterval: 0,
             onWaiting: { try waitOnePass(at: $0, for: candidates, session) })
+        log(heldLock.lock.tookMessage(at: now(), waitingSince: startedWaiting), session)
         guard let resource = Resource(rawValue: heldLock.lock.name) else {
             preconditionFailure("\(heldLock.lock.name) is not a resource")
         }

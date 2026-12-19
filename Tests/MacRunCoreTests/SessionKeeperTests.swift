@@ -75,6 +75,8 @@ struct SessionKeeperTests {
         #expect(status.startedAt == sessionTestStart)
         #expect(status.endsAt == sessionTestStart.addingTimeInterval(1200))
         #expect(script.ticks == 120)
+        let log = try String(contentsOf: environment.store.files(for: id).log, encoding: .utf8)
+        #expect(log.contains("[mac-run] Took mac-desktop at "))
     }
 
     @Test func launchesAndTerminatesTheAppThroughMacUIWithTimeouts() throws {
@@ -453,21 +455,21 @@ struct SessionKeeperTests {
         #expect(LockAcquisition.isHeld(environment.locks.lock(for: .macDesktop)))
     }
 
-    @Test func givesUpItsPlaceAfterTwentyMinutesEvenWhenItIsPolled() throws {
+    @Test func givesUpItsPlaceAfterSixtyMinutesEvenWhenItIsPolled() throws {
         let environment = try SessionTestEnvironment()
         let id = try environment.createSession(target: .mac)
         let holder = LockHolder(jobID: otherJob, client: .ci, since: sessionTestStart)
         let held = try environment.holdResource(.macDesktop, as: holder)
         defer { held.release() }
         let script = TickScript()
-        poll(id, on: Array(stride(from: 60, through: 1140, by: 60)), script: script, in: environment)
+        poll(id, on: Array(stride(from: 60, through: 3540, by: 60)), script: script, in: environment)
 
         _ = environment.makeKeeper(onSleep: script.tick).run(id)
 
         let status = try finalStatus(environment, id)
         #expect(status.endReason == .startFailed)
-        #expect(status.message == "Gave up after 1200 s waiting for mac-desktop: held by \(holder.summary)")
-        #expect(script.ticks == 1200)
+        #expect(status.message == "Gave up after 3600 s waiting for mac-desktop: held by \(holder.summary)")
+        #expect(script.ticks == 3600)
     }
 
     @Test func endsAsRequestedByTheClientWhileWaitingWithoutTakingTheResource() throws {

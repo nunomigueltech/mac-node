@@ -82,7 +82,7 @@ enum Command: Equatable {
 
 /// Pure translation of argv into a validated `Command`. Nothing here touches the disk.
 enum CommandParser {
-    static let defaultLockWaitSeconds = 1200
+    static let defaultLockWaitSeconds = 3600
     static let lockWaitSecondsRange = 0...7200
     static let waitSecondsRange = 0...60
     static let defaultMaxLogBytes = 65536
@@ -375,7 +375,7 @@ enum Usage {
         --kind is required for --action test and not allowed for build. --kind package needs
         --platform macos and none of --workspace-file, --project, --scheme, --device, --only.
         --device needs --platform ios-sim. --test-timeout is the per-test time limit in seconds for
-        --kind ui and all (default 300). Default --client agent, default --lock-wait-seconds 1200.
+        --kind ui and all (default 300). Default --client agent, default --lock-wait-seconds 3600.
         """
 
     static let job = """

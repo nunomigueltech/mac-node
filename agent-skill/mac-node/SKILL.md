@@ -27,13 +27,13 @@ A UI test that runs longer than its time limit (300 s by default) fails by name;
 ## Follow a job
 
 1. `mac_build` or `mac_test` syncs your files and returns a `job_id` at once.
-2. Run `mac-test wait <job_id>` as a background command, never in the foreground, or your harness cuts it off. It follows the job and prints one line when the state or message changes. When the job ends it prints the summary, the failures with file and line and the failure screenshots, like `mac_results`, and exits. You are woken once, when it exits, and `mac_results` is not needed. Do not poll `mac_job` meanwhile.
+2. Run `mac-test wait <job_id>` as a background command, never in the foreground, or your harness cuts it off. Give the background command a timeout of at least 90 minutes (5400000 ms): a job can wait 60 minutes for the Mac and then run, and Claude Code stops background commands after 30 by default. It follows the job and prints one line when the state or message changes. When the job ends it prints the summary, the failures with file and line and the failure screenshots, like `mac_results`, and exits. You are woken once, when it exits, and `mac_results` is not needed. Do not poll `mac_job` meanwhile.
 3. The exit code tells the outcome: 0 passed, 1 tests failed, 2 build failed, 3 the job waited too long for the Mac, 5 cancelled, 70 error. After 10 minutes with no connection to the Mac it exits 4; the job keeps running, so call `mac_status` once and start `mac-test wait <job_id>` again. Killing `mac-test wait` leaves the job running; it exits 130.
 4. `wait` reaches the Mac through the connection the MCP tools opened, so start it right after `mac_build` or `mac_test`.
 5. Only if you cannot run a background command, call `mac_job` with the `job_id` (it waits up to `wait_seconds`, but at most about 40 s per call) until the state is `finished`, `failed` or `cancelled`. It returns no log by default. Pass `include_log: true` to read the new log lines when a job failed or when you want to follow its progress. Do not ask for the log on every poll. Then call `mac_results`.
 6. `mac_cancel` stops a job you no longer need. `mac_status` shows who holds the Mac's resources and how long the queue is.
 
-A job waits up to 20 minutes for the Mac's resources; the Mac is shared with CI and other agents. CI jobs go first in the line.
+A job waits up to 60 minutes for the Mac's resources; the Mac is shared with CI and other agents. A CI job counts as submitted 15 minutes earlier than it was.
 
 ## When the Mac is busy, wait for it yourself
 
@@ -92,8 +92,8 @@ Use a session to look at your work as you go, on macOS and on the iOS Simulator,
 
 1. Build the app with a passing `mac_build` or `mac_test` job.
 2. `ui_session_start` with `target` `mac` or `ios`, the job's id as `app_job_id`, and optionally `device` (iOS) or `driver` (macOS). A macOS session uses the XCTest driver (`driver` `xctest`, the default). It needs no grants at the Mac and takes about 1 s per tap. `macui` is the fallback.
-3. If the desktop or the simulator slots are taken, the session waits in line and `ui_session_start` returns the state `waiting` with your place. CI jobs go first.
-   - Run `mac-test wait-session <session_id>` as a background command, never in the foreground, or your harness cuts it off. It keeps your place in line, and you continue when it exits 0 (then call `screenshot`).
+3. If the desktop or the simulator slots are taken, the session waits in line and `ui_session_start` returns the state `waiting` with your place. It waits in the same line as jobs, for up to 60 minutes.
+   - Run `mac-test wait-session <session_id>` as a background command, never in the foreground, or your harness cuts it off. Give it a timeout of at least 65 minutes (3900000 ms), or a harness that stops background commands at 30 minutes kills it and the session loses its place 120 s later. It keeps your place in line, and you continue when it exits 0 (then call `screenshot`).
    - It prints only when your place changes, so minutes of silence are normal.
    - The session gives up its place after 120 s without a poll, so do not leave a waiting session unpolled; any `ui` call or `mac-test wait-session` counts.
    - `wait-session` reaches the Mac through the connection the MCP tools opened, so start it right after `ui_session_start`. If it exits 4, call `mac_status` once and start it again; do not loop.

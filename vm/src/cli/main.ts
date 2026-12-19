@@ -74,7 +74,7 @@ const drainPollIntervalMs = 30_000;
 /** Pause between two checks of a waiting session, so an answer that returns at once never makes a busy loop. */
 const waitSessionPauseMs = 1000;
 const waitSessionPollSeconds = 30;
-const defaultWaitTimeoutSeconds = 1200;
+const defaultWaitTimeoutSeconds = 3600;
 const maxWaitTimeoutSeconds = 7200;
 
 const platforms = ["macos", "ios-sim"] as const;
@@ -94,9 +94,9 @@ const usage = `Usage:
 --device (ios-sim): iphone (default), ipad, or a simulator model name such as "iPhone 16e"; each run uses its own copy, deleted afterwards.
 --test-timeout (ui and all): time limit of each UI test in seconds, 1 to 600, default 300; a test that runs longer fails by name.
 
-wait follows a job that mac_build or mac_test started until it ends, then prints the results like test does and exits with the same code. Run it as a background command instead of polling mac_job from the conversation. Ctrl-C or killing it leaves the job running; it exits 4 after 10 minutes without the Mac.
+wait follows a job that mac_build or mac_test started until it ends, then prints the results like test does and exits with the same code. Run it as a background command with a timeout of at least 90 minutes (5400000 ms), because a job can wait 60 minutes for the Mac and then run, or your harness stops it at 30 minutes; do not poll mac_job from the conversation. Ctrl-C or killing it leaves the job running; it exits 4 after 10 minutes without the Mac.
 
-wait-session waits until a UI session that waits in line for its resource is active, and keeps its place meanwhile: a waiting session gives up its place after 120 s without a call, and wait-session asks about it every 30 s. Run it as a background command instead of polling from the conversation. --timeout: 1 to 7200 seconds, default 1200. It exits 0 when the session is active, 70 when it ended, 3 when still not active at the timeout, 4 when the Mac was unreachable at the last check, 130 when interrupted.
+wait-session waits until a UI session that waits in line for its resource is active, and keeps its place meanwhile: a waiting session gives up its place after 120 s without a call, and wait-session asks about it every 30 s. Run it as a background command with a timeout of at least 65 minutes (3900000 ms), or your harness stops it at 30 minutes. --timeout: 1 to 7200 seconds, default 3600. It exits 0 when the session is active, 70 when it ended, 3 when still not active at the timeout, 4 when the Mac was unreachable at the last check, 130 when interrupted.
 
 gc deletes old workspaces, results and build folders on the Mac; --dry-run lists what it would do. drain stops new jobs and waits until the Mac can be updated or restarted; drain --resume accepts jobs again. reap ends sessions whose keeper died and removes stale simulator copies. doctor checks the VM and the Mac and prints a fix for each problem.
 

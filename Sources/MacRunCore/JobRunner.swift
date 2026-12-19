@@ -494,7 +494,8 @@ final class JobExecution {
             owner: .job(id: id.rawValue), client: request.client, submittedAt: request.submittedAt, lockNames: candidates.map(\.name))
         defer { forgetWaitingReports() }
 
-        return try LockLine(paths: paths, now: now).acquire(
+        let startedWaiting = now()
+        let heldLock = try LockLine(paths: paths, now: now).acquire(
             candidates,
             as: waiter,
             holder: holder,
@@ -502,6 +503,8 @@ final class JobExecution {
             pollInterval: lockPollInterval,
             onWaiting: { try reportWaiting(at: $0, for: candidates) }
         )
+        log(heldLock.lock.tookMessage(at: now(), waitingSince: startedWaiting))
+        return heldLock
     }
 
     private func reportWaiting(at place: WaitingPlace, for candidates: [NamedLock]) throws {
