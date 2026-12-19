@@ -217,7 +217,7 @@ One runner runs one job at a time, and a step that waits for the `mac-desktop` l
 
 Two runs cannot collide in a workspace: `workspace-init --source-path "$GITHUB_WORKSPACE"` derives the workspace id from that path, and each instance has its own `_work` folder, so each instance gets its own workspace. The first run on a new instance is therefore a cold build, and the nightly cleanup deletes the `DerivedData` of every `client: ci` workspace (see `gc` in [docs/mac-run.md](docs/mac-run.md)), so each instance builds cold once a day.
 
-Before it copies the checkout, the reusable workflow waits (10 s polls, 80 minutes at most: the 60-minute lock wait, one run and a margin) until `status` lists no job of its workspace, because GitHub can kill a cancelled run before its job is cancelled and the next run's rsync would replace the sources that job still reads.
+Before it copies the checkout, the reusable workflow cancels any job of its workspace that is still queued or running (waiting up to 5 minutes for it to end), because GitHub can kill a cancelled run before its job is cancelled and the next run's rsync would replace the sources that job still reads. Each runner instance has its own workspace, so such a job belongs to a run that is already dead.
 
 The caller's `on.paths` lists cannot use expressions: set the literal `apple/**` in both lists to the folder that `project-subdir` names.
 
