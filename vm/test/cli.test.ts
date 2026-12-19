@@ -122,6 +122,9 @@ describe("usage errors", () => {
     drainWithArgument: ["drain", "now"],
     reapWithOption: ["reap", "--all"],
     doctorWithArgument: ["doctor", "everything"],
+    waitWithoutId: ["wait"],
+    waitTwoIds: ["wait", jobId, jobId],
+    waitWithOption: ["wait", jobId, "--timeout", "60"],
     waitSessionWithoutId: ["wait-session"],
     waitSessionTwoIds: ["wait-session", "20260101-000000-abcdef", "20260101-000000-abcdef"],
     waitSessionTimeoutZero: ["wait-session", "20260101-000000-abcdef", "--timeout", "0"],
@@ -287,6 +290,52 @@ describe("running a job", () => {
     }, interruption.signal);
     assert.equal(exitCode, 130);
     assert.ok(out.includes(`Cancelling job ${jobId}…`));
+  });
+});
+
+describe("wait", () => {
+  it("printsTheResultsOfAFinishedJobAndExitsWithItsCode", async () => {
+    const summary = { failures: [], build_errors: [{ message: "bad type", file: "B.swift", line: 3 }], log_excerpt: [], failure_screenshots: [] };
+    const { exitCode, out } = await run(["wait", jobId], {
+      job: inSequence(jobResult("building", "Building"), finishedJob("build_failed")),
+      results: () => resultsResult("build_failed", summary),
+    });
+    assert.equal(exitCode, 2);
+    assert.ok(out.includes("ERROR B.swift:3: bad type"));
+    assert.ok(out.includes(`Results: ${path.join(home, "results", workspaceId, jobId)}`));
+    assert.equal(out.at(-1), "build_failed (exit 2)");
+  });
+
+  it("exits0ForAPassedJob", async () => {
+    const { exitCode, out } = await run(["wait", jobId], { job: inSequence(finishedJob("passed")) });
+    assert.equal(exitCode, 0);
+    assert.equal(out.at(-1), "passed (exit 0)");
+  });
+
+  it("exits130OnInterruptWithoutCancellingTheJob", async () => {
+    const interruption = new AbortController();
+    let wasCancelled = false;
+    const { exitCode } = await run(["wait", jobId], {
+      job: () => {
+        interruption.abort();
+        return new Promise(() => {});
+      },
+      cancel: () => { wasCancelled = true; },
+    }, interruption.signal);
+    assert.equal(exitCode, 130);
+    assert.equal(wasCancelled, false);
+  });
+
+  it("exits4NamingTheJobWhenUnreachableForOverTenMinutes", async () => {
+    const { exitCode, err } = await run(["wait", jobId], { job: () => { throw new MacUnreachableError("Network is unreachable"); } });
+    assert.equal(exitCode, 4);
+    assert.equal(err.at(-1), `Gave up after 10 minutes. Job ${jobId} keeps running on the Mac; check it with mac-test status.`);
+  });
+
+  it("reportsAFailureOfTheMacAnswerForAnUnknownJob", async () => {
+    const { exitCode, err } = await run(["wait", jobId], { job: () => { throw new Error(`No such job ${jobId}`); } });
+    assert.equal(exitCode, 70);
+    assert.deepEqual(err, [`No such job ${jobId}`]);
   });
 });
 

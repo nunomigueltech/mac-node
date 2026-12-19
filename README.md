@@ -52,7 +52,7 @@ Job runners and session keepers are started from the SSH session as their own se
 4. It runs `rsync -a --delete` into `<id>/src/`, skipping `.git`, secrets and build output (see Security notes). `rrsync` accepts only paths under the workspaces folder.
 5. It runs `mac-run submit --workspace <id> --action test ...`. The Mac creates `jobs/<job-id>/` (`request.json`, `status.json`, `log.txt`), starts `mac-run run-job <job-id>` detached and answers at once. `mac_test` returns the `job_id` with state `queued`.
 6. The runner takes the workspace lock, then the `build` lock, and runs `xcodebuild build-for-testing`. It releases `build` and takes `mac-desktop` (macOS) or a free `sim-slot` (iOS). On macOS UI runs it first copies the test products to a stage on the Mac's internal disk and runs them from there, because a runner built on the external volume hangs on a privacy prompt. It then runs the tests with `test-without-building`; on macOS UI runs it first stops any app left running from the stage (leftovers of earlier runs and sessions), fails the job if a system dialog is on screen (it never clicks it) and hides the other apps on the desktop (it never quits those). After the tests it stops the app they left running and adds a `warnings` line to the summary for each app that has more windows open than before (`Windows left open by the tests: Finder +2`); it never closes them. Tests that fail only with `Failed to look up screen` (the display changed during the run) are run once more ([Screen lookup re-run](docs/mac-run.md#screen-lookup-re-run)). macOS test builds omit debug symbols so a failing test does not make the runner read the external volume. On iOS it first checks out a throwaway copy of a golden simulator, and it deletes the copy before releasing the slot. Progress goes to `status.json` and `log.txt`.
-7. The agent calls `mac_job`, which runs `mac-run job <job-id> --wait-seconds N --log-offset M` and returns the state and, only when `include_log` is true, the new log lines. `mac_job` waits at most 40 seconds per call.
+7. The agent runs `mac-test wait <job-id>` as a background command (see [`mac-test`](#mac-test)); where it cannot, it calls `mac_job` instead, which runs `mac-run job <job-id> --wait-seconds N --log-offset M` and returns the state and, only when `include_log` is true, the new log lines. `mac_job` waits at most 40 seconds per call.
 8. The runner writes the summary and attachments to `workspaces/<id>/results/<job-id>/`, then `result.json` and a terminal state.
 9. The agent calls `mac_results`. It runs `mac-run results <job-id>`, then rsyncs the results folder (without `*.xcresult`) to `~/screenshots/mac-test/<workspace-id>/<job-id>/` on the VM and returns the summary, the failures and the local paths of the screenshots.
 
@@ -63,7 +63,7 @@ Job runners and session keepers are started from the SSH session as their own se
 - A job never depends on SSH. The runner keeps going and `status.json` keeps changing.
 - An SSH failure (exit 255), a timeout or an rsync connection error counts as "Mac unreachable". The client retries the call after 2, 4, 8 and 16 seconds, then every 30 seconds, until the call's own time budget is spent.
 - `mac_job` then returns the state `unreachable_retrying`. This state is made up by `mac-node-mcp`, not by the Mac. The job keeps running, so the agent calls `mac_job` again later. `mac_status` answers `reachable: false` instead of failing.
-- `mac-test test` prints `Mac unreachable since <time>` and keeps retrying. After 10 minutes it exits with 4 and leaves the job running. Check it with `mac-test status`.
+- `mac-test test` and `mac-test wait` print `Mac unreachable since <time>` and keep retrying. After 10 minutes they exit with 4 and leaves the job running. Check it with `mac-test status`.
 - `submit` is not retried, because a timed-out call may still have queued a job. Starting again then reports `workspace_busy` with that job's id.
 - `ui` calls that change the app are not retried. Screenshots, `ui_tree` and logs are.
 - A UI session keeper is detached in the same way, so a dropped connection does not end the session. The idle limit still applies.
@@ -171,6 +171,7 @@ Only paths under `~/.paseo/worktrees`, `~/dev` and `~/projects` are synced. The 
 
 ```
 mac-test status
+mac-test wait <job-id>
 mac-test wait-session <session-id> [--timeout SECONDS]
 mac-test build <path> --platform macos|ios-sim [--scheme S] [--device D]
 mac-test test <path> --kind package|unit|ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]... [--test-timeout SECONDS]
@@ -181,6 +182,8 @@ mac-test doctor [--interactive]
 ```
 
 Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait limit (jobs wait up to 20 minutes for a lock), 4 Mac unreachable, 5 cancelled, 64 usage error, 65 invalid input, 70 error, 130 interrupted. For `doctor`: 0 when no check fails, 1 when one fails, 4 when the Mac is unreachable. Results are copied to `~/screenshots/mac-test/<workspace-id>/<job-id>/`.
+
+`wait <job-id>` follows a job that `mac_build` or `mac_test` started until it ends, then prints the results exactly like `test` and exits with the codes above. Unlike `test`, an interrupt (exit 130) does not cancel the job, because `wait` did not start it. Run it in the background: an agent then waits with one command instead of polling `mac_job` from its conversation (each poll costs a turn). Like `wait-session`, it reaches the Mac through the connection the MCP tools opened, so start it right after `mac_build` or `mac_test`.
 
 `wait-session <session-id>` is for a session that waits in line (`ui_session_start` returned `waiting`). Run in the background, it asks about the session every 30 s, which keeps its place, prints the place when it changes, and exits 0 when the session is active, 70 when it ended (printing the reason), 3 when still not active after `--timeout` (default 1200 s, at most 7200), 4 when the Mac was unreachable at the last check and 130 when interrupted. An agent therefore waits with one background command instead of polling from its conversation. `wait-session` reaches the Mac through the SSH connection that the MCP tools opened (an agent's sandbox cannot open its own): when it exits 4, call `mac_status` once and start it again; do not loop.
 

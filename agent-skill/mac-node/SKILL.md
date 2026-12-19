@@ -27,9 +27,11 @@ A UI test that runs longer than its time limit (300 s by default) fails by name;
 ## Follow a job
 
 1. `mac_build` or `mac_test` syncs your files and returns a `job_id` at once.
-2. Call `mac_job` with that `job_id` (it waits up to `wait_seconds`, but at most about 40 s per call) until the state is `finished`, `failed` or `cancelled`. It returns no log by default. Pass `include_log: true` to read the new log lines when a job failed or when you want to follow its progress. Do not ask for the log on every poll.
-3. Call `mac_results` for the summary, failures with file and line, and failure screenshots.
-4. `mac_cancel` stops a job you no longer need. `mac_status` shows who holds the Mac's resources and how long the queue is.
+2. Run `mac-test wait <job_id>` as a background command, never in the foreground, or your harness cuts it off. It follows the job and prints one line when the state or message changes. When the job ends it prints the summary, the failures with file and line and the failure screenshots, like `mac_results`, and exits. You are woken once, when it exits, and `mac_results` is not needed. Do not poll `mac_job` meanwhile.
+3. The exit code tells the outcome: 0 passed, 1 tests failed, 2 build failed, 3 the job waited too long for the Mac, 5 cancelled, 70 error. After 10 minutes with no connection to the Mac it exits 4; the job keeps running, so call `mac_status` once and start `mac-test wait <job_id>` again. Killing `mac-test wait` leaves the job running; it exits 130.
+4. `wait` reaches the Mac through the connection the MCP tools opened, so start it right after `mac_build` or `mac_test`.
+5. Only if you cannot run a background command, call `mac_job` with the `job_id` (it waits up to `wait_seconds`, but at most about 40 s per call) until the state is `finished`, `failed` or `cancelled`. It returns no log by default. Pass `include_log: true` to read the new log lines when a job failed or when you want to follow its progress. Do not ask for the log on every poll. Then call `mac_results`.
+6. `mac_cancel` stops a job you no longer need. `mac_status` shows who holds the Mac's resources and how long the queue is.
 
 A job waits up to 20 minutes for the Mac's resources; the Mac is shared with CI and other agents. CI jobs go first in the line.
 
@@ -121,5 +123,7 @@ Paste this into the AGENTS.md of a repo that builds on the Mac, and adjust the l
 - Every new feature gets an XCUITest. Use accessibility identifiers, and a launch argument that starts the app with a clean, empty data store.
 - Every new screen's UI test runs the accessibility audit (`performAccessibilityAudit()`), and its findings are fixed in the app.
 - Always end UI sessions with `ui_session_end`.
+- Follow a Mac job with `mac-test wait <job_id>` as a background command, not by polling `mac_job`.
+- Wait on CI with your harness's PR watch or a background `gh run watch <run-id> --exit-status`, never `sleep` loops.
 - "Mac unreachable" or "busy" means wait and retry, or do other work in the meantime. It is not a test failure.
 ```
