@@ -146,6 +146,19 @@ public enum TestPlanning {
         return selectedTargets.map(\.name)
     }
 
+    /// How many of the `enumerated` tests ("Target/Class/test()") a run with these selectors is expected to execute:
+    /// those selected by `onlyTesting` (all when it is empty), without those named by `skipTesting`. A selector
+    /// names a target, a class or a test, with or without the test's parentheses.
+    public static func expectedTestCount(among enumerated: [String], onlyTesting: [String], skipTesting: [String]) -> Int {
+        func isSelected(_ identifier: String, by selector: String) -> Bool {
+            identifier == selector || identifier == "\(selector)()" || identifier.hasPrefix("\(selector)/")
+        }
+        return enumerated.filter { identifier in
+            let isIncluded = onlyTesting.isEmpty || onlyTesting.contains { isSelected(identifier, by: $0) }
+            return isIncluded && !skipTesting.contains { isSelected(identifier, by: $0) }
+        }.count
+    }
+
     /// UI tests drive one shared desktop, so they must not run in parallel on macOS. On iOS every run is serial,
     /// because parallel testing clones the destination into ~/Library/Developer/XCTestDevices, outside the simulator pool.
     public static func runsSerially(_ kind: TestKind, platform: Platform) -> Bool {

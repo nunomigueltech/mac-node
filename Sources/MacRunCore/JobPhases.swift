@@ -5,6 +5,16 @@ struct XcodeProject {
     let context: XcodebuildContext
 }
 
+/// What one `xcodebuild test-without-building` run left in its result bundle. `failures` and `caseResults`
+/// are nil when the tests tree could not be read.
+struct TestRunResult: Equatable {
+    var exitStatus: Int32
+    var counts: TestCounts?
+    var failures: [TestFailure]?
+    var caseResults: [String: TestCaseResult]?
+    var attachments: [FailureAttachment]
+}
+
 private struct TestDestination {
     let argument: String
     /// The pool copy the tests run on; nil on macOS.
@@ -141,32 +151,128 @@ extension JobExecution {
         // XCUITest starts the app through LaunchServices, so it outlives xcodebuild, a failed run and a cancel.
         defer { if isMacUITestRun(kind) { desktop.stopProcesses(inside: stageDirectory, log: log) } }
         var windowCountsBeforeTests: [String: Int] = [:]
-        if isMacUITestRun(kind) {
-            desktop.stopLeftoversInStage(root: paths.stageRoot, log: log)
-            try desktop.requireNoSystemDialog()
-            windowCountsBeforeTests = desktop.readWindowCounts()
-            desktop.hideOtherApps(except: nil, log: log)
-        }
+        if isMacUITestRun(kind) { windowCountsBeforeTests = try prepareDesktopForUITests(stoppingInside: paths.stageRoot) }
 
         let destination = try chooseDestination(holding: testLock)
         defer { destination.simulatorCopy.map(simulatorPool.checkIn) }
-        let skipTesting = findPerformanceTests(in: xctestrun, destination: destination)
+        let enumeratedTests = enumerateTests(in: xctestrun, destination: destination)
+        let skipTesting = findPerformanceTests(among: enumeratedTests)
+        let expectedTestCount = enumeratedTests.map {
+            TestPlanning.expectedTestCount(among: $0, onlyTesting: onlyTesting, skipTesting: skipTesting)
+        }
 
-        let resultBundle = resultsDirectory.appending(path: "test.xcresult")
-        let arguments = XcodebuildInvocation.testWithoutBuilding(
-            xctestrun: xctestrun,
-            destination: destination.argument,
-            resultBundle: resultBundle,
-            onlyTesting: onlyTesting,
-            skipTesting: skipTesting,
-            isSerial: TestPlanning.runsSerially(kind, platform: request.platform),
-            testTimeoutSeconds: kind.includesUITests
-                ? request.testTimeoutSeconds ?? XcodebuildInvocation.defaultTestTimeoutSeconds : nil
-        )
-        let exitStatus = try runLogged(XcodebuildInvocation.xcodebuildPath, arguments, in: project.directory)
-        var summary = summarizeTestRun(resultBundle: resultBundle)
-        if isMacUITestRun(kind) { summary.warnings = warnAboutWindowsLeftOpen(since: windowCountsBeforeTests) }
-        return makeTestVerdict(exitStatus: exitStatus, summary: summary)
+        func runTests(_ pass: TestPass, _ onlyTesting: [String], _ skipTesting: [String]) throws -> TestRunResult {
+            let resultBundle = resultsDirectory.appending(path: pass.resultBundleName)
+            let arguments = XcodebuildInvocation.testWithoutBuilding(
+                xctestrun: xctestrun,
+                destination: destination.argument,
+                resultBundle: resultBundle,
+                onlyTesting: onlyTesting,
+                skipTesting: skipTesting,
+                isSerial: TestPlanning.runsSerially(kind, platform: request.platform),
+                testTimeoutSeconds: kind.includesUITests
+                    ? request.testTimeoutSeconds ?? XcodebuildInvocation.defaultTestTimeoutSeconds : nil
+            )
+            let exitStatus = try runLogged(XcodebuildInvocation.xcodebuildPath, arguments, in: project.directory)
+            return readTestRun(exitStatus: exitStatus, resultBundle: resultBundle, attachmentsName: pass.attachmentsDirectoryName)
+        }
+
+        let firstRun = try runTests(.first, onlyTesting, skipTesting)
+        var finalRun = firstRun
+        var warnings: [String] = []
+        if isMacUITestRun(kind) {
+            do {
+                let retry = try retryScreenLookupFailures(of: firstRun, expectedTestCount: expectedTestCount) { try runTests(.screenLookupRetry, $0, []) }
+                finalRun = retry.run
+                warnings += retry.warnings
+            } catch let interruption as JobInterruption {
+                // The first run's results are still the job's results.
+                let verdict = makeVerdict(for: interruption)
+                throw JobVerdict(outcome: verdict.outcome, message: verdict.message, summary: makeSummary(of: firstRun))
+            }
+            warnings += reportDisplayIDs(seenInFailuresOf: (firstRun.failures ?? []) + (finalRun.failures ?? []))
+            warnings += warnAboutWindowsLeftOpen(since: windowCountsBeforeTests) ?? []
+        }
+        var summary = makeSummary(of: finalRun)
+        summary.warnings = warnings.isEmpty ? nil : warnings
+        return makeTestVerdict(exitStatus: finalRun.exitStatus, summary: summary)
+    }
+
+    private enum TestPass {
+        case first, screenLookupRetry
+
+        var resultBundleName: String { self == .first ? "test.xcresult" : "test-retry.xcresult" }
+        var attachmentsDirectoryName: String { self == .first ? "attachments" : "attachments-retry" }
+    }
+
+    /// Stops what a run left in the stage, refuses to start under a system dialog and hides the other apps.
+    /// Returns the window counts read before the apps were hidden.
+    private func prepareDesktopForUITests(stoppingInside stageRoot: URL) throws -> [String: Int] {
+        desktop.stopLeftoversInStage(root: stageRoot, log: log)
+        try desktop.requireNoSystemDialog()
+        let windowCounts = desktop.readWindowCounts()
+        desktop.hideOtherApps(except: nil, log: log)
+        return windowCounts
+    }
+
+    // MARK: Screen lookup retry
+
+    /// Runs the tests that failed only because the display changed once more, in a new xcodebuild run, with the
+    /// test lock still held. Returns the first run when nothing qualifies or the re-run cannot stand for the
+    /// tests; only an interruption is thrown.
+    private func retryScreenLookupFailures(
+        of firstRun: TestRunResult, expectedTestCount: Int?, rerun: ([String]) throws -> TestRunResult
+    ) throws -> (run: TestRunResult, warnings: [String]) {
+        try throwIfInterrupted()
+        let testsToRetry = ScreenLookupRetry.testsToRetry(in: firstRun.failures ?? [])
+        guard !testsToRetry.isEmpty else { return (firstRun, []) }
+        let bundles = ScreenLookupRetry.BundleNames(
+            firstRun: TestPass.first.resultBundleName, retry: TestPass.screenLookupRetry.resultBundleName)
+
+        do {
+            _ = try prepareDesktopForUITests(stoppingInside: paths.stageRoot)
+        } catch {
+            log("Not re-running: \(describeForUser(error))")
+            return (firstRun, [])
+        }
+
+        let firstRunStands = {
+            (firstRun, [ScreenLookupRetry.unreadWarning(retriedTests: testsToRetry, bundles: bundles)])
+        }
+        let retryRun: TestRunResult
+        do {
+            retryRun = try rerun(testsToRetry)
+        } catch let interruption as JobInterruption {
+            throw interruption
+        } catch {
+            log("The re-run failed: \(describeForUser(error))")
+            log(ScreenLookupRetry.unreadLogLine(retriedCount: testsToRetry.count))
+            return firstRunStands()
+        }
+        guard let combinedRun = ScreenLookupRetry.combine(
+            first: firstRun, retry: retryRun, retriedTests: testsToRetry, expectedTestCount: expectedTestCount),
+            let retryResults = retryRun.caseResults
+        else {
+            log(ScreenLookupRetry.unreadLogLine(retriedCount: testsToRetry.count))
+            return firstRunStands()
+        }
+        let screenIDs = ScreenLookupRetry.screenIDs(in: firstRun.failures ?? [])
+        log(ScreenLookupRetry.logLine(retriedCount: testsToRetry.count, screenIDs: screenIDs))
+        let warning = ScreenLookupRetry.warning(
+            retriedTests: testsToRetry, retryResults: retryResults, screenIDs: screenIDs, bundles: bundles)
+        return (combinedRun, [warning])
+    }
+
+    /// Logs the display IDs the run saw when there is more than one, and returns that as a warning.
+    private func reportDisplayIDs(seenInFailuresOf failures: [TestFailure]) -> [String] {
+        let displayIDsInLog = attempt("read the job log") {
+            ScreenLookupRetry.displayIDs(inLog: try store.readLog(id, fromOffset: 0, maxBytes: Int.max).text)
+        }
+        let displayIDs = Set((displayIDsInLog ?? []) + ScreenLookupRetry.screenIDs(in: failures)).sorted()
+        guard displayIDs.count > 1 else { return [] }
+        let line = ScreenLookupRetry.displayIDsLine(displayIDs)
+        log(line)
+        return [line]
     }
 
     /// Stops the app under test first, so its own windows are not counted, then logs and returns a warning for
@@ -226,36 +332,48 @@ extension JobExecution {
         }
     }
 
-    /// Performance tests are skipped unless requested. A failed enumeration skips nothing.
-    private func findPerformanceTests(in xctestrun: URL, destination: TestDestination) -> [String] {
-        guard !request.includePerformance else { return [] }
+    /// The tests the xctestrun lists, or nil when the enumeration fails.
+    private func enumerateTests(in xctestrun: URL, destination: TestDestination) -> [String]? {
         let enumerationFile = resultsDirectory.appending(path: "tests.json")
-        let identifiers = attempt("enumerate tests, so performance tests will run") {
+        return attempt("enumerate tests") {
             _ = try captureOutput(
                 XcodebuildInvocation.xcodebuildPath,
                 XcodebuildInvocation.enumerateTests(
                     xctestrun: xctestrun, destination: destination.argument, outputFile: enumerationFile))
             return try TestPlanning.testIdentifiers(fromEnumeration: Data(contentsOf: enumerationFile))
         }
-        let performanceTests = TestPlanning.performanceTests(in: identifiers ?? [])
+    }
+
+    /// Performance tests are skipped unless requested. A failed enumeration skips nothing.
+    private func findPerformanceTests(among enumeratedTests: [String]?) -> [String] {
+        guard !request.includePerformance else { return [] }
+        let performanceTests = TestPlanning.performanceTests(in: enumeratedTests ?? [])
         log("Skipping \(performanceTests.count) performance test(s)")
         return performanceTests
     }
 
-    private func summarizeTestRun(resultBundle: URL) -> ResultSummary {
-        var summary = ResultSummary()
-        summary.counts = attempt("read test counts") {
+    private func readTestRun(exitStatus: Int32, resultBundle: URL, attachmentsName: String) -> TestRunResult {
+        let counts = attempt("read test counts") {
             try ResultParsing.testCounts(
                 fromSummary: captureOutput(
                     XcresultTool.xcrunPath, XcresultTool.testSummaryArguments(bundle: resultBundle)))
         }
-        summary.failures =
-            attempt("read test failures") {
-                try ResultParsing.testFailures(
-                    fromTests: captureOutput(
-                        XcresultTool.xcrunPath, XcresultTool.testsArguments(bundle: resultBundle)))
-            } ?? []
-        summary.failureScreenshots = exportFailureScreenshots(resultBundle: resultBundle)
+        let testsTree = attempt("read test results") {
+            let data = try captureOutput(XcresultTool.xcrunPath, XcresultTool.testsArguments(bundle: resultBundle))
+            return (
+                failures: try ResultParsing.testFailures(fromTests: data),
+                caseResults: try ResultParsing.testCaseResults(fromTests: data)
+            )
+        }
+        let attachments = exportFailureAttachments(resultBundle: resultBundle, attachmentsName: attachmentsName)
+        return TestRunResult(
+            exitStatus: exitStatus, counts: counts, failures: testsTree?.failures, caseResults: testsTree?.caseResults,
+            attachments: attachments)
+    }
+
+    private func makeSummary(of run: TestRunResult) -> ResultSummary {
+        var summary = ResultSummary(counts: run.counts, failures: run.failures ?? [])
+        summary.failureScreenshots = run.attachments.map(\.path)
         summary.failurePreviews = makeFailurePreviews(for: summary.failureScreenshots)
         return summary
     }
@@ -267,18 +385,17 @@ extension JobExecution {
         return previews?.isEmpty == false ? previews : nil
     }
 
-    private func exportFailureScreenshots(resultBundle: URL) -> [String] {
-        let attachmentsName = "attachments"
+    private func exportFailureAttachments(resultBundle: URL, attachmentsName: String) -> [FailureAttachment] {
         let attachmentsDirectory = resultsDirectory.appending(path: attachmentsName, directoryHint: .isDirectory)
-        let screenshots = attempt("export attachments") {
+        let attachments = attempt("export attachments") {
             try FileManager.default.createDirectory(at: attachmentsDirectory, withIntermediateDirectories: true)
             _ = try captureOutput(
                 XcresultTool.xcrunPath,
                 XcresultTool.exportAttachmentsArguments(bundle: resultBundle, outputDirectory: attachmentsDirectory))
             let manifest = try Data(contentsOf: attachmentsDirectory.appending(path: "manifest.json"))
-            return try ResultParsing.failureScreenshots(fromManifest: manifest, attachmentsDirectoryName: attachmentsName)
+            return try ResultParsing.failureAttachments(fromManifest: manifest, attachmentsDirectoryName: attachmentsName)
         }
-        return screenshots ?? []
+        return attachments ?? []
     }
 }
 
