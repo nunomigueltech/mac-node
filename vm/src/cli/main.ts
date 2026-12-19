@@ -81,6 +81,7 @@ const platforms = ["macos", "ios-sim"] as const;
 const testKinds = ["package", "unit", "ui", "all"] as const;
 const usage = `Usage:
   mac-test status
+  mac-test wait <job-id>
   mac-test wait-session <session-id> [--timeout SECONDS]
   mac-test build <path> --platform macos|ios-sim [--scheme S] [--device D]
   mac-test test <path> --kind package|unit|ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]... [--test-timeout SECONDS]
@@ -92,6 +93,8 @@ const usage = `Usage:
 
 --device (ios-sim): iphone (default), ipad, or a simulator model name such as "iPhone 16e"; each run uses its own copy, deleted afterwards.
 --test-timeout (ui and all): time limit of each UI test in seconds, 1 to 600, default 300; a test that runs longer fails by name.
+
+wait follows a job that mac_build or mac_test started until it ends, then prints the results like test does and exits with the same code. Run it as a background command instead of polling mac_job from the conversation. Ctrl-C or killing it leaves the job running; it exits 4 after 10 minutes without the Mac.
 
 wait-session waits until a UI session that waits in line for its resource is active, and keeps its place meanwhile: a waiting session gives up its place after 120 s without a call, and wait-session asks about it every 30 s. Run it as a background command instead of polling from the conversation. --timeout: 1 to 7200 seconds, default 1200. It exits 0 when the session is active, 70 when it ended, 3 when still not active at the timeout, 4 when the Mac was unreachable at the last check, 130 when interrupted.
 
@@ -105,6 +108,7 @@ class UsageError extends Error {}
 type Command =
   | { name: "help" }
   | { name: "status" }
+  | { name: "wait"; jobId: string }
   | { name: "wait-session"; sessionId: string; timeoutSeconds: number }
   | { name: "gc"; request: CleanupRequest }
   | { name: "drain"; isResume: boolean }
@@ -169,6 +173,8 @@ function parseCommand(args: string[]): Command {
     case "status":
       parseOptions(rest, {}, 0);
       return { name: "status" };
+    case "wait":
+      return { name: "wait", jobId: parseOptions(rest, {}, 1, "job-id").positionals[0] ?? "" };
     case "wait-session": {
       const { values, positionals } = parseOptions(rest, { timeout: { type: "string" } }, 1, "session-id");
       return { name: "wait-session", sessionId: positionals[0] ?? "", timeoutSeconds: parseWaitTimeoutSeconds(values.timeout) };
@@ -256,6 +262,8 @@ export async function runCli(args: string[], io: CliIo): Promise<number> {
         return 0;
       case "status":
         return await printStatus(io);
+      case "wait":
+        return await followJobToResults(command.jobId, io, () => exitCodeInterrupted);
       case "wait-session":
         return await waitUntilSessionActive(command.sessionId, command.timeoutSeconds, io);
       case "job":
@@ -582,15 +590,21 @@ async function runJob(request: StartJobRequest, io: CliIo): Promise<number> {
   });
   io.out(`Job ${started.job_id} queued (workspace ${started.workspace_id})`);
 
-  const finalJob = await followJob(started.job_id, io);
+  return followJobToResults(started.job_id, io, () => cancelAfterInterrupt(started.job_id, io));
+}
+
+/** Follows the job to its end, prints its results and returns the exit code of its outcome. */
+async function followJobToResults(jobId: string, io: CliIo, onInterrupted: () => number | Promise<number>): Promise<number> {
+  const { node } = io;
+  const finalJob = await followJob(jobId, io);
   if (finalJob === interrupted) {
-    return cancelAfterInterrupt(started.job_id, io);
+    return onInterrupted();
   }
   if (finalJob === undefined) {
     return exitCodeUnreachable;
   }
 
-  const fetched = await fetchResults(node, started.job_id, { deadlineMs: node.now() + resultsDeadlineMs });
+  const fetched = await fetchResults(node, jobId, { deadlineMs: node.now() + resultsDeadlineMs });
   const outcome = finalJob.outcome ?? fetched.results.outcome ?? "error";
   printResults(fetched, outcome, io);
   const exitCode = exitCodeByOutcome[outcome];

@@ -31,6 +31,8 @@ const minLogBytesPerPoll = 1;
 const pathDescription =
   "Absolute path of a folder under ~/.paseo/worktrees, ~/dev or ~/projects. The whole git repository containing it is synced to the Mac; the folder is the project or package directory to build or test.";
 
+const followJobAdvice =
+  'follow the job by running "mac-test wait <job_id>" as a background command: it exits when the job ends and prints the results, so mac_results is not needed. Use mac_job only when you cannot run a background command: call it until the state is finished, failed or cancelled, then read mac_results.';
 const retryAdvice =
   'If the result says the Mac is unreachable or the workspace is busy, that is not a build or test failure: wait and retry, or do other work. Jobs keep running on the Mac if the connection drops.';
 
@@ -91,7 +93,7 @@ export function createMacNodeServer(node: MacNode): McpServer {
   server.registerTool(
     "mac_build",
     {
-      description: `Syncs the project to the Mac mini and starts a build there. Returns a job_id immediately; follow it with mac_job until the state is finished, failed or cancelled, then read mac_results. ${retryAdvice}`,
+      description: `Syncs the project to the Mac mini and starts a build there. Returns a job_id immediately; ${followJobAdvice} ${retryAdvice}`,
       inputSchema: z.object(startJobShape),
     },
     respondTo(({ path, platform, scheme, device }) => startJobOnMac({ path, action: "build", platform, scheme, device })),
@@ -100,7 +102,7 @@ export function createMacNodeServer(node: MacNode): McpServer {
   server.registerTool(
     "mac_test",
     {
-      description: `Syncs the project to the Mac mini and starts its tests there. kind selects package (swift test), unit, ui or all; only optionally restricts the run to the named tests. Returns a job_id immediately; follow it with mac_job until the state is finished, failed or cancelled, then read mac_results. ${retryAdvice}`,
+      description: `Syncs the project to the Mac mini and starts its tests there. kind selects package (swift test), unit, ui or all; only optionally restricts the run to the named tests. Returns a job_id immediately; ${followJobAdvice} ${retryAdvice}`,
       inputSchema: z.object({
         ...startJobShape,
         kind: z.enum(["package", "unit", "ui", "all"]).describe("Which tests to run."),
@@ -116,7 +118,7 @@ export function createMacNodeServer(node: MacNode): McpServer {
   server.registerTool(
     "mac_job",
     {
-      description: `Waits up to wait_seconds (default 30, 0 to 60; waits above ${maxEffectiveWaitSeconds} are shortened to ${maxEffectiveWaitSeconds} so the call returns within about 55 s) for a job to change, then returns its state, message, outcome and timestamps. The log is left out unless include_log is true; then it returns the new log text since the last call with include_log true for this job. Ask for the log when a job fails or to follow its progress; do not ask on every poll, it fills your context. Call it repeatedly until state is finished, failed or cancelled. state unreachable_retrying means the connection to the Mac dropped: the job keeps running there, so just call mac_job again later. ${retryAdvice}`,
+      description: `Prefer running "mac-test wait <job_id>" as a background command to follow a job; it costs one turn instead of one per call. Use this tool only when you cannot run a background command. Waits up to wait_seconds (default 30, 0 to 60; waits above ${maxEffectiveWaitSeconds} are shortened to ${maxEffectiveWaitSeconds} so the call returns within about ${maxEffectiveWaitSeconds + jobCallMarginSeconds} s) for a job to change, then returns its state, message, outcome and timestamps. The log is left out unless include_log is true; then it returns the new log text since the last call with include_log true for this job. Ask for the log when a job fails or to follow its progress; do not ask on every poll, it fills your context. Call it repeatedly until state is finished, failed or cancelled. state unreachable_retrying means the connection to the Mac dropped: the job keeps running there, so just call mac_job again later. ${retryAdvice}`,
       inputSchema: z.object({
         job_id: jobIdSchema,
         wait_seconds: z.number().int().min(0).max(60).default(30).describe("How long to wait for a change before returning."),
