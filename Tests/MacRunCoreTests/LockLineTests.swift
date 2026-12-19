@@ -73,12 +73,28 @@ private struct LineFixture {
         #expect(!later.isAhead(of: earlier))
     }
 
-    @Test func aCiJobGoesBeforeAnEarlierAgentJob() throws {
-        let earlierAgent = makeWaiter(client: .agent, submittedAt: submittedAt)
-        let laterCi = makeWaiter(client: .ci, submittedAt: submittedAt + 100)
+    @Test func aCiJobSubmittedTenMinutesAfterAnAgentJobGoesBeforeIt() throws {
+        let agent = makeWaiter(client: .agent, submittedAt: submittedAt)
+        let ci = makeWaiter(client: .ci, submittedAt: submittedAt + 10 * 60)
 
-        #expect(laterCi.isAhead(of: earlierAgent))
-        #expect(!earlierAgent.isAhead(of: laterCi))
+        #expect(ci.isAhead(of: agent))
+        #expect(!agent.isAhead(of: ci))
+    }
+
+    @Test func aCiJobSubmittedTwentyMinutesAfterAnAgentJobGoesBehindIt() throws {
+        let agent = makeWaiter(client: .agent, submittedAt: submittedAt)
+        let ci = makeWaiter(client: .ci, submittedAt: submittedAt + 20 * 60)
+
+        #expect(agent.isAhead(of: ci))
+        #expect(!ci.isAhead(of: agent))
+    }
+
+    @Test func aCiJobSubmittedExactlyFifteenMinutesAfterAnAgentJobFallsBackToTheJobID() throws {
+        let agent = makeWaiter("20231114-221320-bbbbbb", client: .agent, submittedAt: submittedAt)
+        let ci = makeWaiter("20231114-221320-aaaaaa", client: .ci, submittedAt: submittedAt + 15 * 60)
+
+        #expect(ci.isAhead(of: agent))
+        #expect(!agent.isAhead(of: ci))
     }
 
     @Test func theJobIDBreaksATieInSubmissionTime() throws {
@@ -93,6 +109,22 @@ private struct LineFixture {
         let waiter = makeWaiter()
 
         #expect(!waiter.isAhead(of: waiter))
+    }
+}
+
+@Suite struct LockTookMessageTests {
+    private let lock = NamedLock(name: "mac-desktop", fileURL: URL(fileURLWithPath: "/tmp/mac-desktop.lock"))
+
+    @Test func theMessageNamesTheLockAndTheTimeInLineInMinutesAndSeconds() {
+        let message = lock.tookMessage(at: submittedAt, waitingSince: submittedAt - (12 * 60 + 30))
+
+        #expect(message.hasPrefix("Took mac-desktop at "))
+        #expect(message.hasSuffix(" after 12m 30s in line."))
+    }
+
+    @Test func theMessageLeavesOutMinutesBelowOneMinute() {
+        #expect(lock.tookMessage(at: submittedAt, waitingSince: submittedAt).hasSuffix(" after 0s in line."))
+        #expect(lock.tookMessage(at: submittedAt, waitingSince: submittedAt - 59).hasSuffix(" after 59s in line."))
     }
 }
 

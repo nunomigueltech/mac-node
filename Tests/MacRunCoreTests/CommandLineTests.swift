@@ -179,7 +179,7 @@ struct CommandParsingTests {
         #expect(request.only.isEmpty)
         #expect(!request.includePerformance)
         #expect(request.client == .agent)
-        #expect(request.lockWaitSeconds == 1200)
+        #expect(request.lockWaitSeconds == 3600)
         #expect(request.submittedAt == fixedNow)
     }
 

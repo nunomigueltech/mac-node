@@ -31,7 +31,9 @@ defaults:
 jobs:
   mac:
     runs-on: [self-hosted, mac-builder]
-    timeout-minutes: 90
+    # Worst case: cancelling a leftover job (under 1 min) + the package job (60 min lock wait + about 15 min run) + the UI job
+    # (60 min lock wait + about 15 min run) is 1 + 75 + 75 = 151 min. Measured runs take 10 to 13 min.
+    timeout-minutes: 180
     strategy:
       # One failing platform must not cancel or hide the other.
       fail-fast: false
@@ -80,7 +82,7 @@ jobs:
             workspace_id=$(printf '%s' "$init_json" | /usr/bin/plutil -extract workspace_id raw -o - -)
             src_path=$(printf '%s' "$init_json" | /usr/bin/plutil -extract src_path raw -o - -)
             [[ $src_path =~ ^[0-9a-f]{16}/src/$ ]] || { echo "unexpected src_path '$src_path'" >&2; exit 70; }
-            wait_for_idle_workspace
+            cancel_leftover_job
             sync_checkout_to "$src_path"
           }
 
@@ -109,21 +111,23 @@ jobs:
             done
           }
 
-          # Waits until no job of this workspace is queued or running: GitHub may kill a cancelled run before its trap has
-          # cancelled the job, and the next run's rsync must not replace the sources while that job still reads them.
-          # `status` lists only jobs that are not terminal.
-          wait_for_idle_workspace() {
-            local deadline=$((SECONDS + 1200)) busy_job_id
-            while true; do
-              busy_job_id=$(find_job_in_workspace "$(mac_run status)")
-              if [ -z "$busy_job_id" ]; then return 0; fi
-              if [ "$SECONDS" -ge "$deadline" ]; then
-                echo "Job $busy_job_id in workspace $workspace_id still has not ended after 20 minutes" >&2
-                exit 70
-              fi
-              echo "Waiting for job $busy_job_id in this workspace to end"
-              sleep 10
-            done
+          # Cancels a job left in this workspace. Each runner instance has its own workspace and runs one job at a time,
+          # so a job still running there when a run starts belongs to a run GitHub already killed before its trap could
+          # cancel the job. The next run's rsync must not replace the sources that job still reads. `cancel` returns
+          # when the job has ended; `status` lists only jobs that are not terminal. Each `status` is its own statement,
+          # so that a failing call stops the step instead of reading as "no job".
+          cancel_leftover_job() {
+            local status_json leftover_job_id
+            status_json=$(mac_run status)
+            leftover_job_id=$(find_job_in_workspace "$status_json")
+            if [ -z "$leftover_job_id" ]; then return 0; fi
+            echo "Cancelling job $leftover_job_id, left in this workspace by an earlier run"
+            mac_run cancel "$leftover_job_id" > /dev/null || true
+            status_json=$(mac_run status)
+            if [ -n "$(find_job_in_workspace "$status_json")" ]; then
+              echo "Job $leftover_job_id in workspace $workspace_id did not end when it was cancelled" >&2
+              exit 70
+            fi
           }
 
           # Prints the id of the first job in the `status` JSON given as $1 that belongs to this workspace, or nothing.

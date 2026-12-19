@@ -300,9 +300,9 @@ struct SessionLimitsTests {
         #expect(decideWhileWaiting(secondsSinceRequest: 300, secondsSincePoll: 120) == .giveUp(.nobodyPolled))
     }
 
-    @Test func aWaitingSessionGivesUpAtExactlyTwelveHundredSecondsEvenWhenPolled() {
-        #expect(decideWhileWaiting(secondsSinceRequest: 1199) == .keepRunning)
-        #expect(decideWhileWaiting(secondsSinceRequest: 1200) == .giveUp(.waitedTooLong))
+    @Test func aWaitingSessionGivesUpAtExactlyThirtySixHundredSecondsEvenWhenPolled() {
+        #expect(decideWhileWaiting(secondsSinceRequest: 3599) == .keepRunning)
+        #expect(decideWhileWaiting(secondsSinceRequest: 3600) == .giveUp(.waitedTooLong))
     }
 
     @Test func aWaitingSessionEndsAsEndedByClientWhenEndWasRequestedOrOnSIGTERM() {

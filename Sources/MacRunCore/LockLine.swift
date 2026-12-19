@@ -14,11 +14,19 @@ public struct LockWaiter: Sendable, Equatable, Encodable {
         self.lockNames = lockNames
     }
 
-    /// CI waiters go before agent waiters; within a client the earlier submission goes first, then the smaller id.
+    /// A CI waiter's turn counts as this much earlier than its submission. Going first always would keep an agent
+    /// behind a whole burst of CI runs and past its wait limit.
+    static let ciHeadStart: TimeInterval = 15 * 60
+
+    /// The earlier line time goes first, then the smaller id.
     public func isAhead(of other: LockWaiter) -> Bool {
-        if client != other.client { return client == .ci }
-        if submittedAt != other.submittedAt { return submittedAt < other.submittedAt }
+        if lineTime != other.lineTime { return lineTime < other.lineTime }
         return owner.id < other.owner.id
+    }
+
+    /// `submittedAt`, minus `ciHeadStart` for CI.
+    private var lineTime: Date {
+        client == .ci ? submittedAt.addingTimeInterval(-Self.ciHeadStart) : submittedAt
     }
 
     /// For messages, e.g. "ci job 20261214-093000-a1b2c3" or "agent session 20261214-093000-d4e5f6".
@@ -78,6 +86,17 @@ public struct WaitingPlace: Sendable, Equatable {
 }
 
 extension NamedLock {
+    /// For a log, e.g. "Took mac-desktop at 14:02:11 after 12m 30s in line."
+    func tookMessage(at moment: Date, waitingSince: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "HH:mm:ss"
+        let totalSeconds = Int(moment.timeIntervalSince(waitingSince).rounded())
+        let duration = totalSeconds >= 60 ? "\(totalSeconds / 60)m \(totalSeconds % 60)s" : "\(totalSeconds)s"
+        return "Took \(name) at \(formatter.string(from: moment)) after \(duration) in line."
+    }
+
     /// The names of `candidates` joined for a message, e.g. "sim-slot-1 or sim-slot-2".
     static func label(of candidates: [NamedLock]) -> String {
         candidates.map(\.name).joined(separator: " or ")

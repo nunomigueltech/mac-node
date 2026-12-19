@@ -392,6 +392,7 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         #expect(lastResult.jobID == id.rawValue)
         #expect(lastResult.outcome == .passed)
         #expect(try harness.log(of: id).contains("[mac-run] Job \(id) finished: passed"))
+        #expect(try harness.log(of: id).contains("[mac-run] Took build at "))
     }
 
     @Test func failedBuildReportsBuildErrorsAndExitCodeTwo() throws {
