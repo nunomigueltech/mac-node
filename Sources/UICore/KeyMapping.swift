@@ -43,7 +43,7 @@ public struct Key: Equatable, Sendable {
             "return": (36, 40), "escape": (53, 41), "tab": (48, 43), "space": (49, 44),
             "delete": (51, 42), "forward-delete": (117, 76), "up": (126, 82), "down": (125, 81),
             "left": (123, 80), "right": (124, 79), "home": (115, 74), "end": (119, 77),
-            "page-up": (116, 75), "page-down": (121, 78),
+            "page-up": (116, 75), "page-down": (121, 78), "equal": (24, 46), "minus": (27, 45),
         ]
         let letterMacKeyCodes: [UInt16] = [
             0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,

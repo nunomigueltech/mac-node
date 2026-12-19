@@ -36,7 +36,7 @@ An end is `{"element_identifier": {"identifier": "..."}}`, `{"element_label": {"
 
 A request whose `id`, `port` and `token` can be read but whose command cannot (a `command` this driver does not know) is answered 64 `Unknown command; this session's XCTest driver is older than mac-run: end the session and start a new one.`, so the call does not wait for its timeout.
 
-The response is `{id, exit_code, message?, window?, tree?, png_base64?}`, keys in snake case. `window` is the frontmost window's frame in screen points.
+The response is `{id, exit_code, message?, window?, tree?, png_base64?}`, keys in snake case. `window` is the [capture area](macui.md#commands)'s frame in screen points, clamped to the main screen: the driver captures only the main display, and a window with less than half of itself on it is refused with 65 (`The XCTest driver captures only the main display; move the window there or use driver macui`).
 
 `exit_code` is what `macui` would exit with:
 
@@ -54,13 +54,13 @@ The driver serves these `macui` commands. Everything else, `launch`, `terminate`
 
 | Command | What the driver does |
 | --- | --- |
-| `capture` | Answers with the window's frame and a PNG of `XCUIElement.screenshot()` of the app's first window, at 2 pixels per point. It is a crop of the screen, so a window or a banner in front of the app shows in it. The `--output` option is ignored: `mac-run` writes the PNG itself |
-| `tree` | The snapshot of the app (`XCUIApplication.snapshot()`) in `macui`'s node shape (see Tree), cut at `--max-depth`, with the frontmost window's frame |
+| `capture` | Answers with the capture area's frame and a PNG of it, cut out of `XCUIScreen.main.screenshot()`, at the screen's pixel density. It is a crop of the screen, so a window or a banner in front of the app shows in it. The `--output` option is ignored: `mac-run` writes the PNG itself |
+| `tree` | The snapshot of the app (`XCUIApplication.snapshot()`) in `macui`'s node shape (see Tree), cut at `--max-depth`, with the capture area's frame; popovers (`app.popovers`) that the snapshot does not hold are added as further roots |
 | `press` | Finds the element in the snapshot (exactly one match, else 65) and clicks its centre with a real mouse click, after the point checks |
 | `click` | Clicks the window point with a real mouse click, after the point checks |
 | `type` | `typeText` with the text of `--text-file`. The app must have the focus |
 | `key` | `typeKey` with the key and its modifiers |
-| `scroll` | A scroll-wheel gesture at the point, by 50 points of content per `amount`. Without a point, at the middle of the window (the point is checked as for a click) |
+| `scroll` | A scroll-wheel gesture at the point, by 50 points of content per `amount`. Without a point, at the middle of the area's main window (the point is checked as for a click) |
 | `menu` | Clicks the menu bar items in turn. An item that does not appear within 2 s is 65 |
 | `resize` | Drags the window's corner; see Resize |
 
@@ -100,7 +100,7 @@ start.click(forDuration: 0.5, thenDragTo: end, withVelocity: XCUIGestureVelocity
 
 ## Resize
 
-`resize` drags the window's bottom right corner (2 points inside it) with a slow velocity, which is the only drag that resizes the window. A drag lands a few points off and may stop short, when the size is beyond the screen or below the window's minimum. The driver therefore repeats the drag from the size it reached, at most 3 times, and stops as soon as the window is within 10 points of the requested width and height (`WindowResize.toleranceInPoints`). Within the tolerance is success.
+`resize` drags the bottom right corner (2 points inside it) of the main window of the capture area, found again by its window id after each drag, with a slow velocity, which is the only drag that resizes the window. (`macui` resizes the app's focused or main accessibility window instead, which can differ with several windows.) A drag lands a few points off and may stop short, when the size is beyond the screen or below the window's minimum. The driver therefore repeats the drag from the size it reached, at most 3 times, and stops as soon as the window is within 10 points of the requested width and height (`WindowResize.toleranceInPoints`). Within the tolerance is success.
 
 - A drag ends inside the main screen (the one with the menu bar), so a size beyond the screen never aims the drag past its edge.
 - A drag that changes neither the width nor the height by more than the tolerance ends the repetition at once.

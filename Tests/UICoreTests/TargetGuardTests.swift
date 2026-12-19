@@ -112,14 +112,6 @@ private func hitRefusal(_ hit: ElementHit) -> String? {
     #expect(refusalMessage { try TargetGuard.checkElementOwnership(elementPID: 5, expected: expected) } != nil)
 }
 
-@Test func findsTheFrontmostNormalWindowOfTheTarget() {
-    let windows = [
-        window(owner: 100, name: "Fixture", layer: 101), window(owner: 7, name: "Finder"),
-        WindowInfo(windowID: 9, ownerPID: 100, ownerName: "Fixture", layer: 0, bounds: coveringBounds),
-    ]
-    #expect(TargetGuard.frontmostWindow(of: expected, in: windows)?.windowID == 9)
-}
-
 @Test func labelsAnElementByDescriptionThenTitle() {
     #expect(AccessibilityNode.label(role: "AXButton", description: "D", title: "T", value: "V") == "D")
     #expect(AccessibilityNode.label(role: "AXButton", description: nil, title: "T", value: "V") == "T")

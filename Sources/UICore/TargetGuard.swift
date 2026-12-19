@@ -35,13 +35,18 @@ public struct WindowInfo: Equatable, Sendable {
     public let ownerPID: Int32
     public let ownerName: String
     public let layer: Int
+    /// 0 for a window that is on the list but invisible.
+    public let alpha: Double
     public let bounds: Frame
 
-    public init(windowID: UInt32 = 0, ownerPID: Int32, ownerName: String, layer: Int, bounds: Frame) {
+    public init(
+        windowID: UInt32 = 0, ownerPID: Int32, ownerName: String, layer: Int, alpha: Double = 1, bounds: Frame
+    ) {
         self.windowID = windowID
         self.ownerPID = ownerPID
         self.ownerName = ownerName
         self.layer = layer
+        self.alpha = alpha
         self.bounds = bounds
     }
 }
@@ -55,7 +60,7 @@ public enum ElementHit: Equatable, Sendable {
 /// Decides whether macui may touch a process, a screen point or an accessibility element.
 /// Every refusal is `MacUIError.refused`, which macui reports as exit code 77.
 public enum TargetGuard {
-    private static let normalWindowLayer = 0
+    static let normalWindowLayer = 0
 
     /// The process must be running, carry the expected bundle id and run an executable inside the app bundle.
     public static func checkIdentity(of observed: ObservedProcess?, expected: ExpectedTarget) throws {

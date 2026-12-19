@@ -34,33 +34,31 @@ struct TargetCommandRunner {
         try TargetGuard.checkIdentity(of: ProcessObservation.observe(pid: target.pid), expected: resolvedTarget)
     }
 
-    /// Converts the command's window-relative point to a screen point and checks it. A scroll without
-    /// a point aims at the middle of the window.
+    /// Converts the command's point in the capture area to a screen point and checks it. A scroll without
+    /// a point aims at the middle of the main window.
     private func checkPoint(of action: TargetAction) throws -> Point {
-        let windows = WindowListing.currentWindows()
-        guard let window = TargetGuard.frontmostWindow(of: target, in: windows) else {
-            throw MacUIError.refused("\(target.displayName) has no window on screen")
-        }
-        let screenPoint = Self.screenPoint(of: action, in: window.bounds)
+        let windows = ScreenListing.onScreenWindows()
+        let area = try requireCaptureArea(in: windows)
+        let screenPoint = Self.screenPoint(of: action, in: area)
         try TargetGuard.checkPoint(screenPoint, windows: windows, expected: target)
         return screenPoint
     }
 
     /// The two checks before a click at `screenPoint`: it lies on the target's window, and the element there is the target's.
     private func checkScreenPoint(_ screenPoint: Point) throws {
-        try TargetGuard.checkPoint(screenPoint, windows: WindowListing.currentWindows(), expected: target)
+        try TargetGuard.checkPoint(screenPoint, windows: ScreenListing.onScreenWindows(), expected: target)
         try AccessibilityAdapter(target: target).checkElementAtPoint(screenPoint)
     }
 
-    private static func screenPoint(of action: TargetAction, in windowFrame: Frame) -> Point {
+    private static func screenPoint(of action: TargetAction, in area: CaptureArea) -> Point {
         let windowPoint: Point?
         switch action {
         case .click(let point): windowPoint = point
         case .scroll(_, _, let point): windowPoint = point
         default: windowPoint = nil
         }
-        guard let windowPoint else { return windowFrame.center }
-        return Point(x: windowFrame.x + windowPoint.x, y: windowFrame.y + windowPoint.y)
+        guard let windowPoint else { return area.mainWindow.bounds.center }
+        return Point(x: area.bounds.x + windowPoint.x, y: area.bounds.y + windowPoint.y)
     }
 
     private func perform(_ action: TargetAction, verifiedScreenPoint: Point?) async throws -> TargetCommandOutput {
@@ -71,8 +69,8 @@ struct TargetCommandRunner {
         case .capture(let outputPath): return try await capture(to: outputPath)
         case .tree(let maxDepth):
             let tree = AccessibilityAdapter(target: target).readTree(maxDepth: maxDepth)
-            let window = TargetGuard.frontmostWindow(of: target, in: WindowListing.currentWindows())
-            return TargetCommandOutput(action: "tree", window: window?.bounds, tree: tree.roots)
+            let area = try requireCaptureArea(in: ScreenListing.onScreenWindows())
+            return TargetCommandOutput(action: "tree", window: area.bounds, tree: tree.roots)
         case .press(let query): return try press(query)
         case .click:
             try EventPosting.click(at: try requirePoint(verifiedScreenPoint))
@@ -97,13 +95,13 @@ struct TargetCommandRunner {
     }
 
     private func capture(to outputPath: String) async throws -> TargetCommandOutput {
-        guard let window = TargetGuard.frontmostWindow(of: target, in: WindowListing.currentWindows()) else {
-            throw MacUIError.refused("\(target.displayName) has no window on screen")
-        }
-        try await ScreenCapture.capture(
-            windowID: window.windowID, size: Size(width: window.bounds.width, height: window.bounds.height),
-            to: outputPath)
-        return TargetCommandOutput(action: "capture", window: window.bounds)
+        let area = try requireCaptureArea(in: ScreenListing.onScreenWindows())
+        try await ScreenCapture.capture(area, to: outputPath)
+        return TargetCommandOutput(action: "capture", window: area.bounds)
+    }
+
+    private func requireCaptureArea(in windows: [WindowInfo]) throws -> CaptureArea {
+        try CaptureArea.require(of: target, in: windows, screens: ScreenListing.screenFrames())
     }
 
     private func press(_ query: ElementQuery) throws -> TargetCommandOutput {

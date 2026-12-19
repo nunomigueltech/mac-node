@@ -1,23 +1,6 @@
 import Foundation
 import UICore
 
-/// A window of the system's window list with its opacity, which `WindowInfo` leaves out.
-public struct ScreenWindow: Equatable, Sendable {
-    public let ownerPID: Int32
-    public let ownerName: String
-    public let layer: Int
-    public let alpha: Double
-    public let bounds: Frame
-
-    public init(ownerPID: Int32, ownerName: String, layer: Int, alpha: Double, bounds: Frame) {
-        self.ownerPID = ownerPID
-        self.ownerName = ownerName
-        self.layer = layer
-        self.alpha = alpha
-        self.bounds = bounds
-    }
-}
-
 /// What a drag may start on, pass over and end on. The click checks (`TargetGuard`) only look at normal windows, so a
 /// drop could still land on the Dock, the menu bar or another app's floating panel; these checks close that gap.
 public enum DragGuard {
@@ -34,7 +17,7 @@ public enum DragGuard {
     /// Center's, which always has a full-screen one (its banners have their own check), and the Automation Mode overlay
     /// (`automationOverlayOwnerName`), which is on screen all through an XCUITest session and takes no clicks.
     public static func checkNoOtherWindow(
-        at point: Point, windows: [ScreenWindow], appPID: Int32, notificationCenterPID: Int32?
+        at point: Point, windows: [WindowInfo], appPID: Int32, notificationCenterPID: Int32?
     ) throws {
         let windowsUnderPoint = windows.filter { $0.layer >= 0 && $0.alpha > 0 && $0.bounds.contains(point) }
         let windowsThatCount = windowsUnderPoint.filter {
