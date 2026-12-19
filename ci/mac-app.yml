@@ -13,7 +13,10 @@ on:
     branches: [main]
     paths: ['apple/**', '.github/workflows/mac.yml']
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
+    # Only PRs based on main run: in a stack, the same code would be tested again at every level. A stacked PR runs once it
+    # is retargeted to main. `edited` makes that retarget start a run even without a push.
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
     paths: ['apple/**', '.github/workflows/mac.yml']
   schedule:
     - cron: "30 4 * * *"
@@ -25,12 +28,15 @@ permissions:
 concurrency:
   # A run for a draft is skipped, and must not cancel the run of the same PR once it is ready. A scheduled run has its own
   # suffix, because it has the ref of main and a push to main would otherwise replace the pending 04:30 clean build.
-  group: mac-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || (github.event.pull_request.draft && 'draft' || 'ready') }}
+  # An `edited` event that is not a retarget (a title or description edit) is skipped by the job `if`, but the group is
+  # evaluated first, so it gets a group of its own (the run id) and cannot cancel a run in progress.
+  group: mac-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || (github.event.action == 'edited' && !github.event.changes.base && github.run_id) || (github.event.pull_request.draft && 'draft' || 'ready') }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   mac:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    # A title or description edit must not start a run; a retarget to main must.
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event.action != 'edited' || github.event.changes.base)
     uses: nunomigueltech/mac-node/.github/workflows/mac-app.yml@<SHA> # vX.Y.Z
     with:
       project-subdir: apple # the folder with the Xcode project; empty for the repository root
