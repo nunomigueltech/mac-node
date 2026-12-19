@@ -29,7 +29,11 @@ public struct Key: Equatable, Sendable {
     public let macKeyCode: UInt16
     public let hidUsage: UInt8
 
-    public init?(name: String) {
+    /// Punctuation may be spelled as its character; the key's name is the word.
+    private static let namesByCharacter = ["=": "equal", "-": "minus"]
+
+    public init?(name requestedName: String) {
+        let name = Self.namesByCharacter[requestedName] ?? requestedName
         guard let entry = Self.table[name] else { return nil }
         self.name = name
         macKeyCode = entry.macKeyCode
@@ -43,7 +47,7 @@ public struct Key: Equatable, Sendable {
             "return": (36, 40), "escape": (53, 41), "tab": (48, 43), "space": (49, 44),
             "delete": (51, 42), "forward-delete": (117, 76), "up": (126, 82), "down": (125, 81),
             "left": (123, 80), "right": (124, 79), "home": (115, 74), "end": (119, 77),
-            "page-up": (116, 75), "page-down": (121, 78),
+            "page-up": (116, 75), "page-down": (121, 78), "equal": (24, 46), "minus": (27, 45),
         ]
         let letterMacKeyCodes: [UInt16] = [
             0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,

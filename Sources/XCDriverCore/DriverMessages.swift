@@ -93,7 +93,7 @@ public struct DriverResponse: Equatable, Codable, Sendable {
     public var id: String
     public var exitCode: Int32
     public var message: String?
-    /// The frontmost window's frame in screen points.
+    /// The capture area's frame in screen points.
     public var window: Frame?
     public var tree: [AccessibilityNode]?
     public var pngBase64: String?

@@ -38,10 +38,8 @@ struct TargetCommandRunner {
     /// a point aims at the middle of the window.
     private func checkPoint(of action: TargetAction) throws -> Point {
         let windows = WindowListing.currentWindows()
-        guard let window = TargetGuard.frontmostWindow(of: target, in: windows) else {
-            throw MacUIError.refused("\(target.displayName) has no window on screen")
-        }
-        let screenPoint = Self.screenPoint(of: action, in: window.bounds)
+        let area = try requireCaptureArea(in: windows)
+        let screenPoint = Self.screenPoint(of: action, in: area.bounds)
         try TargetGuard.checkPoint(screenPoint, windows: windows, expected: target)
         return screenPoint
     }
@@ -71,8 +69,9 @@ struct TargetCommandRunner {
         case .capture(let outputPath): return try await capture(to: outputPath)
         case .tree(let maxDepth):
             let tree = AccessibilityAdapter(target: target).readTree(maxDepth: maxDepth)
-            let window = TargetGuard.frontmostWindow(of: target, in: WindowListing.currentWindows())
-            return TargetCommandOutput(action: "tree", window: window?.bounds, tree: tree.roots)
+            let area = CaptureArea.find(
+                of: target, in: WindowListing.currentWindows(), screens: WindowListing.screenFrames())
+            return TargetCommandOutput(action: "tree", window: area?.bounds, tree: tree.roots)
         case .press(let query): return try press(query)
         case .click:
             try EventPosting.click(at: try requirePoint(verifiedScreenPoint))
@@ -97,13 +96,16 @@ struct TargetCommandRunner {
     }
 
     private func capture(to outputPath: String) async throws -> TargetCommandOutput {
-        guard let window = TargetGuard.frontmostWindow(of: target, in: WindowListing.currentWindows()) else {
+        let area = try requireCaptureArea(in: WindowListing.currentWindows())
+        try await ScreenCapture.capture(area, to: outputPath)
+        return TargetCommandOutput(action: "capture", window: area.bounds)
+    }
+
+    private func requireCaptureArea(in windows: [WindowInfo]) throws -> CaptureArea {
+        guard let area = CaptureArea.find(of: target, in: windows, screens: WindowListing.screenFrames()) else {
             throw MacUIError.refused("\(target.displayName) has no window on screen")
         }
-        try await ScreenCapture.capture(
-            windowID: window.windowID, size: Size(width: window.bounds.width, height: window.bounds.height),
-            to: outputPath)
-        return TargetCommandOutput(action: "capture", window: window.bounds)
+        return area
     }
 
     private func press(_ query: ElementQuery) throws -> TargetCommandOutput {

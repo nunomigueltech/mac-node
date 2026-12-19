@@ -63,13 +63,12 @@ struct DriverCommandRunner {
         case .terminate:
             throw Self.unservedCommand("terminate")
         case .capture:
-            let window = try requireFrontmostWindow()
-            let png = try firstWindow(of: app).screenshot().pngRepresentation
-            return DriverResponse(id: requestID, window: window.bounds, pngBase64: png.base64EncodedString())
+            let area = try requireCaptureArea().bounds
+            return DriverResponse(id: requestID, window: area, pngBase64: try Self.screenPNG(cropTo: area).base64EncodedString())
         case .tree(let maxDepth):
             let root = try Self.node(from: try app.snapshot()).truncated(toDepth: maxDepth)
-            let window = TargetGuard.frontmostWindow(of: expected, in: Self.onScreenWindows())
-            return DriverResponse(id: requestID, window: window?.bounds, tree: [root])
+            let area = CaptureArea.find(of: expected, in: Self.onScreenWindows(), screens: Self.screenFrames())
+            return DriverResponse(id: requestID, window: area?.bounds, tree: [root] + popoverTrees(of: app, outside: root, maxDepth: maxDepth))
         case .press(let query):
             try press(query, in: app)
         case .click(let windowPoint):
@@ -148,19 +147,49 @@ struct DriverCommandRunner {
         }
     }
 
-    private func requireFrontmostWindow() throws -> WindowInfo {
-        guard let window = TargetGuard.frontmostWindow(of: expected, in: Self.onScreenWindows()) else {
+    private func requireCaptureArea() throws -> CaptureArea {
+        guard let area = CaptureArea.find(of: expected, in: Self.onScreenWindows(), screens: Self.screenFrames()) else {
             throw MacUIError.refused("\(expected.displayName) has no window on screen")
         }
-        return window
+        return area
+    }
+
+    /// A PNG of the part of the main screen inside `area`, in points, at the screen's pixel density. XCUI has no
+    /// screenshot of an area, and the screenshot of one window leaves out the popovers that stick out of it.
+    private static func screenPNG(cropTo area: Frame) throws -> Data {
+        let screen = mainScreenFrame()
+        guard let image = XCUIScreen.main.screenshot().image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            throw MacUIError.internalFailure("XCUITest returned no screenshot of the screen")
+        }
+        let pixelsPerPoint = Double(image.width) / screen.width
+        let pixelArea = CGRect(
+            x: area.x * pixelsPerPoint, y: area.y * pixelsPerPoint, width: area.width * pixelsPerPoint,
+            height: area.height * pixelsPerPoint)
+        guard let cropped = image.cropping(to: pixelArea),
+            let png = NSBitmapImageRep(cgImage: cropped).representation(using: .png, properties: [:])
+        else {
+            throw MacUIError.internalFailure("Cannot cut \(area) out of the screenshot of the screen")
+        }
+        return png
+    }
+
+    /// The popovers of the app that its snapshot does not hold, as extra roots, so the tree shows them.
+    private func popoverTrees(of app: XCUIApplication, outside root: AccessibilityNode, maxDepth: Int) -> [AccessibilityNode] {
+        let popoverRole = ElementRoles.role(of: .popover)
+        let framesInTree = root.flattened().filter { $0.role == popoverRole }.map(\.frame)
+        return app.popovers.allElementsBoundByIndex.compactMap { popover in
+            guard let snapshot = try? popover.snapshot(), !framesInTree.contains(Frame(snapshot.frame)) else { return nil }
+            return Self.node(from: snapshot).truncated(toDepth: maxDepth)
+        }
     }
 
     // MARK: Points
 
-    /// The screen point of a window point, after the check that it lies on the app's window and under no banner.
+    /// The screen point of a point of the screenshot's area, after the check that it lies on the app's window and
+    /// under no banner.
     private func screenPoint(forWindowPoint windowPoint: Point) throws -> Point {
-        let window = try requireFrontmostWindow()
-        let screenPoint = Point(x: window.bounds.x + windowPoint.x, y: window.bounds.y + windowPoint.y)
+        let area = try requireCaptureArea().bounds
+        let screenPoint = Point(x: area.x + windowPoint.x, y: area.y + windowPoint.y)
         try checkScreenPoint(screenPoint)
         return screenPoint
     }
@@ -257,12 +286,12 @@ struct DriverCommandRunner {
     /// Both ends and the path are checked before anything moves, and the ends again, with the window's frame, right
     /// before the gesture, so a window that moved in between never takes the drop.
     private func drag(_ drag: DriverDrag, in app: XCUIApplication) throws {
-        let windowFrame = try requireFrontmostWindow().bounds
+        let areaBounds = try requireCaptureArea().bounds
         let start = try checkedPoint(of: drag.from, as: .source, in: app)
         let end = try checkedPoint(of: drag.to, as: .target, in: app)
         try checkDragPath(from: start, to: end, holdSeconds: drag.holdSeconds)
 
-        guard try requireFrontmostWindow().bounds == windowFrame else {
+        guard try requireCaptureArea().bounds == areaBounds else {
             throw MacUIError.refused("The window of \(expected.displayName) moved or was resized before the drag started")
         }
         try checkDragEnd(start, as: .source)
@@ -370,13 +399,15 @@ struct DriverCommandRunner {
         case "end": XCUIKeyboardKey.end.rawValue
         case "page-up": XCUIKeyboardKey.pageUp.rawValue
         case "page-down": XCUIKeyboardKey.pageDown.rawValue
+        case "equal": "="
+        case "minus": "-"
         default: name
         }
     }
 
     /// Scrolls at the window point, or at the middle of the window without one.
     private func scroll(in app: XCUIApplication, direction: ScrollDirection, amount: Int, windowPoint: Point?) throws {
-        let frame = try requireFrontmostWindow().bounds
+        let frame = try requireCaptureArea().bounds
         let target = try screenPoint(forWindowPoint: windowPoint ?? Point(x: frame.width / 2, y: frame.height / 2))
         let delta = ScrollDelta.delta(for: direction, amount: amount)
         try windowCoordinate(in: app, atScreenPoint: target).scroll(byDeltaX: delta.deltaX, deltaY: delta.deltaY)
@@ -400,10 +431,11 @@ struct DriverCommandRunner {
     /// `WindowResize.longestDragSeconds`, so a size the screen cannot hold fails well within the reply timeout.
     private func resizeWindow(of app: XCUIApplication, to requested: Size) throws {
         func size(of window: Frame) -> Size { Size(width: window.width, height: window.height) }
-        var window = try requireFrontmostWindow().bounds
+        var window = try requireCaptureArea().mainWindow.bounds
         for _ in 0..<Self.maxResizeDrags where !WindowResize.isReached(size(of: window), requested: requested) {
             let inset = Self.resizeCornerInsetInPoints
-            let corner = try screenPoint(forWindowPoint: Point(x: window.width - inset, y: window.height - inset))
+            let corner = Point(x: window.x + window.width - inset, y: window.y + window.height - inset)
+            try checkScreenPoint(corner)
             let end = WindowResize.dragEnd(
                 corner: corner, window: size(of: window), requested: requested, screen: Self.mainScreenFrame())
             let distance = hypot(end.x - corner.x, end.y - corner.y)
@@ -413,7 +445,7 @@ struct DriverCommandRunner {
                 thenDragTo: start.withOffset(CGVector(dx: end.x - corner.x, dy: end.y - corner.y)),
                 withVelocity: XCUIGestureVelocity(CGFloat(WindowResize.dragVelocityInPointsPerSecond(distance: distance))),
                 thenHoldForDuration: 0)
-            let reached = try requireFrontmostWindow().bounds
+            let reached = try requireCaptureArea().mainWindow.bounds
             let madeProgress = WindowResize.madeProgress(from: size(of: window), to: size(of: reached))
             window = reached
             if !madeProgress { break }

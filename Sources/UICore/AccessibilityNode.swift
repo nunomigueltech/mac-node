@@ -41,6 +41,27 @@ public struct Frame: Equatable, Codable, Sendable {
     public func contains(_ point: Point) -> Bool {
         point.x >= x && point.x < x + width && point.y >= y && point.y < y + height
     }
+
+    public var area: Double { width * height }
+
+    /// The rectangle both frames cover, or nil when they only touch or do not meet.
+    public func intersection(_ other: Frame) -> Frame? {
+        let left = max(x, other.x)
+        let top = max(y, other.y)
+        let right = min(x + width, other.x + other.width)
+        let bottom = min(y + height, other.y + other.height)
+        guard right > left, bottom > top else { return nil }
+        return Frame(x: left, y: top, width: right - left, height: bottom - top)
+    }
+
+    /// The smallest rectangle that holds both frames.
+    public func union(_ other: Frame) -> Frame {
+        let left = min(x, other.x)
+        let top = min(y, other.y)
+        return Frame(
+            x: left, y: top, width: max(x + width, other.x + other.width) - left,
+            height: max(y + height, other.y + other.height) - top)
+    }
 }
 
 public struct AccessibilityNode: Equatable, Codable, Sendable {

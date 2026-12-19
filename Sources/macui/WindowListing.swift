@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import UICore
@@ -21,6 +22,14 @@ enum WindowListing {
                 ownerName: entry[kCGWindowOwnerName as String] as? String ?? "process \(ownerPID)",
                 layer: layer,
                 bounds: Frame(x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height))
+        }
+    }
+
+    /// The screens in the top left coordinates of window frames, whose origin is the top left of the main screen.
+    static func screenFrames() -> [Frame] {
+        guard let mainScreenHeight = NSScreen.screens.first?.frame.height else { return [] }
+        return NSScreen.screens.map {
+            Frame(x: $0.frame.minX, y: mainScreenHeight - $0.frame.maxY, width: $0.frame.width, height: $0.frame.height)
         }
     }
 }

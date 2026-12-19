@@ -36,7 +36,7 @@ An end is `{"element_identifier": {"identifier": "..."}}`, `{"element_label": {"
 
 A request whose `id`, `port` and `token` can be read but whose command cannot (a `command` this driver does not know) is answered 64 `Unknown command; this session's XCTest driver is older than mac-run: end the session and start a new one.`, so the call does not wait for its timeout.
 
-The response is `{id, exit_code, message?, window?, tree?, png_base64?}`, keys in snake case. `window` is the frontmost window's frame in screen points.
+The response is `{id, exit_code, message?, window?, tree?, png_base64?}`, keys in snake case. `window` is the capture area's frame in screen points: the app's main window (its largest normal on-screen window) joined by the other on-screen windows of the app that meet it, such as popovers, clamped to the main screen.
 
 `exit_code` is what `macui` would exit with:
 
@@ -54,8 +54,8 @@ The driver serves these `macui` commands. Everything else, `launch`, `terminate`
 
 | Command | What the driver does |
 | --- | --- |
-| `capture` | Answers with the window's frame and a PNG of `XCUIElement.screenshot()` of the app's first window, at 2 pixels per point. It is a crop of the screen, so a window or a banner in front of the app shows in it. The `--output` option is ignored: `mac-run` writes the PNG itself |
-| `tree` | The snapshot of the app (`XCUIApplication.snapshot()`) in `macui`'s node shape (see Tree), cut at `--max-depth`, with the frontmost window's frame |
+| `capture` | Answers with the window's frame and a PNG of the capture area, cut out of `XCUIScreen.main.screenshot()`, at the screen's pixel density. It is a crop of the screen, so a window or a banner in front of the app shows in it. The `--output` option is ignored: `mac-run` writes the PNG itself |
+| `tree` | The snapshot of the app (`XCUIApplication.snapshot()`) in `macui`'s node shape (see Tree), cut at `--max-depth`, with the capture area's frame; popovers (`app.popovers`) that the snapshot does not hold are added as further roots |
 | `press` | Finds the element in the snapshot (exactly one match, else 65) and clicks its centre with a real mouse click, after the point checks |
 | `click` | Clicks the window point with a real mouse click, after the point checks |
 | `type` | `typeText` with the text of `--text-file`. The app must have the focus |

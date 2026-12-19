@@ -2,7 +2,7 @@ import Foundation
 import UICore
 import XCDriverCore
 
-/// What a command on the app of a macOS session answers: the frontmost window's frame in screen points and the
+/// What a command on the app of a macOS session answers: the capture area's frame in screen points and the
 /// accessibility tree, each when the command reads it. This is the part of `macui`'s JSON output that is used.
 struct MacAppAnswer: Decodable, Equatable {
     var window: Frame?

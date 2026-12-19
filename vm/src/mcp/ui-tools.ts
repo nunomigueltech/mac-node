@@ -22,7 +22,7 @@ const macOnly = "macOS sessions only.";
 
 const keyNames = [
   "return", "escape", "tab", "space", "delete", "forward-delete", "up", "down", "left", "right", "home", "end",
-  "page-up", "page-down",
+  "page-up", "page-down", "equal", "minus", "=", "-",
   ..."abcdefghijklmnopqrstuvwxyz0123456789",
 ] as const;
 
@@ -136,14 +136,14 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
     { text: z.string().min(1).describe("The text to type.") },
     ({ text }) => ({ action: "type", options: { text } }));
 
-  addTool("press_key", `Presses a key, optionally with modifiers. ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
+  addTool("press_key", `Presses a key, optionally with modifiers (for example key "equal" with cmd presses ⌘=). Punctuation keys are named equal and minus; "=" and "-" are accepted as the same keys. ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
     {
       key: z.enum(keyNames),
       modifiers: z.array(z.enum(["cmd", "shift", "option", "control"])).optional(),
     },
     ({ key, modifiers }) => ({ action: "key", options: { key, modifiers } }));
 
-  addTool("drag", `Drags with the mouse inside the app: presses at the source, moves to the target, rests there for hold_seconds, then releases, optionally holding modifier keys. It starts real AppKit drag sessions (SwiftUI onDrag/onDrop, NSDraggingSource), so use it for drag and drop, reordering, and dragging a selection. Source: exactly one of from_id, from_label, or from_x and from_y together. Target: exactly one of to_id, to_label, or to_x and to_y together. ${coordinateNote} Nothing moves, and the call is refused, when an end is off the app's window, under another app's window, the Dock, the menu bar or a notification banner, or within 8 points of the screen edge; when the straight path between the ends passes over another app's window; or when the drag would take over 20 s (0.5 s plus distance at 100 points per second plus hold_seconds). Pixel ends refer to the frontmost window's screenshot, so only an id or label end can reach another window of the app. ${macOnly} Needs the default xctest driver: a session started with driver macui refuses it. ${screenshotNote} ${sessionRules}`,
+  addTool("drag", `Drags with the mouse inside the app: presses at the source, moves to the target, rests there for hold_seconds, then releases, optionally holding modifier keys. It starts real AppKit drag sessions (SwiftUI onDrag/onDrop, NSDraggingSource), so use it for drag and drop, reordering, and dragging a selection. Source: exactly one of from_id, from_label, or from_x and from_y together. Target: exactly one of to_id, to_label, or to_x and to_y together. ${coordinateNote} Nothing moves, and the call is refused, when an end is off the app's window, under another app's window, the Dock, the menu bar or a notification banner, or within 8 points of the screen edge; when the straight path between the ends passes over another app's window; or when the drag would take over 20 s (0.5 s plus distance at 100 points per second plus hold_seconds). Pixel ends refer to the latest screenshot, which covers the main window and the popovers and sheets that meet it, so only an id or label end can reach a separate window of the app. ${macOnly} Needs the default xctest driver: a session started with driver macui refuses it. ${screenshotNote} ${sessionRules}`,
     {
       from_id: z.string().optional().describe("Accessibility identifier of the element to press; its center is used."),
       from_label: z.string().optional().describe("Exact accessibility label of the element to press; its center is used."),

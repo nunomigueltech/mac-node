@@ -6,18 +6,29 @@ import UICore
 import UniformTypeIdentifiers
 
 enum ScreenCapture {
-    /// Writes a PNG of the window, one pixel per point.
-    static func capture(windowID: UInt32, size: Size, to outputPath: String) async throws {
+    /// Writes a PNG of the capture area, one pixel per point: the windows of the area and nothing else on the screen.
+    static func capture(_ area: CaptureArea, to outputPath: String) async throws {
+        let windowIDs = Set(area.windows.map(\.windowID))
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-        guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
-            throw MacUIError.internalFailure("Window \(windowID) is not available for capture")
+        let windows = content.windows.filter { windowIDs.contains($0.windowID) }
+        guard windows.contains(where: { $0.windowID == area.mainWindow.windowID }) else {
+            throw MacUIError.internalFailure("Window \(area.mainWindow.windowID) is not available for capture")
+        }
+        let areaRect = CGRect(x: area.bounds.x, y: area.bounds.y, width: area.bounds.width, height: area.bounds.height)
+        func overlap(_ display: SCDisplay) -> CGFloat {
+            let shared = display.frame.intersection(areaRect)
+            return shared.isNull ? 0 : shared.width * shared.height
+        }
+        guard let display = content.displays.max(by: { overlap($0) < overlap($1) }) else {
+            throw MacUIError.internalFailure("No display is available for capture")
         }
         let configuration = SCStreamConfiguration()
-        configuration.width = Int(size.width)
-        configuration.height = Int(size.height)
+        configuration.sourceRect = areaRect.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+        configuration.width = Int(area.bounds.width)
+        configuration.height = Int(area.bounds.height)
         configuration.showsCursor = false
         let image = try await SCScreenshotManager.captureImage(
-            contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: configuration)
+            contentFilter: SCContentFilter(display: display, including: windows), configuration: configuration)
         try writePNG(image, to: outputPath)
     }
 

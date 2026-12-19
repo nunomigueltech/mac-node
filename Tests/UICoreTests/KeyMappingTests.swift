@@ -31,5 +31,18 @@ import Testing
 }
 
 @Test func offersEveryNameOfTheKeyEnum() {
-    #expect(Key.allNames.count == 14 + 26 + 10)
+    #expect(Key.allNames.count == 16 + 26 + 10)
+}
+
+@Test func mapsEqualAndMinusToMacAndHIDCodes() throws {
+    let equal = try #require(Key(name: "equal"))
+    #expect((equal.macKeyCode, equal.hidUsage) == (24, 46))
+    let minus = try #require(Key(name: "minus"))
+    #expect((minus.macKeyCode, minus.hidUsage) == (27, 45))
+}
+
+@Test func acceptsTheCharactersOfEqualAndMinusAsTheSameKeys() {
+    #expect(Key(name: "=") == Key(name: "equal"))
+    #expect(Key(name: "-") == Key(name: "minus"))
+    #expect(Key(name: "=")?.name == "equal")
 }
