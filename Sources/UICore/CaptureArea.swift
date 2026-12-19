@@ -1,38 +1,53 @@
 import Foundation
 
-/// What a macOS screenshot covers: the app's main window plus every other on-screen window of the app that
-/// meets it (a popover or a sheet), cut to the screen. Clicks, the tree's frames and the point checks all
-/// measure from this area's origin, so a pixel of the screenshot and a point of a click agree.
+/// What a macOS screenshot covers: the app's main window plus the app's other normal on-screen windows that meet
+/// it (a popover or a sheet), cut to the screen. Clicks, the tree's frames and the point checks all measure from
+/// this area's origin, so a pixel of the screenshot and a point of a click agree.
 public struct CaptureArea: Equatable, Sendable {
-    /// The app's largest normal on-screen window, the one `window_resize` acts on.
+    /// Windows that lie within this distance of a larger window of the app belong to it, not to the main window.
+    static let touchMarginInPoints = 2.0
+
     public let mainWindow: WindowInfo
     /// The main window first, then the other windows of the app that meet it.
     public let windows: [WindowInfo]
-    /// The union of the windows, clamped to the screen that holds most of the main window.
+    /// The union of the windows, clamped to `screen`.
     public let bounds: Frame
+    /// The screen that holds most of the main window; nil when no screen overlaps it.
+    public let screen: Frame?
 
-    /// The area of the target, or nil when it has no normal window on screen. `windows` is front to back, as
-    /// the window list gives them, and `screens` are in the same top left coordinates.
-    public static func find(of expected: ExpectedTarget, in windows: [WindowInfo], screens: [Frame]) -> CaptureArea? {
-        let targetWindows = windows.filter { $0.ownerPID == expected.pid }
-        let normalWindows = targetWindows.filter { $0.layer == TargetGuard.normalWindowLayer }
-        guard let mainWindow = normalWindows.reduce(nil as WindowInfo?, { largest, candidate in
-            guard let largest else { return candidate }
-            return candidate.bounds.area > largest.bounds.area ? candidate : largest
-        }) else { return nil }
-
-        let meetingWindows = targetWindows.filter {
-            $0 != mainWindow && $0.bounds.intersection(mainWindow.bounds) != nil
+    /// The area of the target, refusing when it has no normal window on screen. `windows` is front to back, as the
+    /// window list gives them, and `screens` are in the same top left coordinates.
+    public static func require(of expected: ExpectedTarget, in windows: [WindowInfo], screens: [Frame]) throws -> CaptureArea {
+        let areaWindows = Self.windows(of: expected, in: windows)
+        guard let mainWindow = areaWindows.first else {
+            throw MacUIError.refused("\(expected.displayName) has no window on screen")
         }
-        let areaWindows = [mainWindow] + meetingWindows
         let union = areaWindows.dropFirst().reduce(mainWindow.bounds) { $0.union($1.bounds) }
+        func overlapWithMainWindow(_ screen: Frame) -> Double { screen.intersection(mainWindow.bounds)?.area ?? 0 }
+        let screen = screens.max { overlapWithMainWindow($0) < overlapWithMainWindow($1) }
+            .flatMap { overlapWithMainWindow($0) > 0 ? $0 : nil }
         return CaptureArea(
-            mainWindow: mainWindow, windows: areaWindows, bounds: clamped(union, toScreenHolding: mainWindow.bounds, in: screens))
+            mainWindow: mainWindow, windows: areaWindows, bounds: screen.flatMap(union.intersection) ?? union,
+            screen: screen)
     }
 
-    private static func clamped(_ area: Frame, toScreenHolding mainWindow: Frame, in screens: [Frame]) -> Frame {
-        func overlap(_ screen: Frame) -> Double { screen.intersection(mainWindow)?.area ?? 0 }
-        guard let screen = screens.max(by: { overlap($0) < overlap($1) }) else { return area }
-        return area.intersection(screen) ?? area
+    /// The main window of the target first, then its other normal windows that meet it; empty without a normal window.
+    /// The main window is the first, front to back, that does not touch a larger window of the app behind it, so a
+    /// popover over its window is not main, and a separate window in front is.
+    static func windows(of expected: ExpectedTarget, in windows: [WindowInfo]) -> [WindowInfo] {
+        let normalWindows = windows.filter { $0.ownerPID == expected.pid && $0.layer == TargetGuard.normalWindowLayer }
+        let mainIndex = normalWindows.indices.first { index in
+            let window = normalWindows[index]
+            return !normalWindows[(index + 1)...].contains {
+                $0.bounds.area > window.bounds.area
+                    && window.bounds.expanded(by: touchMarginInPoints).intersection($0.bounds) != nil
+            }
+        }
+        guard let mainIndex else { return [] }
+        let mainWindow = normalWindows[mainIndex]
+        let meetingWindows = normalWindows.enumerated().filter {
+            $0.offset != mainIndex && $0.element.bounds.intersection(mainWindow.bounds) != nil
+        }
+        return [mainWindow] + meetingWindows.map(\.element)
     }
 }

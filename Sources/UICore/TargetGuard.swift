@@ -35,13 +35,18 @@ public struct WindowInfo: Equatable, Sendable {
     public let ownerPID: Int32
     public let ownerName: String
     public let layer: Int
+    /// 0 for a window that is on the list but invisible.
+    public let alpha: Double
     public let bounds: Frame
 
-    public init(windowID: UInt32 = 0, ownerPID: Int32, ownerName: String, layer: Int, bounds: Frame) {
+    public init(
+        windowID: UInt32 = 0, ownerPID: Int32, ownerName: String, layer: Int, alpha: Double = 1, bounds: Frame
+    ) {
         self.windowID = windowID
         self.ownerPID = ownerPID
         self.ownerName = ownerName
         self.layer = layer
+        self.alpha = alpha
         self.bounds = bounds
     }
 }
@@ -74,23 +79,17 @@ public enum TargetGuard {
         }
     }
 
-    /// The topmost window under `screenPoint` that is normal (layer 0) or in the target's capture area must be a
-    /// window of the target. The area's windows count at any layer, because a popover sticking out of the
-    /// target's window is not at layer 0; a window of the target that is neither in the area nor normal does not
-    /// excuse a point over another app. Other windows at other layers are not looked at: the Dock and
-    /// Notification Center keep full-display overlays that take no clicks, so `checkHitElement` decides what
-    /// really covers the point. `windows` is front to back.
+    /// The topmost normal (layer 0) window under `screenPoint` must be a window of the target. Windows at
+    /// other layers are not looked at: the Dock and Notification Center keep full-display overlays that take
+    /// no clicks, so `checkHitElement` decides what really covers the point. `windows` is front to back.
     public static func checkPoint(_ screenPoint: Point, windows: [WindowInfo], expected: ExpectedTarget) throws {
-        let areaWindows = CaptureArea.find(of: expected, in: windows, screens: [])?.windows ?? []
-        let topWindow = windows.first {
-            ($0.layer == normalWindowLayer || areaWindows.contains($0)) && $0.bounds.contains(screenPoint)
-        }
-        guard let topWindow else {
+        let topNormalWindow = windows.first { $0.layer == normalWindowLayer && $0.bounds.contains(screenPoint) }
+        guard let topNormalWindow else {
             throw MacUIError.refused("Point \(describe(screenPoint)) is not on a window of \(expected.displayName)")
         }
-        guard topWindow.ownerPID == expected.pid else {
+        guard topNormalWindow.ownerPID == expected.pid else {
             throw MacUIError.refused(
-                "Point \(describe(screenPoint)) lands on \(topWindow.ownerName)'s window, not on a window of \(expected.displayName)"
+                "Point \(describe(screenPoint)) lands on \(topNormalWindow.ownerName)'s window, not on a window of \(expected.displayName)"
             )
         }
     }
@@ -117,6 +116,11 @@ public enum TargetGuard {
             throw MacUIError.refused(
                 "The element belongs to process \(elementPID), not to \(expected.displayName) (process \(expected.pid))")
         }
+    }
+
+    /// The target's frontmost normal window, or nil when it has none on screen. `windows` is front to back.
+    public static func frontmostWindow(of expected: ExpectedTarget, in windows: [WindowInfo]) -> WindowInfo? {
+        windows.first { $0.ownerPID == expected.pid && $0.layer == normalWindowLayer }
     }
 
     private static func describe(_ point: Point) -> String {

@@ -29,11 +29,7 @@ public struct Key: Equatable, Sendable {
     public let macKeyCode: UInt16
     public let hidUsage: UInt8
 
-    /// Punctuation may be spelled as its character; the key's name is the word.
-    private static let namesByCharacter = ["=": "equal", "-": "minus"]
-
-    public init?(name requestedName: String) {
-        let name = Self.namesByCharacter[requestedName] ?? requestedName
+    public init?(name: String) {
         guard let entry = Self.table[name] else { return nil }
         self.name = name
         macKeyCode = entry.macKeyCode

@@ -54,6 +54,16 @@ public struct Frame: Equatable, Codable, Sendable {
         return Frame(x: left, y: top, width: right - left, height: bottom - top)
     }
 
+    /// The frame grown by `margin` on every side.
+    public func expanded(by margin: Double) -> Frame {
+        Frame(x: x - margin, y: y - margin, width: width + 2 * margin, height: height + 2 * margin)
+    }
+
+    /// Whether `other` lies entirely inside this frame.
+    public func covers(_ other: Frame) -> Bool {
+        other.x >= x && other.y >= y && other.x + other.width <= x + width && other.y + other.height <= y + height
+    }
+
     /// The smallest rectangle that holds both frames.
     public func union(_ other: Frame) -> Frame {
         let left = min(x, other.x)

@@ -112,40 +112,6 @@ private func hitRefusal(_ hit: ElementHit) -> String? {
     #expect(refusalMessage { try TargetGuard.checkElementOwnership(elementPID: 5, expected: expected) } != nil)
 }
 
-private let popoverBounds = Frame(x: 150, y: 150, width: 100, height: 100)
-private let popoverPoint = Point(x: 200, y: 200)
-private let targetMainWindow = WindowInfo(windowID: 1, ownerPID: 100, ownerName: "Fixture", layer: 0, bounds: coveringBounds)
-private let popoverOfTarget = WindowInfo(
-    windowID: 2, ownerPID: 100, ownerName: "Fixture", layer: 101, bounds: popoverBounds)
-
-@Test func acceptsAPointOnAPopoverOfTheTargetThatSticksOutOfItsWindowAboveAnotherApp() throws {
-    let finder = WindowInfo(
-        windowID: 3, ownerPID: 7, ownerName: "Finder", layer: 0, bounds: Frame(x: 0, y: 0, width: 400, height: 400))
-    let sticking = WindowInfo(
-        windowID: 2, ownerPID: 100, ownerName: "Fixture", layer: 101, bounds: Frame(x: 150, y: 150, width: 100, height: 100))
-    try TargetGuard.checkPoint(
-        Point(x: 240, y: 240), windows: [sticking, finder, targetMainWindow], expected: expected)
-}
-
-@Test func refusesAPointWhereAnotherAppsWindowIsInFrontOfAPopoverOfTheTarget() {
-    let finder = WindowInfo(windowID: 3, ownerPID: 7, ownerName: "Finder", layer: 0, bounds: popoverBounds)
-    let message = refusalMessage {
-        try TargetGuard.checkPoint(popoverPoint, windows: [finder, popoverOfTarget, targetMainWindow], expected: expected)
-    }
-    #expect(message?.contains("Finder's window") == true)
-}
-
-@Test func refusesAPointOnAWindowOfTheTargetThatIsNotNormalAndMeetsNoWindowOfTheTarget() {
-    let faraway = WindowInfo(
-        windowID: 2, ownerPID: 100, ownerName: "Fixture", layer: 101, bounds: Frame(x: 500, y: 500, width: 50, height: 50))
-    let finder = WindowInfo(
-        windowID: 3, ownerPID: 7, ownerName: "Finder", layer: 0, bounds: Frame(x: 400, y: 400, width: 400, height: 400))
-    let message = refusalMessage {
-        try TargetGuard.checkPoint(Point(x: 510, y: 510), windows: [faraway, finder, targetMainWindow], expected: expected)
-    }
-    #expect(message?.contains("Finder's window") == true)
-}
-
 @Test func labelsAnElementByDescriptionThenTitle() {
     #expect(AccessibilityNode.label(role: "AXButton", description: "D", title: "T", value: "V") == "D")
     #expect(AccessibilityNode.label(role: "AXButton", description: nil, title: "T", value: "V") == "T")

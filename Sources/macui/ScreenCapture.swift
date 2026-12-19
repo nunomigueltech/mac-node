@@ -15,12 +15,12 @@ enum ScreenCapture {
             throw MacUIError.internalFailure("Window \(area.mainWindow.windowID) is not available for capture")
         }
         let areaRect = CGRect(x: area.bounds.x, y: area.bounds.y, width: area.bounds.width, height: area.bounds.height)
-        func overlap(_ display: SCDisplay) -> CGFloat {
-            let shared = display.frame.intersection(areaRect)
-            return shared.isNull ? 0 : shared.width * shared.height
-        }
-        guard let display = content.displays.max(by: { overlap($0) < overlap($1) }) else {
-            throw MacUIError.internalFailure("No display is available for capture")
+        guard let screen = area.screen,
+            let display = content.displays.first(where: {
+                $0.frame == CGRect(x: screen.x, y: screen.y, width: screen.width, height: screen.height)
+            })
+        else {
+            throw MacUIError.internalFailure("No display holds the window of the app")
         }
         let configuration = SCStreamConfiguration()
         configuration.sourceRect = areaRect.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)

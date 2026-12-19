@@ -22,7 +22,7 @@ const macOnly = "macOS sessions only.";
 
 const keyNames = [
   "return", "escape", "tab", "space", "delete", "forward-delete", "up", "down", "left", "right", "home", "end",
-  "page-up", "page-down", "equal", "minus", "=", "-",
+  "page-up", "page-down", "equal", "minus",
   ..."abcdefghijklmnopqrstuvwxyz0123456789",
 ] as const;
 
@@ -136,7 +136,7 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
     { text: z.string().min(1).describe("The text to type.") },
     ({ text }) => ({ action: "type", options: { text } }));
 
-  addTool("press_key", `Presses a key, optionally with modifiers (for example key "equal" with cmd presses ⌘=). Punctuation keys are named equal and minus; "=" and "-" are accepted as the same keys. ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
+  addTool("press_key", `Presses a key, optionally with modifiers (for example key "equal" with cmd presses ⌘=; punctuation keys are named equal and minus). ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
     {
       key: z.enum(keyNames),
       modifiers: z.array(z.enum(["cmd", "shift", "option", "control"])).optional(),

@@ -10,8 +10,8 @@ private let everything = Frame(x: 0, y: 0, width: 1000, height: 800)
 
 private func window(
     pid: Int32, name: String = "Other", layer: Int = 0, alpha: Double = 1, bounds: Frame = everything
-) -> ScreenWindow {
-    ScreenWindow(ownerPID: pid, ownerName: name, layer: layer, alpha: alpha, bounds: bounds)
+) -> WindowInfo {
+    WindowInfo(ownerPID: pid, ownerName: name, layer: layer, alpha: alpha, bounds: bounds)
 }
 
 private func refusal(_ body: () throws -> Void) -> String? {
@@ -25,7 +25,7 @@ private func refusal(_ body: () throws -> Void) -> String? {
     }
 }
 
-private func checkWindows(_ windows: [ScreenWindow]) -> String? {
+private func checkWindows(_ windows: [WindowInfo]) -> String? {
     refusal {
         try DragGuard.checkNoOtherWindow(
             at: point, windows: windows, appPID: appPID, notificationCenterPID: notificationCenterPID)

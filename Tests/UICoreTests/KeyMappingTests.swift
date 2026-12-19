@@ -40,9 +40,3 @@ import Testing
     let minus = try #require(Key(name: "minus"))
     #expect((minus.macKeyCode, minus.hidUsage) == (27, 45))
 }
-
-@Test func acceptsTheCharactersOfEqualAndMinusAsTheSameKeys() {
-    #expect(Key(name: "=") == Key(name: "equal"))
-    #expect(Key(name: "-") == Key(name: "minus"))
-    #expect(Key(name: "=")?.name == "equal")
-}
