@@ -31,8 +31,8 @@ defaults:
 jobs:
   mac:
     runs-on: [self-hosted, mac-builder]
-    # Worst case: cancelling a leftover job (5 min) + the package job (60 min lock wait + about 15 min run) + the UI job
-    # (60 min lock wait + about 15 min run) is 5 + 75 + 75 = 155 min. Measured runs take 10 to 13 min.
+    # Worst case: cancelling a leftover job (under 1 min) + the package job (60 min lock wait + about 15 min run) + the UI job
+    # (60 min lock wait + about 15 min run) is 1 + 75 + 75 = 151 min. Measured runs take 10 to 13 min.
     timeout-minutes: 180
     strategy:
       # One failing platform must not cancel or hide the other.
@@ -111,24 +111,23 @@ jobs:
             done
           }
 
-          # Cancels a job left in this workspace and waits for it to end. Each runner instance has its own workspace and
-          # runs one job at a time, so a job still running there when a run starts belongs to a run GitHub already
-          # killed before its trap could cancel the job. The next run's rsync must not replace the sources that job
-          # still reads. `status` lists only jobs that are not terminal, and find_job_in_workspace looks only at this
-          # runner's own workspace.
+          # Cancels a job left in this workspace. Each runner instance has its own workspace and runs one job at a time,
+          # so a job still running there when a run starts belongs to a run GitHub already killed before its trap could
+          # cancel the job. The next run's rsync must not replace the sources that job still reads. `cancel` returns
+          # when the job has ended; `status` lists only jobs that are not terminal. Each `status` is its own statement,
+          # so that a failing call stops the step instead of reading as "no job".
           cancel_leftover_job() {
-            local deadline=$((SECONDS + 300)) leftover_job_id
-            leftover_job_id=$(find_job_in_workspace "$(mac_run status)")
+            local status_json leftover_job_id
+            status_json=$(mac_run status)
+            leftover_job_id=$(find_job_in_workspace "$status_json")
             if [ -z "$leftover_job_id" ]; then return 0; fi
             echo "Cancelling job $leftover_job_id, left in this workspace by an earlier run"
             mac_run cancel "$leftover_job_id" > /dev/null || true
-            while [ -n "$(find_job_in_workspace "$(mac_run status)")" ]; do
-              if [ "$SECONDS" -ge "$deadline" ]; then
-                echo "Job $leftover_job_id in workspace $workspace_id still has not ended 5 minutes after it was cancelled" >&2
-                exit 70
-              fi
-              sleep 10
-            done
+            status_json=$(mac_run status)
+            if [ -n "$(find_job_in_workspace "$status_json")" ]; then
+              echo "Job $leftover_job_id in workspace $workspace_id did not end when it was cancelled" >&2
+              exit 70
+            fi
           }
 
           # Prints the id of the first job in the `status` JSON given as $1 that belongs to this workspace, or nothing.
