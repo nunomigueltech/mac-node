@@ -168,15 +168,17 @@ jobs:
           if [ -n "$PROJECT_SUBDIR" ]; then subdir_args=(--subdir "$PROJECT_SUBDIR"); fi
           workspace_file_args=()
           if [ -n "$WORKSPACE_FILE" ]; then workspace_file_args=(--workspace-file "$WORKSPACE_FILE"); fi
-          # One --only per selector of the comma-separated ui-tests list (newlines count as commas); none for '' and 'all'.
+          # One --only per selector of the comma-separated ui-tests list (newlines count as commas). A list that is exactly
+          # the entry 'all', and an empty value, select the full suite and give no --only.
           only_args=()
-          if [ -n "$UI_TESTS" ] && [ "$UI_TESTS" != all ]; then
+          if [ -n "$UI_TESTS" ]; then
             IFS=, read -r -a ui_test_selectors <<< "${UI_TESTS//$'\n'/,}"
             for selector in "${ui_test_selectors[@]}"; do
               selector=${selector#"${selector%%[![:space:]]*}"}
               selector=${selector%"${selector##*[![:space:]]}"}
               if [ -n "$selector" ]; then only_args+=(--only "$selector"); fi
             done
+            if [ "${only_args[*]-}" = "--only all" ]; then only_args=(); fi
           fi
           HELPERS
       - name: Copy the checkout to the Mac workspace
