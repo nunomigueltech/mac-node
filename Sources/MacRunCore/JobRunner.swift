@@ -331,6 +331,7 @@ final class JobExecution {
         let workspaceLock = try acquireLock([locks.workspaceLock(workspaceID: workspaceID.rawValue)])
         defer { workspaceLock.release() }
         try workspaces.recordJobStarted(workspaceID, at: now())
+        if request.clean == true { try moveDerivedDataToTrash() }
         try setState(.building, "Resolving project")
 
         let projectDirectory = try resolveProjectDirectory()

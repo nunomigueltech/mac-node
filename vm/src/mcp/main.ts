@@ -44,6 +44,7 @@ const startJobShape = {
   platform: platformSchema.describe("macos builds for the Mac itself; ios-sim builds for the iOS simulator."),
   scheme: z.string().optional().describe("Xcode scheme; omit to let the Mac choose."),
   device: z.string().optional().describe("ios-sim only: \"iphone\" (default) or \"ipad\" for the standard simulators, or any simulator model name the Mac supports, e.g. \"iPhone 16e\". Each run gets its own copy of the device, deleted afterwards."),
+  clean: z.boolean().optional().describe("Default false. Removes this workspace's DerivedData on the Mac before the job builds, for when stale build products break a build. It forces a full rebuild, so it is not for routine runs."),
 };
 
 interface PollMemory {
@@ -96,7 +97,7 @@ export function createMacNodeServer(node: MacNode): McpServer {
       description: `Syncs the project to the Mac mini and starts a build there. Returns a job_id immediately; ${followJobAdvice} ${retryAdvice}`,
       inputSchema: z.object(startJobShape),
     },
-    respondTo(({ path, platform, scheme, device }) => startJobOnMac({ path, action: "build", platform, scheme, device })),
+    respondTo(({ path, platform, scheme, device, clean }) => startJobOnMac({ path, action: "build", platform, scheme, device, clean })),
   );
 
   server.registerTool(
@@ -110,8 +111,8 @@ export function createMacNodeServer(node: MacNode): McpServer {
         test_timeout_seconds: z.number().int().min(1).max(600).optional().describe("ui and all only: the time limit of each UI test in seconds, default 300; a test that runs longer fails by name."),
       }),
     },
-    respondTo(({ path, kind, platform, scheme, device, only, test_timeout_seconds }) =>
-      startJobOnMac({ path, action: "test", kind, platform, scheme, device, only, testTimeoutSeconds: test_timeout_seconds }),
+    respondTo(({ path, kind, platform, scheme, device, only, test_timeout_seconds, clean }) =>
+      startJobOnMac({ path, action: "test", kind, platform, scheme, device, only, testTimeoutSeconds: test_timeout_seconds, clean }),
     ),
   );
 

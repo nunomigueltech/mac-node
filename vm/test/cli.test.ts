@@ -157,6 +157,21 @@ describe("test timeout", () => {
   });
 });
 
+describe("clean", () => {
+  it("passesCleanToBuildAndTestJobsOnlyWhenGiven", async () => {
+    const submitted: { clean?: boolean }[] = [];
+    const handlers = {
+      submit: (request: { clean?: boolean }) => { submitted.push(request); return { job_id: jobId, workspace_id: workspaceId, state: "queued" }; },
+      job: inSequence(finishedJob("passed"), finishedJob("passed"), finishedJob("passed")),
+    };
+    await run(["build", appPath(), "--platform", "macos", "--clean"], handlers);
+    await run([...testArgs(), "--clean"], handlers);
+    await run(testArgs(), handlers);
+
+    assert.deepEqual(submitted.map((request) => request.clean === true), [true, true, false]);
+  });
+});
+
 describe("start errors", () => {
   it("exits65ForAPathOutsideTheAllowlist", async () => {
     const { exitCode, err } = await run(["build", "/etc", "--platform", "macos"]);

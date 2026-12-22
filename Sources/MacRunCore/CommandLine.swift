@@ -199,7 +199,7 @@ enum CommandParser {
                 "--scheme", "--device", "--only", "--test-timeout", "--client", "--lock-wait-seconds",
             ],
             repeatable: ["--only"],
-            flags: ["--include-performance"]
+            flags: ["--include-performance", "--clean"]
         )
         let arguments = try ParsedOptions(tokens, spec: spec, subcommand: "submit", positionalCount: 0)
 
@@ -216,6 +216,7 @@ enum CommandParser {
             device: try arguments.freeFormValue("--device"),
             only: try arguments.freeFormValues("--only"),
             includePerformance: arguments.hasFlag("--include-performance"),
+            clean: arguments.hasFlag("--clean") ? true : nil,
             testTimeoutSeconds: try arguments.integer(
                 "--test-timeout", in: XcodebuildInvocation.testTimeoutSecondsRange),
             client: try arguments.enumCase(ClientKind.self, "--client") ?? .agent,
@@ -369,13 +370,14 @@ enum Usage {
                               [--kind package|unit|ui|all] [--subdir <relative path>]
                               [--workspace-file <relative path> | --project <relative path>]
                               [--scheme <name>] [--device <name>] [--only <Target[/Class[/method]]>]...
-                              [--include-performance] [--test-timeout 1..600]
+                              [--include-performance] [--clean] [--test-timeout 1..600]
                               [--client agent|ci] [--lock-wait-seconds 0..7200]
 
         --kind is required for --action test and not allowed for build. --kind package needs
         --platform macos and none of --workspace-file, --project, --scheme, --device, --only.
         --device needs --platform ios-sim. --test-timeout is the per-test time limit in seconds for
-        --kind ui and all (default 300). Default --client agent, default --lock-wait-seconds 3600.
+        --kind ui and all (default 300). --clean moves the workspace's DerivedData to the trash before the job builds.
+        Default --client agent, default --lock-wait-seconds 3600.
         """
 
     static let job = """

@@ -395,6 +395,65 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         #expect(try harness.log(of: id).contains("[mac-run] Took build at "))
     }
 
+    @Test func cleanMovesDerivedDataToTheTrashBeforeBuildingAndLogsIt() throws {
+        let harness = try Harness(appendBehavior: { arguments, paths in
+            // The old products are gone by the time xcodebuild starts.
+            arguments.first == "build" && FileManager.default.fileExists(atPath: paths.layout.derivedDataDirectory.path)
+                ? 1 : 0
+        })
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let staleProduct = harness.layout.derivedDataDirectory.appending(path: "Build/old.o")
+        try FileManager.default.createDirectory(
+            at: staleProduct.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("stale".utf8).write(to: staleProduct)
+        let id = try harness.submit { $0.clean = true }
+
+        #expect(harness.runner.run(id) == 0)
+
+        let log = try harness.log(of: id)
+        #expect(log.contains("[mac-run] Clean: moved workspaces/\(harness.workspaceID.rawValue)/DerivedData to the trash"))
+        #expect(!FileManager.default.fileExists(atPath: staleProduct.path))
+        let trash = harness.paths.root.appending(path: ".trash")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).count == 1)
+    }
+
+    @Test func cleanIsFineWhenDerivedDataIsMissing() throws {
+        let harness = try Harness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        try FileManager.default.removeItem(at: harness.layout.derivedDataDirectory)
+        let id = try harness.submit { $0.clean = true }
+
+        #expect(harness.runner.run(id) == 0)
+
+        #expect(try harness.log(of: id).contains("[mac-run] Clean: nothing to move"))
+    }
+
+    @Test func withoutCleanDerivedDataStaysAndNothingIsLoggedAboutIt() throws {
+        let harness = try Harness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit()
+
+        #expect(harness.runner.run(id) == 0)
+
+        #expect(FileManager.default.fileExists(atPath: harness.layout.derivedDataDirectory.path))
+        #expect(try !harness.log(of: id).contains("Clean:"))
+    }
+
+    @Test func cleanThatCannotMoveEndsTheJobWithAnErrorBeforeBuilding() throws {
+        let harness = try Harness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        // A file where the trash folder belongs makes the deletion fail.
+        try Data().write(to: harness.paths.root.appending(path: ".trash"))
+        let id = try harness.submit { $0.clean = true }
+
+        #expect(harness.runner.run(id) == 70)
+
+        let status = try harness.status(of: id)
+        #expect(status.outcome == .error)
+        #expect(status.message.contains("workspaces/\(harness.workspaceID.rawValue)/DerivedData"))
+        #expect(harness.tools.calls(startingWith: "build").isEmpty)
+    }
+
     @Test func failedBuildReportsBuildErrorsAndExitCodeTwo() throws {
         let harness = try Harness(appendBehavior: { arguments, _ in arguments.first == "build" ? 65 : 0 })
         defer { try? FileManager.default.removeItem(at: harness.root) }
