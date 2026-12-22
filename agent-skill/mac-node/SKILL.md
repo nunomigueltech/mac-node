@@ -106,6 +106,8 @@ Use a session to look at your work as you go, on macOS and on the iOS Simulator,
 
 `mac_gc` with `dry_run: true` (the default) lists what the Mac's cleanup would delete. The Mac cleans itself on a schedule; you rarely need it.
 
+If a build or test fails in a way stale build products could explain (a signing, linking or "module compiled with a different version" error that the source does not explain), run it once with `clean: true` instead of asking the owner to delete anything on the Mac. It deletes your workspace's DerivedData before the job builds. Do not use it routinely: it forces a full rebuild.
+
 ## Client repo rules (for AGENTS.md)
 
 Paste this into the AGENTS.md of a repo that builds on the Mac, and adjust the lines about the pull request to what the repo's CI does:

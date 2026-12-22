@@ -331,6 +331,7 @@ final class JobExecution {
         let workspaceLock = try acquireLock([locks.workspaceLock(workspaceID: workspaceID.rawValue)])
         defer { workspaceLock.release() }
         try workspaces.recordJobStarted(workspaceID, at: now())
+        if request.clean { try deleteDerivedData() }
         try setState(.building, "Resolving project")
 
         let projectDirectory = try resolveProjectDirectory()
@@ -343,6 +344,27 @@ final class JobExecution {
             return try runXcodeTests(of: resolveXcodeProject(in: projectDirectory), kind: kind)
         case (.test, nil):
             throw JobRunnerError.missingTestKind
+        }
+    }
+
+    /// Runs with the workspace lock held, so nothing else builds into the folder. A failed deletion ends the job:
+    /// building on the old products is what `clean` is there to prevent.
+    private func deleteDerivedData() throws {
+        let relativePath = "workspaces/\(workspaceID.rawValue)/DerivedData"
+        do {
+            let deletion = try ConfinedDeletion.macTestRoot(paths.root)
+            let bytes = try deletion.allocatedSize(of: relativePath)
+            switch try deletion.moveToTrash(relativePath) {
+            case .alreadyGone:
+                log("Clean: nothing to delete, \(relativePath) does not exist")
+            case .moved:
+                try deletion.emptyTrash()
+                let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+                log("Clean: deleted \(relativePath) (\(size))")
+            }
+        } catch {
+            throw JobVerdict(
+                outcome: .error, message: "Cannot delete \(relativePath) for clean: \(describeForUser(error))")
         }
     }
 

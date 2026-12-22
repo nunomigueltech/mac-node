@@ -188,6 +188,15 @@ describe("mac-node-mcp server", () => {
     }
   });
 
+  it("rejectsACleanThatIsNotABooleanWithoutCallingTheMac", async () => {
+    await fs.writeFile(sshCallsFile, "");
+
+    const { isError } = await callTool("mac_build", { path: "/x", platform: "macos", clean: "yes" });
+
+    assert.equal(isError, true);
+    assert.equal(await fs.readFile(sshCallsFile, "utf8"), "");
+  });
+
   it("reports an unreachable Mac in mac_status without an error", async () => {
     await setMacMode("unreachable");
 

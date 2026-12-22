@@ -49,6 +49,17 @@ test("submitOmitsOptionsThatAreNotGiven", async () => {
   ]);
 });
 
+test("submitAddsCleanOnlyWhenItIsTrue", async () => {
+  const { client, calls } = createRecordingClient("{}");
+  const request = { workspaceId: "1a2b3c4d5e6f7a8b", action: "build", platform: "macos" } as const;
+
+  await client.submit({ ...request, clean: true });
+  await client.submit({ ...request, clean: false });
+
+  assert.equal(calls[0]?.words.at(-1), "--clean");
+  assert.equal(calls[1]?.words.includes("--clean"), false);
+});
+
 test("jobWaitsLongerThanTheServerWaits", async () => {
   const { client, calls } = createRecordingClient('{"job_id":"20260131-140309-a1b2c3","log":"x"}');
 

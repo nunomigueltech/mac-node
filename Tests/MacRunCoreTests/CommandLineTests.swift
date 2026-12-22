@@ -178,9 +178,22 @@ struct CommandParsingTests {
         #expect(request.kind == nil)
         #expect(request.only.isEmpty)
         #expect(!request.includePerformance)
+        #expect(!request.clean)
         #expect(request.client == .agent)
         #expect(request.lockWaitSeconds == 3600)
         #expect(request.submittedAt == fixedNow)
+    }
+
+    @Test func parsesCleanForBuildsAndEveryTestKind() throws {
+        #expect(try parseSubmit(["--clean"]).clean)
+        for kind in ["package", "unit", "ui", "all"] {
+            let request = try CommandParser.parse(testArguments(kind: kind, ["--clean"]), now: fixedNow)
+            guard case .submit(_, let parsed) = request else {
+                Issue.record("not a submit command")
+                return
+            }
+            #expect(parsed.clean)
+        }
     }
 
     @Test func parsesSubmitWithEveryOption() throws {

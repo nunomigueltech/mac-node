@@ -64,6 +64,8 @@ export interface StartJobRequest {
   only?: string[];
   /** Per-test time limit of a UI run, 1 to 600; the Mac applies 300 when absent. */
   testTimeoutSeconds?: number;
+  /** Delete the workspace's DerivedData on the Mac before the job builds. */
+  clean?: boolean;
 }
 
 export interface CallOptions {
@@ -110,6 +112,7 @@ export async function startJob(node: MacNode, request: StartJobRequest, options:
     device: request.device,
     only: request.only,
     testTimeoutSeconds: request.testTimeoutSeconds,
+    clean: request.clean,
   });
 }
 
