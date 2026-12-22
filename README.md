@@ -304,10 +304,93 @@ Not fixed here; the owner should know:
 
 - **builder can undo the forced command.** Unless sshd reads a root-owned key file for builder, builder owns `~/.ssh/authorized_keys` and can edit it, so a process running as builder can remove the `command=` option. The fix is a root-owned key file for builder through sshd's `AuthorizedKeysFile` (for example `/etc/ssh/authorized_keys/%u`, owned by root, set in a `Match User builder` block). `authorize-key` and `authorize-runner` follow that setting, so the hardening can be applied before or after them. It is the owner's step and is not done by the installer. `doctor` follows the same setting (`authorized-key`): it reads `AuthorizedKeysFile` from `/etc/ssh/sshd_config` and its includes and, when the file is root-owned, passes without this warning.
 - **The runner's key.** The GitHub runner lives on the internal disk and reaches `mac-run` over SSH to localhost (see [CI](#ci)). Its private key `~/.ssh/mac_node_runner` has no passphrase and is readable by anything that runs as builder, and builder can also edit `authorized_keys` (the first point). The key line is limited to `127.0.0.1`, `::1` and the dispatcher. Untested on the live Mac until the owner runs `authorize-runner` and a workflow.
+- **The `mac-dev` key bypasses the dispatcher while installed.** Its key gives the VM's `paseo` user a non-interactive shell as builder, not limited to `mac-node-dispatch`'s allowlist. It is limited to the VM's address with `restrict`, and the helper is temporary (see [Installing the mac-dev helper](#installing-the-mac-dev-helper)).
 
 ## Development mode
 
 Until the forced command is installed, set `MAC_NODE_DEV_DISPATCH` on the VM to the path of a `mac-node-dispatch` binary relative to builder's home (for example `mac-node-dev/lead/.build/release/mac-node-dispatch`). The client then runs `scripts/dispatch-over-ssh.sh`, which passes the command to that binary over ssh as sshd would. `doctor` warns (`dev-mode`) while the variable is set. The root-owned helper `mac-dev` (`push`, `run`, `pull`) copies a development build to the Mac and runs commands there; it is temporary.
+
+### Installing the mac-dev helper
+
+The owner runs these steps as the admin user `rhif` with `sudo`; agents never install it. Steps that act on `paseo`'s files use `sudo -u paseo`. The helper needs its own key and ssh alias: once `authorize-key` has run, the regular key (`~/.ssh/mac_builder`, alias `mac-builder`) is forced to `mac-node-dispatch`, which refuses any other command.
+
+1. **VM: key and alias for `paseo`.**
+
+   ```bash
+   sudo -u paseo ssh-keygen -t ed25519 -f /home/paseo/.ssh/mac_dev -C paseo-vm-mac-dev -N ''
+   sudo -u paseo tee -a /home/paseo/.ssh/config <<'EOT'
+   Host mac-dev-builder
+     HostName <Mac address>
+     User builder
+     IdentityFile ~/.ssh/mac_dev
+     IdentitiesOnly yes
+     StrictHostKeyChecking yes
+   EOT
+   ```
+
+2. **Mac: authorize the key.** sshd reads builder's keys from `/etc/ssh/authorized_keys/builder` (`AuthorizedKeysFile /etc/ssh/authorized_keys/%u`), not from `/Users/builder/.ssh/authorized_keys`: a line added there is ignored and the client gets `Permission denied (publickey)`. Check with `sudo sshd -T -C user=builder,host=vm,addr=<VM address> | grep -i authorizedkeysfile`. As `rhif`, append this line to that file, with the `from=` value of the existing `mac-node-dispatch` line:
+
+   ```text
+   from="<VM address as the Mac sees it>",restrict ssh-ed25519 <public key> paseo-vm-mac-dev
+   ```
+
+   `<public key>` is the content of `/home/paseo/.ssh/mac_dev.pub`. The line has no `command=`, so it gives a non-interactive shell as builder.
+
+3. **VM: install the script.** Save the text below as `mac-dev`, then:
+
+   ```bash
+   sudo install -m 755 -o root -g root mac-dev /usr/local/bin/mac-dev
+   ```
+
+   ```sh
+   #!/bin/sh
+   # Temporary development access to the Mac mini for the mac-node agent.
+   set -eu
+   cmd="${1:-}"
+   [ $# -gt 0 ] && shift
+
+   case "$cmd" in
+     run)
+       exec ssh mac-dev-builder -- "$@"
+       ;;
+     push)
+       src=$(realpath "${1:?usage: mac-dev push <dir>}")
+       case "$src" in
+         /home/paseo/dev/*|/home/paseo/projects/*|/home/paseo/.paseo/worktrees/*) ;;
+         *) echo "mac-dev: $src is outside the allowed folders" >&2; exit 1 ;;
+       esac
+       exec rsync -az --delete \
+         --exclude .git --exclude .claude --exclude '.env*' \
+         --exclude '*.pem' --exclude '*.p12' --exclude '*.key' --exclude 'id_*' \
+         --exclude DerivedData --exclude .build --exclude node_modules \
+         "$src"/ "mac-dev-builder:mac-node-dev/$(basename "$src")/"
+       ;;
+     pull)
+       mkdir -p /home/paseo/screenshots/mac-dev
+       exec rsync -az mac-dev-builder:mac-node-dev/out/ /home/paseo/screenshots/mac-dev/
+       ;;
+     *)
+       echo "usage: mac-dev run <command...> | push <dir> | pull" >&2
+       exit 2
+       ;;
+   esac
+   ```
+
+4. **VM: run it outside the agent's sandbox.** `paseo` runs `mac-dev` directly, not with `sudo`, and its Bash sandbox must not wrap it. Add `"mac-dev *"` to `sandbox.excludedCommands` in `/home/paseo/.claude/settings.json`, which is immutable:
+
+   ```bash
+   sudo chattr -i /home/paseo/.claude/settings.json
+   sudo -u paseo sh -c 'jq ".sandbox.excludedCommands += [\"mac-dev *\"]" /home/paseo/.claude/settings.json > /home/paseo/.claude/settings.json.new && mv /home/paseo/.claude/settings.json.new /home/paseo/.claude/settings.json'
+   sudo chattr +i /home/paseo/.claude/settings.json
+   ```
+
+5. **Check, as `paseo`:** `mac-dev run echo ok` prints `ok`.
+
+The exclusion matches only when `mac-dev` is the first word of the command, so `timeout 60 mac-dev run echo ok` runs inside the sandbox and fails with `Network is unreachable`. Agents start the command with `mac-dev`, with no `timeout`, `cd … &&` or pipe in front, and bound it with the harness's own timeout or a timeout inside the remote command.
+
+To remove the helper: delete the `paseo-vm-mac-dev` line from `/etc/ssh/authorized_keys/builder` on the Mac, run `sudo rm /usr/local/bin/mac-dev` on the VM, and remove `"mac-dev *"` from `sandbox.excludedCommands` with the same `chattr -i`, edit, `chattr +i` steps.
+
+While installed, the key gives `paseo` a non-interactive shell as builder, which bypasses the `mac-node-dispatch` allowlist. That is why the helper is temporary and its key is limited to the VM's address with `restrict`.
 
 ## Docs
 

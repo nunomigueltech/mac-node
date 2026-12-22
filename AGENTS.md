@@ -16,7 +16,7 @@ mac-node lets agents on a Linux VM build, test and drive native macOS and iOS ap
 ## How to check your work
 
 - VM code: `cd vm && npm run check` (type check, then tests).
-- Swift code: the VM has no Swift toolchain. Build and test on the Mac in development mode (see [Development mode](README.md#development-mode)): copy the tree with `mac-dev push`, run `swift build` or `swift test` there with `mac-dev run`, and copy output back with `mac-dev pull`. The `mac-dev` helper is temporary; if it is missing or fails, stop and tell the owner.
+- Swift code: the VM has no Swift toolchain. Build and test on the Mac in development mode (see [Development mode](README.md#development-mode)): copy the tree with `mac-dev push`, run `swift build` or `swift test` there with `mac-dev run`, and copy output back with `mac-dev pull`. Start the command with `mac-dev` (no `timeout`, `cd … &&` or pipe in front), or it runs inside the sandbox and cannot reach the Mac. The `mac-dev` helper is temporary and installed by the owner ([Installing the mac-dev helper](README.md#installing-the-mac-dev-helper)); if it is missing or fails, stop and tell the owner.
 - Shell scripts: `sh -n <file>` for each script you touched.
 - A change is not done until the checks that cover it have run. Paste their output in the PR.
 
