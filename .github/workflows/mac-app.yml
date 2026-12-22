@@ -20,6 +20,13 @@ on:
       workspace-file:
         description: Optional .xcworkspace to build, relative to the repository root (not to project-subdir). Empty lets mac-run pick the project.
         type: string
+      ui-tests:
+        description: >-
+          Which UI tests to run. Empty runs the full UI suite on every event except the nightly schedule, which builds only.
+          "all" runs the full UI suite on every event, also the schedule. Anything else is a comma-separated list of test
+          selectors (Target, Target/Class or Target/Class/method), run on every event, also the schedule; each becomes one
+          --only on both platforms, and mac-run does not check that a selector matches a test.
+        type: string
 
 permissions:
   contents: read
@@ -45,6 +52,7 @@ jobs:
       SCHEME: ${{ inputs.scheme }}
       PACKAGE_SUBDIR: ${{ inputs.package-subdir }}
       WORKSPACE_FILE: ${{ inputs.workspace-file }}
+      UI_TESTS: ${{ inputs.ui-tests }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -160,6 +168,18 @@ jobs:
           if [ -n "$PROJECT_SUBDIR" ]; then subdir_args=(--subdir "$PROJECT_SUBDIR"); fi
           workspace_file_args=()
           if [ -n "$WORKSPACE_FILE" ]; then workspace_file_args=(--workspace-file "$WORKSPACE_FILE"); fi
+          # One --only per selector of the comma-separated ui-tests list (newlines count as commas). A list that is exactly
+          # the entry 'all', and an empty value, select the full suite and give no --only.
+          only_args=()
+          if [ -n "$UI_TESTS" ]; then
+            IFS=, read -r -a ui_test_selectors <<< "${UI_TESTS//$'\n'/,}"
+            for selector in "${ui_test_selectors[@]}"; do
+              selector=${selector#"${selector%%[![:space:]]*}"}
+              selector=${selector%"${selector##*[![:space:]]}"}
+              if [ -n "$selector" ]; then only_args+=(--only "$selector"); fi
+            done
+            if [ "${only_args[*]-}" = "--only all" ]; then only_args=(); fi
+          fi
           HELPERS
       - name: Copy the checkout to the Mac workspace
         run: |
@@ -175,7 +195,7 @@ jobs:
           workspace_id=$WORKSPACE_ID
           run_job --action test --kind package --platform macos --subdir "$PACKAGE_SUBDIR"
       - name: Build for ${{ matrix.platform }}
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' && inputs.ui-tests == ''
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/mac-ci.sh"
@@ -183,10 +203,11 @@ jobs:
           run_job --action build --platform "$PLATFORM" --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"} \
             ${workspace_file_args[@]+"${workspace_file_args[@]}"}
       - name: UI tests on ${{ matrix.platform }}
-        if: github.event_name != 'schedule'
+        if: github.event_name != 'schedule' || inputs.ui-tests != ''
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/mac-ci.sh"
           workspace_id=$WORKSPACE_ID
           run_job --action test --kind ui --platform "$PLATFORM" --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"} \
-            ${workspace_file_args[@]+"${workspace_file_args[@]}"}
+            ${workspace_file_args[@]+"${workspace_file_args[@]}"} \
+            ${only_args[@]+"${only_args[@]}"}

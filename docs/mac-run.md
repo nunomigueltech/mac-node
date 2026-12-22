@@ -104,7 +104,7 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 | `--project` | no | autodetected | relative to `src/` (not to `--subdir`); mutually exclusive with `--workspace-file` |
 | `--scheme` | no | autodetected | |
 | `--device` | no | `iphone` | only with `--platform ios-sim`, and only used by iOS test jobs. `iphone`, `ipad`, a golden's model name (`iPhone 17`, `iPad (A16)`), or any other model the newest iOS runtime supports, which gets a fresh device instead of a clone of a golden. UDIDs are not accepted. Anything else fails the job with the list of accepted values. See Simulator pool |
-| `--only` | no | none | repeatable; `Target`, `Target/Class` or `Target/Class/method`. Overrides what `--kind` would select |
+| `--only` | no | none | repeatable; `Target`, `Target/Class` or `Target/Class/method`. Overrides what `--kind` would select. A selector that matches no test is not an error: `xcodebuild` skips it, the other selectors still run, and a run in which nothing matches ends passed with 0 tests (measured on macOS) |
 | `--include-performance` | no | off | flag, takes no value |
 | `--test-timeout` | no | 300 | whole number 1 to 600: the time limit in seconds of each UI test. Only for `--kind ui` or `all`, else 65 |
 | `--client` | no | `agent` | `agent` or `ci` |

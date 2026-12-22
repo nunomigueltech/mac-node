@@ -40,3 +40,4 @@ jobs:
       scheme: MyApp # the shared scheme to build and test
       package-subdir: apple/MyKit # the Swift package folder; empty when there is none
       workspace-file: "" # optional .xcworkspace, relative to the repository root
+      # ui-tests: "all" # optional: "all", or comma-separated selectors such as "MyAppUITests/SmokeTests,MyAppUITests/LoginTests/testLogin"; empty (the default) runs the full suite except on the schedule

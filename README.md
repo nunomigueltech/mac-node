@@ -189,9 +189,9 @@ Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait l
 
 ### CI
 
-The CI job for a client repo is a reusable workflow, `.github/workflows/mac-app.yml` in this repository. A client repo holds only a short caller, copied from `ci/mac-app.yml` to `.github/workflows/mac.yml`: it owns the triggers, the `paths` lists, the concurrency group, the draft check and the four inputs. The reusable workflow owns the job: the runner label, the matrix, the checkout, the helper script and the steps. Its steps queue their jobs in the same `mac-run` queue as the agents. The `github` context in the reusable workflow is the caller's, so its event conditions follow the caller's triggers.
+The CI job for a client repo is a reusable workflow, `.github/workflows/mac-app.yml` in this repository. A client repo holds only a short caller, copied from `ci/mac-app.yml` to `.github/workflows/mac.yml`: it owns the triggers, the `paths` lists, the concurrency group, the draft check and the inputs. The reusable workflow owns the job: the runner label, the matrix, the checkout, the helper script and the steps. Its steps queue their jobs in the same `mac-run` queue as the agents. The `github` context in the reusable workflow is the caller's, so its event conditions follow the caller's triggers.
 
-The inputs are `project-subdir` (the folder with the Xcode project or workspace), `scheme`, `package-subdir` (the Swift package folder; empty skips the package tests) and `workspace-file`. `scheme` is required; the other three are optional and default to empty. The reusable workflow is public API: an input is renamed or removed only in a new major version.
+The inputs are `project-subdir` (the folder with the Xcode project or workspace), `scheme`, `package-subdir` (the Swift package folder; empty skips the package tests), `workspace-file` and `ui-tests`. `scheme` is required; the other four are optional and default to empty. `ui-tests` chooses which UI tests run (see below). The reusable workflow is public API: an input is renamed or removed only in a new major version.
 
 A client repo must belong to the same GitHub account as mac-node: a reusable workflow uses the caller's self-hosted runners only then.
 
@@ -200,6 +200,12 @@ A client repo must belong to the same GitHub account as mac-node: a reusable wor
 **Never attach a self-hosted runner to the public mac-node repository.** The Mac's runners serve the private client repos only, and a runner on a public repository would run code from anyone's pull request on the Mac.
 
 What runs on which event, on each platform leg: the UI tests run on push to main, on ready pull requests and on manual dispatch; the package tests (macOS leg only, and only when `package-subdir` is set) run on push to main, on ready pull requests, on the nightly schedule and on manual dispatch; the plain build runs only on the nightly schedule, as the clean build, because the UI test step already builds the app with `build-for-testing`. Draft pull requests run nothing. Pull requests run the Mac CI only when their base branch is `main`: a pull request stacked on another branch runs nothing, so a stack does not test the same code at every level.
+
+The optional `ui-tests` input changes which UI tests run:
+
+- Empty (the default): as described above. The nightly schedule builds only; every other event runs the full UI suite.
+- `all`: the full UI suite on every event, also on the schedule, where no plain build then runs.
+- Anything else: a comma-separated list of selectors (`Target`, `Target/Class` or `Target/Class/method`; whitespace around entries ignored). Every event, also the schedule, runs the UI tests with one `--only` per entry on both platform legs, and no plain build runs on the schedule. A selector that matches no test is skipped, so the caller sends the same list to both legs.
 
 A stacked pull request is retargeted to `main` by GitHub when the parent merges and its branch is deleted. The retarget alone starts no run. After the parent merges, the agent rebases the child onto `main` and pushes, and that push starts the run, which tests the real merge with `main`: a stacked pull request runs at its first push after it is retargeted to main.
 
