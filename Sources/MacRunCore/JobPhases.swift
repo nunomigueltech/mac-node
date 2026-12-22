@@ -34,17 +34,15 @@ extension JobExecution {
         let relativePath = String(layout.derivedDataDirectory.path.dropFirst(paths.root.path.count + 1))
         do {
             let deletion = try ConfinedDeletion.macTestRoot(paths.root)
-            let bytes = try deletion.allocatedSize(of: relativePath)
             switch try deletion.moveToTrash(relativePath) {
             case .alreadyGone:
-                log("Clean: nothing to delete, \(relativePath) does not exist")
+                log("Clean: nothing to move, \(relativePath) does not exist")
             case .moved:
-                let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
-                log("Clean: moved \(relativePath) (\(size)) to the trash; gc frees the space")
+                log("Clean: moved \(relativePath) to the trash; gc frees the space")
             }
         } catch {
             throw JobVerdict(
-                outcome: .error, message: "Cannot delete \(relativePath) for clean: \(describeForUser(error))")
+                outcome: .error, message: "Cannot move \(relativePath) to the trash for clean: \(describeForUser(error))")
         }
     }
 }

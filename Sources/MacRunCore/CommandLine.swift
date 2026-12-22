@@ -376,7 +376,7 @@ enum Usage {
         --kind is required for --action test and not allowed for build. --kind package needs
         --platform macos and none of --workspace-file, --project, --scheme, --device, --only.
         --device needs --platform ios-sim. --test-timeout is the per-test time limit in seconds for
-        --kind ui and all (default 300). --clean deletes the workspace's DerivedData before the job builds.
+        --kind ui and all (default 300). --clean moves the workspace's DerivedData to the trash before the job builds.
         Default --client agent, default --lock-wait-seconds 3600.
         """
 

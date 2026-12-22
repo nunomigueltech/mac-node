@@ -411,7 +411,7 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         #expect(harness.runner.run(id) == 0)
 
         let log = try harness.log(of: id)
-        #expect(log.contains("[mac-run] Clean: moved workspaces/\(harness.workspaceID.rawValue)/DerivedData ("))
+        #expect(log.contains("[mac-run] Clean: moved workspaces/\(harness.workspaceID.rawValue)/DerivedData to the trash"))
         #expect(!FileManager.default.fileExists(atPath: staleProduct.path))
         let trash = harness.paths.root.appending(path: ".trash")
         #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).count == 1)
@@ -425,7 +425,7 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
 
         #expect(harness.runner.run(id) == 0)
 
-        #expect(try harness.log(of: id).contains("[mac-run] Clean: nothing to delete"))
+        #expect(try harness.log(of: id).contains("[mac-run] Clean: nothing to move"))
     }
 
     @Test func withoutCleanDerivedDataStaysAndNothingIsLoggedAboutIt() throws {
@@ -439,7 +439,7 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         #expect(try !harness.log(of: id).contains("Clean:"))
     }
 
-    @Test func cleanThatCannotDeleteEndsTheJobWithAnErrorBeforeBuilding() throws {
+    @Test func cleanThatCannotMoveEndsTheJobWithAnErrorBeforeBuilding() throws {
         let harness = try Harness()
         defer { try? FileManager.default.removeItem(at: harness.root) }
         // A file where the trash folder belongs makes the deletion fail.

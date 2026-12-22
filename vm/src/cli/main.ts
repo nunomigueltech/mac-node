@@ -92,7 +92,7 @@ const usage = `Usage:
   mac-test --help
 
 --device (ios-sim): iphone (default), ipad, or a simulator model name such as "iPhone 16e"; each run uses its own copy, deleted afterwards.
---clean (build and test): delete this workspace's DerivedData on the Mac before the job builds, for when stale build products break a build; it forces a full rebuild, so do not use it routinely.
+--clean (build and test): remove this workspace's DerivedData on the Mac before the job builds, for when stale build products break a build; it forces a full rebuild, so do not use it routinely.
 --test-timeout (ui and all): time limit of each UI test in seconds, 1 to 600, default 300; a test that runs longer fails by name.
 
 wait follows a job that mac_build or mac_test started until it ends, then prints the results like test does and exits with the same code. Run it as a background command with a timeout of at least 90 minutes (5400000 ms), because a job can wait 60 minutes for the Mac and then run, or your harness stops it at 30 minutes; do not poll mac_job from the conversation. Ctrl-C or killing it leaves the job running; it exits 4 after 10 minutes without the Mac.

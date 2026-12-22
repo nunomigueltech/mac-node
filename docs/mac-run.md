@@ -106,7 +106,7 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 | `--device` | no | `iphone` | only with `--platform ios-sim`, and only used by iOS test jobs. `iphone`, `ipad`, a golden's model name (`iPhone 17`, `iPad (A16)`), or any other model the newest iOS runtime supports, which gets a fresh device instead of a clone of a golden. UDIDs are not accepted. Anything else fails the job with the list of accepted values. See Simulator pool |
 | `--only` | no | none | repeatable; `Target`, `Target/Class` or `Target/Class/method`. Overrides what `--kind` would select. A selector that matches no test is not an error: `xcodebuild` skips it, the other selectors still run, and a run in which nothing matches ends passed with 0 tests (measured on macOS) |
 | `--include-performance` | no | off | flag, takes no value |
-| `--clean` | no | off | flag, takes no value. For `build` and `test` with every kind. Before the job resolves its project, the runner moves the workspace's `DerivedData/` to the trash (see Cleaning the build folder). Forces a full rebuild |
+| `--clean` | no | off | flag, takes no value; for `build` and `test` with every kind. Moves `DerivedData/` to the trash; see Cleaning the build folder |
 | `--test-timeout` | no | 300 | whole number 1 to 600: the time limit in seconds of each UI test. Only for `--kind ui` or `all`, else 65 |
 | `--client` | no | `agent` | `agent` or `ci` |
 | `--lock-wait-seconds` | no | 3600 | whole number 0 to 7200. One budget for all of the job's lock waits, counted from submission (see Resources and locking) |
@@ -115,7 +115,7 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 
 #### Cleaning the build folder
 
-With `--clean` the runner moves `workspaces/<id>/DerivedData` into the mac-test `.trash` right after it takes the workspace lock and before it resolves the project, so nothing builds on the old products. It uses `ConfinedDeletion.moveToTrash` on the mac-test root, not gc's skip-when-locked path, because the job itself holds the lock. The job does not empty the trash: that stays with `gc`, which empties it at the start and the end of every run that is not a dry run, under `gc.lock`, so the space is freed at gc's next run, not by the job. It logs one line, `[mac-run] Clean: moved workspaces/<id>/DerivedData (<size>) to the trash; gc frees the space`, or `[mac-run] Clean: nothing to delete, workspaces/<id>/DerivedData does not exist` when the folder is missing, which is not an error. If the move fails, the job ends with outcome `error` (exit 70) and a message naming the path and the error, and nothing is built. Only `DerivedData/` goes: `src/`, `results/` and the stage on the internal disk stay. Package test jobs (`--kind package`) build into `DerivedData/SwiftPM` (swift test's scratch path), so `--clean` covers them too. `--clean` also removes the app that earlier jobs built in the workspace, so a UI session started with `app_job` naming an earlier job fails to find the app until a build in the workspace succeeds again.
+With `--clean` the runner moves `workspaces/<id>/DerivedData` into the mac-test `.trash` right after it takes the workspace lock and before it resolves the project, so nothing builds on the old products. It uses `ConfinedDeletion.moveToTrash` on the mac-test root, not gc's skip-when-locked path, because the job itself holds the lock. The job does not empty the trash: that stays with `gc`, which empties it at the start and the end of every run that is not a dry run, under `gc.lock`, so the space is freed at gc's next run, not by the job. It logs one line, `[mac-run] Clean: moved workspaces/<id>/DerivedData to the trash; gc frees the space`, or `[mac-run] Clean: nothing to move, workspaces/<id>/DerivedData does not exist` when the folder is missing, which is not an error. If the move fails, the job ends with outcome `error` (exit 70) and a message naming the path and the error, and nothing is built. Only `DerivedData/` goes: `src/`, `results/` and the stage on the internal disk stay. Package test jobs (`--kind package`) build into `DerivedData/SwiftPM` (swift test's scratch path), so `--clean` covers them too. `--clean` also removes the app that earlier jobs built in the workspace, so a UI session started with `app_job` naming an earlier job fails to find the app until a build in the workspace succeeds again.
 
 Submit validates, checks that the workspace exists, creates the job (`queued`), and starts the runner process. If starting fails, the job is set to `failed` (outcome `error`, exit code 70, message containing the spawn error) and submit exits 70. While the Mac is draining (see `drain`) submit exits 75 before it creates anything.
 
@@ -490,7 +490,7 @@ Exit 75 when another `gc` holds `locks/gc.lock`: `mac-run: Another gc is running
 
 #### Dry run
 
-`--dry-run` changes nothing under the root except `gc.log` and the lock file `locks/gc.lock`: nothing is moved or deleted, the trash is not emptied, and the locks on workspaces and `build` are only read, without taking them. A dry run therefore reports every action as it plans it and cannot show a `skip` that would only happen because a lock is taken meanwhile. It appends its summary line to `gc.log` with `dry_run=true`.
+`--dry-run` changes nothing under the root except `gc.log` and the lock file `locks/gc.lock`: nothing is moved or deleted, the trash is not emptied, and the locks on workspaces and `build` are only read, without taking them. A dry run therefore reports every action as it plans it and cannot show a `skip` that would only happen because a lock is taken meanwhile. It appends its summary line to `gc.log` with `dry_run=true`. The trash is not counted as free space, so a dry run after `--clean` jobs can overstate the low-disk deletions.
 
 #### The confined delete routine
 
@@ -500,7 +500,7 @@ All of gc's deletion, and the `DerivedData` deletion of a job submitted with `--
 - It walks from a descriptor of the root to the target's parent one component at a time with `openat(O_DIRECTORY | O_NOFOLLOW)`. A symbolic link on the way fails the walk and the target is refused, so nothing behind a link is touched.
 - It does not delete in place. It renames the target into `<root>/.trash` as `<uuid>-<name>` with `renameat`, which moves a symbolic link itself and never what it points to. A rename across volumes (`EXDEV`) is refused. A target that is already gone is not an error.
 - It then empties `.trash` one descriptor-relative step at a time: entries are classified with `fstatat(AT_SYMLINK_NOFOLLOW)`, directories are opened with `O_NOFOLLOW` and emptied before `unlinkat(AT_REMOVEDIR)`, everything else, links included, is unlinked without being followed. `removefile(3)` is not used.
-- Every real run empties `.trash` first (leftovers of a crashed run) and again at the end. A dry run does neither.
+- Every real run empties `.trash` first (leftovers of a crashed run, and folders that `--clean` jobs moved there) and again at the end. A dry run does neither.
 
 The stage root has its own instance of the routine with the same walk, rename and emptying; only its protected names differ: `.trash` is off limits and no folder is protected, because its entries are the workspace folders themselves. This is the one place outside `/Volumes/Build` where `mac-run` deletes. The owner approved the exception: a UI test runner built on the external volume asks macOS for access to a removable volume and hangs until someone answers, so macOS UI test products run from a copy on the internal disk (see The test stage), and that copy has to be pruned there. A real run empties the stage root's `.trash` at the same times as the mac-test one.
 
@@ -728,7 +728,7 @@ The session's state records the app's path, bundle identifier, executable and, o
     xcode/  swiftpm/
   drain          (exists only while draining)
   gc.log
-  .trash/        (gc moves what it deletes here, then empties it)
+  .trash/        (gc and `--clean` jobs move what they delete here; gc empties it)
   ci/            (never touched by gc)
 /Volumes/Build/sims/
   Devices/       (builder's simulator device set; not under <root>, see Simulator pool)

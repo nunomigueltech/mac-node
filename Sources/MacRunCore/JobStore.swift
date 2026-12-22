@@ -128,7 +128,7 @@ public struct JobRequest: Codable, Sendable, Equatable {
     public var device: String?
     public var only: [String]
     public var includePerformance: Bool
-    /// True deletes the workspace's DerivedData before the job builds; nil otherwise.
+    /// True moves the workspace's DerivedData to the trash before the job builds; nil otherwise.
     public var clean: Bool?
     /// Per-test time limit for UI test runs; nil means `XcodebuildInvocation.defaultTestTimeoutSeconds`.
     public var testTimeoutSeconds: Int?

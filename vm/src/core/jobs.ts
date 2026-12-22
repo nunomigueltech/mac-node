@@ -64,7 +64,7 @@ export interface StartJobRequest {
   only?: string[];
   /** Per-test time limit of a UI run, 1 to 600; the Mac applies 300 when absent. */
   testTimeoutSeconds?: number;
-  /** Delete the workspace's DerivedData on the Mac before the job builds. */
+  /** Move the workspace's DerivedData on the Mac to the trash before the job builds. */
   clean?: boolean;
 }
 

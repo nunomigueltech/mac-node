@@ -44,7 +44,7 @@ const startJobShape = {
   platform: platformSchema.describe("macos builds for the Mac itself; ios-sim builds for the iOS simulator."),
   scheme: z.string().optional().describe("Xcode scheme; omit to let the Mac choose."),
   device: z.string().optional().describe("ios-sim only: \"iphone\" (default) or \"ipad\" for the standard simulators, or any simulator model name the Mac supports, e.g. \"iPhone 16e\". Each run gets its own copy of the device, deleted afterwards."),
-  clean: z.boolean().optional().describe("Default false. Deletes this workspace's DerivedData on the Mac before the job builds, for when stale build products break a build. It forces a full rebuild, so it is not for routine runs."),
+  clean: z.boolean().optional().describe("Default false. Removes this workspace's DerivedData on the Mac before the job builds, for when stale build products break a build. It forces a full rebuild, so it is not for routine runs."),
 };
 
 interface PollMemory {
