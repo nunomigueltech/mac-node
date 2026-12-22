@@ -395,7 +395,7 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         #expect(try harness.log(of: id).contains("[mac-run] Took build at "))
     }
 
-    @Test func cleanDeletesDerivedDataBeforeBuildingAndLogsIt() throws {
+    @Test func cleanMovesDerivedDataToTheTrashBeforeBuildingAndLogsIt() throws {
         let harness = try Harness(appendBehavior: { arguments, paths in
             // The old products are gone by the time xcodebuild starts.
             arguments.first == "build" && FileManager.default.fileExists(atPath: paths.layout.derivedDataDirectory.path)
@@ -411,8 +411,10 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         #expect(harness.runner.run(id) == 0)
 
         let log = try harness.log(of: id)
-        #expect(log.contains("[mac-run] Clean: deleted workspaces/\(harness.workspaceID.rawValue)/DerivedData ("))
+        #expect(log.contains("[mac-run] Clean: moved workspaces/\(harness.workspaceID.rawValue)/DerivedData ("))
         #expect(!FileManager.default.fileExists(atPath: staleProduct.path))
+        let trash = harness.paths.root.appending(path: ".trash")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).count == 1)
     }
 
     @Test func cleanIsFineWhenDerivedDataIsMissing() throws {

@@ -95,7 +95,7 @@ private func jsonObject(at file: URL) throws -> [String: Any] {
         #expect(try jsonObject(at: store.files(for: id).request)["test_timeout_seconds"] as? Int == 90)
     }
 
-    @Test func cleanIsWrittenOnlyWhenSetAndReadsAsFalseWhenMissing() throws {
+    @Test func cleanIsWrittenOnlyWhenSetAndReadsAsNotCleanWhenMissing() throws {
         let (store, root) = try makeStore()
         defer { try? FileManager.default.removeItem(at: root) }
         var request = makeRequest()
@@ -104,9 +104,9 @@ private func jsonObject(at file: URL) throws -> [String: Any] {
         let cleanID = try store.create(request, now: submittedAt)
 
         #expect(try jsonObject(at: store.files(for: plainID).request)["clean"] == nil)
-        #expect(try store.readRequest(plainID).clean == false)
+        #expect(try store.readRequest(plainID).clean == nil)
         #expect(try jsonObject(at: store.files(for: cleanID).request)["clean"] as? Bool == true)
-        #expect(try store.readRequest(cleanID).clean)
+        #expect(try store.readRequest(cleanID).clean == true)
     }
 
     @Test func requestAndStatusJSONUseSnakeCaseKeys() throws {

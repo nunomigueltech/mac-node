@@ -106,7 +106,7 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 | `--device` | no | `iphone` | only with `--platform ios-sim`, and only used by iOS test jobs. `iphone`, `ipad`, a golden's model name (`iPhone 17`, `iPad (A16)`), or any other model the newest iOS runtime supports, which gets a fresh device instead of a clone of a golden. UDIDs are not accepted. Anything else fails the job with the list of accepted values. See Simulator pool |
 | `--only` | no | none | repeatable; `Target`, `Target/Class` or `Target/Class/method`. Overrides what `--kind` would select. A selector that matches no test is not an error: `xcodebuild` skips it, the other selectors still run, and a run in which nothing matches ends passed with 0 tests (measured on macOS) |
 | `--include-performance` | no | off | flag, takes no value |
-| `--clean` | no | off | flag, takes no value. For `build` and `test` with every kind. Before the job resolves its project, the runner deletes the workspace's `DerivedData/` (see Cleaning the build folder). Forces a full rebuild |
+| `--clean` | no | off | flag, takes no value. For `build` and `test` with every kind. Before the job resolves its project, the runner moves the workspace's `DerivedData/` to the trash (see Cleaning the build folder). Forces a full rebuild |
 | `--test-timeout` | no | 300 | whole number 1 to 600: the time limit in seconds of each UI test. Only for `--kind ui` or `all`, else 65 |
 | `--client` | no | `agent` | `agent` or `ci` |
 | `--lock-wait-seconds` | no | 3600 | whole number 0 to 7200. One budget for all of the job's lock waits, counted from submission (see Resources and locking) |
@@ -115,7 +115,7 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 
 #### Cleaning the build folder
 
-With `--clean` the runner deletes `workspaces/<id>/DerivedData` right after it takes the workspace lock and before it resolves the project, so nothing builds on the old products. It uses `ConfinedDeletion` on the mac-test root (`moveToTrash`, then `emptyTrash`), not gc's skip-when-locked path, because the job itself holds the lock. It logs one line, `[mac-run] Clean: deleted workspaces/<id>/DerivedData (<size>)`, or `[mac-run] Clean: nothing to delete, workspaces/<id>/DerivedData does not exist` when the folder is missing, which is not an error. If the deletion fails, the job ends with outcome `error` (exit 70) and a message naming the path and the error, and nothing is built. Only `DerivedData/` goes: `src/`, `results/` and the stage on the internal disk stay. Package test jobs (`--kind package`) build into `DerivedData/SwiftPM` (swift test's scratch path), so `--clean` covers them too.
+With `--clean` the runner moves `workspaces/<id>/DerivedData` into the mac-test `.trash` right after it takes the workspace lock and before it resolves the project, so nothing builds on the old products. It uses `ConfinedDeletion.moveToTrash` on the mac-test root, not gc's skip-when-locked path, because the job itself holds the lock. The job does not empty the trash: that stays with `gc`, which empties it at the start and the end of every run that is not a dry run, under `gc.lock`, so the space is freed at gc's next run, not by the job. It logs one line, `[mac-run] Clean: moved workspaces/<id>/DerivedData (<size>) to the trash; gc frees the space`, or `[mac-run] Clean: nothing to delete, workspaces/<id>/DerivedData does not exist` when the folder is missing, which is not an error. If the move fails, the job ends with outcome `error` (exit 70) and a message naming the path and the error, and nothing is built. Only `DerivedData/` goes: `src/`, `results/` and the stage on the internal disk stay. Package test jobs (`--kind package`) build into `DerivedData/SwiftPM` (swift test's scratch path), so `--clean` covers them too. `--clean` also removes the app that earlier jobs built in the workspace, so a UI session started with `app_job` naming an earlier job fails to find the app until a build in the workspace succeeds again.
 
 Submit validates, checks that the workspace exists, creates the job (`queued`), and starts the runner process. If starting fails, the job is set to `failed` (outcome `error`, exit code 70, message containing the spawn error) and submit exits 70. While the Mac is draining (see `drain`) submit exits 75 before it creates anything.
 
@@ -498,7 +498,7 @@ All of gc's deletion, and the `DerivedData` deletion of a job submitted with `--
 
 - It resolves the root once with `realpath`. A target is a path relative to the root; absolute paths, empty paths and `.` or `..` components are refused, and so are the root, `.trash`, the folders `jobs`, `sessions`, `workspaces`, `locks` and `packages` themselves (only what is inside them may go), and `ci` and everything inside it.
 - It walks from a descriptor of the root to the target's parent one component at a time with `openat(O_DIRECTORY | O_NOFOLLOW)`. A symbolic link on the way fails the walk and the target is refused, so nothing behind a link is touched.
-- It does not delete in place. It renames the target into `<root>/.trash` as `<uuid>-<name>` with `renameat`, which moves a symbolic link itself and never what it points to. A rename across volumes (`EXDEV`) is refused. A job with `--clean` is a second caller: it deletes one folder, its own workspace's `DerivedData`, inside the mac-test root, under that workspace's lock. A target that is already gone is not an error.
+- It does not delete in place. It renames the target into `<root>/.trash` as `<uuid>-<name>` with `renameat`, which moves a symbolic link itself and never what it points to. A rename across volumes (`EXDEV`) is refused. A target that is already gone is not an error.
 - It then empties `.trash` one descriptor-relative step at a time: entries are classified with `fstatat(AT_SYMLINK_NOFOLLOW)`, directories are opened with `O_NOFOLLOW` and emptied before `unlinkat(AT_REMOVEDIR)`, everything else, links included, is unlinked without being followed. `removefile(3)` is not used.
 - Every real run empties `.trash` first (leftovers of a crashed run) and again at the end. A dry run does neither.
 
@@ -839,7 +839,7 @@ A macOS `ui` or `all` run can fail many tests at once with `Failed to look up sc
 
 Locks are flock files under `locks/` (the kernel drops them when a process dies). The global resources are `build`, `mac-desktop`, `sim-slot-1`, `sim-slot-2`.
 
-- A job holds its workspace lock (`workspaces/<id>/.job.lock`) for its whole run, so two jobs never run in one workspace at once. A job submitted with `--clean` deletes the workspace's `DerivedData` first thing under that lock.
+- A job holds its workspace lock (`workspaces/<id>/.job.lock`) for its whole run, so two jobs never run in one workspace at once.
 - The build phase holds `build` (for `build`, `build-for-testing` and `swift test`).
 - For the test phase the job releases `build` and takes `mac-desktop` (every macOS `xcodebuild` test kind) or a free `sim-slot` (iOS simulator).
 - A job never holds two global resources at once. (`sims-setup` is the exception: it holds both sim slots.)
@@ -919,7 +919,7 @@ A copy is stale when its owner is gone: for a job copy, the runner lock of the j
 
 ### Deletion safety
 
-On the simulator side, only `simctl delete` is used, never `rm`, and only for a device that is named like a pool copy and whose data path resolves inside the device set. Anything else is refused and logged.
+Only `simctl delete` is used, never `rm`, and only for a device that is named like a pool copy and whose data path resolves inside the device set. Anything else is refused and logged.
 
 ### Timeouts and a stuck simulator service
 

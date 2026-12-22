@@ -128,8 +128,8 @@ public struct JobRequest: Codable, Sendable, Equatable {
     public var device: String?
     public var only: [String]
     public var includePerformance: Bool
-    /// Delete the workspace's DerivedData before the job builds.
-    public var clean: Bool
+    /// True deletes the workspace's DerivedData before the job builds; nil otherwise.
+    public var clean: Bool?
     /// Per-test time limit for UI test runs; nil means `XcodebuildInvocation.defaultTestTimeoutSeconds`.
     public var testTimeoutSeconds: Int?
     public var client: ClientKind
@@ -148,7 +148,7 @@ public struct JobRequest: Codable, Sendable, Equatable {
         device: String?,
         only: [String],
         includePerformance: Bool,
-        clean: Bool = false,
+        clean: Bool? = nil,
         testTimeoutSeconds: Int? = nil,
         client: ClientKind,
         lockWaitSeconds: Int,
@@ -189,47 +189,6 @@ public struct JobRequest: Codable, Sendable, Equatable {
         case client
         case lockWaitSeconds = "lock_wait_seconds"
         case submittedAt = "submitted_at"
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        workspaceID = try values.decode(String.self, forKey: .workspaceID)
-        action = try values.decode(JobAction.self, forKey: .action)
-        platform = try values.decode(Platform.self, forKey: .platform)
-        kind = try values.decodeIfPresent(TestKind.self, forKey: .kind)
-        subdir = try values.decodeIfPresent(String.self, forKey: .subdir)
-        workspaceFile = try values.decodeIfPresent(String.self, forKey: .workspaceFile)
-        project = try values.decodeIfPresent(String.self, forKey: .project)
-        scheme = try values.decodeIfPresent(String.self, forKey: .scheme)
-        device = try values.decodeIfPresent(String.self, forKey: .device)
-        only = try values.decode([String].self, forKey: .only)
-        includePerformance = try values.decode(Bool.self, forKey: .includePerformance)
-        clean = try values.decodeIfPresent(Bool.self, forKey: .clean) ?? false
-        testTimeoutSeconds = try values.decodeIfPresent(Int.self, forKey: .testTimeoutSeconds)
-        client = try values.decode(ClientKind.self, forKey: .client)
-        lockWaitSeconds = try values.decode(Int.self, forKey: .lockWaitSeconds)
-        submittedAt = try values.decode(Date.self, forKey: .submittedAt)
-    }
-
-    /// `clean` is written only when set, like the other optional fields.
-    public func encode(to encoder: any Encoder) throws {
-        var values = encoder.container(keyedBy: CodingKeys.self)
-        try values.encode(workspaceID, forKey: .workspaceID)
-        try values.encode(action, forKey: .action)
-        try values.encode(platform, forKey: .platform)
-        try values.encodeIfPresent(kind, forKey: .kind)
-        try values.encodeIfPresent(subdir, forKey: .subdir)
-        try values.encodeIfPresent(workspaceFile, forKey: .workspaceFile)
-        try values.encodeIfPresent(project, forKey: .project)
-        try values.encodeIfPresent(scheme, forKey: .scheme)
-        try values.encodeIfPresent(device, forKey: .device)
-        try values.encode(only, forKey: .only)
-        try values.encode(includePerformance, forKey: .includePerformance)
-        if clean { try values.encode(true, forKey: .clean) }
-        try values.encodeIfPresent(testTimeoutSeconds, forKey: .testTimeoutSeconds)
-        try values.encode(client, forKey: .client)
-        try values.encode(lockWaitSeconds, forKey: .lockWaitSeconds)
-        try values.encode(submittedAt, forKey: .submittedAt)
     }
 }
 

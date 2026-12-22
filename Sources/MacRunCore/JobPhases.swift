@@ -24,6 +24,31 @@ private struct TestDestination {
 private let xunitFileNames = ["xunit.xml", "xunit-swift-testing.xml"]
 private let xctestrunClockSkewAllowanceSeconds: TimeInterval = 2
 
+// MARK: - Clean
+
+extension JobExecution {
+    /// Runs with the workspace lock held, so nothing else builds into the folder. Only moves the folder into the
+    /// trash: `gc` empties the trash, and emptying it here would race another job or a gc run. A failed move ends
+    /// the job, because building on the old products is what `clean` is there to prevent.
+    func moveDerivedDataToTrash() throws {
+        let relativePath = String(layout.derivedDataDirectory.path.dropFirst(paths.root.path.count + 1))
+        do {
+            let deletion = try ConfinedDeletion.macTestRoot(paths.root)
+            let bytes = try deletion.allocatedSize(of: relativePath)
+            switch try deletion.moveToTrash(relativePath) {
+            case .alreadyGone:
+                log("Clean: nothing to delete, \(relativePath) does not exist")
+            case .moved:
+                let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+                log("Clean: moved \(relativePath) (\(size)) to the trash; gc frees the space")
+            }
+        } catch {
+            throw JobVerdict(
+                outcome: .error, message: "Cannot delete \(relativePath) for clean: \(describeForUser(error))")
+        }
+    }
+}
+
 // MARK: - Project resolution
 
 extension JobExecution {

@@ -216,7 +216,7 @@ enum CommandParser {
             device: try arguments.freeFormValue("--device"),
             only: try arguments.freeFormValues("--only"),
             includePerformance: arguments.hasFlag("--include-performance"),
-            clean: arguments.hasFlag("--clean"),
+            clean: arguments.hasFlag("--clean") ? true : nil,
             testTimeoutSeconds: try arguments.integer(
                 "--test-timeout", in: XcodebuildInvocation.testTimeoutSecondsRange),
             client: try arguments.enumCase(ClientKind.self, "--client") ?? .agent,
