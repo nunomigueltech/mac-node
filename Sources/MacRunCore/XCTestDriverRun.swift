@@ -139,6 +139,7 @@ extension AppControl {
     private func launchXcodebuildForDriver(_ run: XCTestDriverRun, files: SessionFiles) {
         let arguments = [
             "test-without-building", "-xctestrun", files.xcTestDriverTestRun.path, "-destination", "platform=macOS",
+            "-derivedDataPath", files.xcTestDriverDerivedData.path,
             "-test-timeouts-enabled", "NO", "-resultBundlePath", files.xcTestDriverResultBundle.path,
         ]
         let tools = tools
@@ -147,6 +148,7 @@ extension AppControl {
             do {
                 let status = try tools.runAppendingOutput(
                     XcodebuildInvocation.xcodebuildPath, arguments, currentDirectory: nil, logFile: logFile,
+                    additionalEnvironment: TemporaryFolder.desktop.environment,
                     onLaunch: { run.recordLaunch(processID: $0) })
                 run.recordExit(summary: "xcodebuild exited with status \(status)")
             } catch {

@@ -7,18 +7,36 @@ public struct MacTestPaths: Sendable {
     /// because a UI test runner built on the external volume asks for access to a removable volume and hangs.
     public let stageRoot: URL
 
+    /// builder's temp folder, in which `TemporaryFolder` names the folders that mac-run's tools write to.
+    public let userTemporaryDirectory: URL
+
+    /// builder's home folder, in which `TestFileFolders` deletes what test processes leave.
+    public let homeDirectory: URL
+
     public static let production = MacTestPaths(
         root: URL(filePath: "/Volumes/Build/mac-test"),
         stageRoot: FileManager.default.homeDirectoryForCurrentUser
-            .appending(path: "Library/Caches/mac-node/stage", directoryHint: .isDirectory))
+            .appending(path: "Library/Caches/mac-node/stage", directoryHint: .isDirectory),
+        userTemporaryDirectory: readUserTemporaryDirectory(),
+        homeDirectory: FileManager.default.homeDirectoryForCurrentUser)
+
+    /// Not `FileManager.temporaryDirectory`, which `TMPDIR` overrides.
+    private static func readUserTemporaryDirectory() -> URL {
+        var path = [CChar](repeating: 0, count: Int(PATH_MAX))
+        let length = confstr(_CS_DARWIN_USER_TEMP_DIR, &path, path.count)
+        precondition(length > 0 && length <= path.count, "macOS names no user temp folder")
+        return path.withUnsafeBufferPointer { URL(filePath: String(cString: $0.baseAddress!), directoryHint: .isDirectory) }
+    }
 
     /// The folder of the stage root that holds one folder per UI session. It is not a workspace stage, and
     /// its name is not a workspace id.
     public static let sessionStagesFolderName = "sessions"
 
-    public init(root: URL, stageRoot: URL) {
+    public init(root: URL, stageRoot: URL, userTemporaryDirectory: URL, homeDirectory: URL) {
         self.root = root
         self.stageRoot = stageRoot
+        self.userTemporaryDirectory = userTemporaryDirectory
+        self.homeDirectory = homeDirectory
     }
 
     public var jobsDirectory: URL { root.appending(path: "jobs", directoryHint: .isDirectory) }

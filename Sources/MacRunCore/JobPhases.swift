@@ -99,14 +99,24 @@ extension JobExecution {
 // MARK: - Build
 
 extension JobExecution {
-    func runBuild(of project: XcodeProject) throws -> JobVerdict {
+    /// Runs `body` while holding the build lock, with the build temp folder, which is emptied before the lock is
+    /// released.
+    private func holdingBuildLock<Result>(_ body: () throws -> Result) throws -> Result {
         let buildLock = try acquireLock([locks.lock(for: .build)])
         defer { buildLock.release() }
-        try setState(.building, "Building \(project.context.scheme)")
+        claimTemporaryFolder(.build)
+        defer { releaseTemporaryFolder() }
+        return try body()
+    }
 
-        let resultBundle = resultsDirectory.appending(path: "build.xcresult")
-        try buildOrThrowFailure(XcodebuildInvocation.build(project.context, resultBundle: resultBundle), project, resultBundle)
-        return JobVerdict(outcome: .passed, message: "Build succeeded")
+    func runBuild(of project: XcodeProject) throws -> JobVerdict {
+        return try holdingBuildLock {
+            try setState(.building, "Building \(project.context.scheme)")
+
+            let resultBundle = resultsDirectory.appending(path: "build.xcresult")
+            try buildOrThrowFailure(XcodebuildInvocation.build(project.context, resultBundle: resultBundle), project, resultBundle)
+            return JobVerdict(outcome: .passed, message: "Build succeeded")
+        }
     }
 
     private func buildOrThrowFailure(_ arguments: [String], _ project: XcodeProject, _ resultBundle: URL) throws {
@@ -132,30 +142,30 @@ extension JobExecution {
 extension JobExecution {
     func runPackageTests(in packageDirectory: URL) throws -> JobVerdict {
         try ProjectDetection.requirePackageManifest(in: packageDirectory)
-        let buildLock = try acquireLock([locks.lock(for: .build)])
-        defer { buildLock.release() }
-        try setState(.testing, "Running package tests")
+        return try holdingBuildLock {
+            try setState(.testing, "Running package tests")
 
-        let xunitOutput = resultsDirectory.appending(path: "xunit.xml")
-        let arguments = XcodebuildInvocation.swiftTest(
-            packageDirectory: packageDirectory,
-            scratchDirectory: layout.derivedDataDirectory.appending(path: "SwiftPM", directoryHint: .isDirectory),
-            cacheDirectory: paths.swiftPMCacheDirectory,
-            xunitOutput: xunitOutput,
-            includePerformance: request.includePerformance
-        )
-        let exitStatus = try runLogged(XcodebuildInvocation.xcrunPath, arguments, in: packageDirectory)
+            let xunitOutput = resultsDirectory.appending(path: "xunit.xml")
+            let arguments = XcodebuildInvocation.swiftTest(
+                packageDirectory: packageDirectory,
+                scratchDirectory: layout.derivedDataDirectory.appending(path: "SwiftPM", directoryHint: .isDirectory),
+                cacheDirectory: paths.swiftPMCacheDirectory,
+                xunitOutput: xunitOutput,
+                includePerformance: request.includePerformance
+            )
+            let exitStatus = try runLogged(XcodebuildInvocation.xcrunPath, arguments, in: packageDirectory)
 
-        let documents = try xunitFileNames
-            .map { resultsDirectory.appending(path: $0) }
-            .filter { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
-            .map { try Data(contentsOf: $0) }
-        guard !documents.isEmpty else {
-            return JobVerdict(outcome: .buildFailed, message: "swift test produced no results; the package did not build")
+            let documents = try xunitFileNames
+                .map { resultsDirectory.appending(path: $0) }
+                .filter { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
+                .map { try Data(contentsOf: $0) }
+            guard !documents.isEmpty else {
+                return JobVerdict(outcome: .buildFailed, message: "swift test produced no results; the package did not build")
+            }
+            let xunit = try ResultParsing.xunitSummary(from: documents)
+            let summary = ResultSummary(counts: xunit.counts, failures: xunit.failures)
+            return makeTestVerdict(exitStatus: exitStatus, summary: summary)
         }
-        let xunit = try ResultParsing.xunitSummary(from: documents)
-        let summary = ResultSummary(counts: xunit.counts, failures: xunit.failures)
-        return makeTestVerdict(exitStatus: exitStatus, summary: summary)
     }
 }
 
@@ -170,15 +180,26 @@ extension JobExecution {
 
         let testLock = try acquireLock(testResourceLocks())
         defer { testLock.release() }
+        // What simulator apps and runners write is in their simulator copy, which is deleted after the run.
+        if request.platform == .macos { claimTemporaryFolder(.desktop) }
+        defer { releaseTemporaryFolder() }
+        // Runs after the processes left in the stage are stopped, below, and before the desktop is released.
+        defer { if isMacUITestRun(kind) { TestFileFolders(paths: paths, now: now).deleteOldEntries(log: log) } }
         try setState(.testing, "Running \(kind.rawValue) tests")
         // XCUITest starts the app through LaunchServices, so it outlives xcodebuild, a failed run and a cancel.
         defer { if isMacUITestRun(kind) { desktop.stopProcesses(inside: stageDirectory, log: log) } }
         var windowCountsBeforeTests: [String: Int] = [:]
         if isMacUITestRun(kind) { windowCountsBeforeTests = try prepareDesktopForUITests(stoppingInside: paths.stageRoot) }
 
+        // A macOS UI test run must not touch the build volume from the runner, which would raise a privacy prompt.
+        // The next staging deletes this folder, since it is not a product of the build.
+        let derivedDataDirectory =
+            isMacUITestRun(kind)
+            ? stageDirectory.appending(path: "DerivedData", directoryHint: .isDirectory) : layout.derivedDataDirectory
         let destination = try chooseDestination(holding: testLock)
         defer { destination.simulatorCopy.map(simulatorPool.checkIn) }
-        let enumeratedTests = enumerateTests(in: xctestrun, destination: destination)
+        let enumeratedTests = enumerateTests(
+            in: xctestrun, destination: destination, derivedDataDirectory: derivedDataDirectory)
         let skipTesting = findPerformanceTests(among: enumeratedTests)
         let expectedTestCount = enumeratedTests.map {
             TestPlanning.expectedTestCount(among: $0, onlyTesting: onlyTesting, skipTesting: skipTesting)
@@ -189,6 +210,7 @@ extension JobExecution {
             let arguments = XcodebuildInvocation.testWithoutBuilding(
                 xctestrun: xctestrun,
                 destination: destination.argument,
+                derivedDataDirectory: derivedDataDirectory,
                 resultBundle: resultBundle,
                 onlyTesting: onlyTesting,
                 skipTesting: skipTesting,
@@ -309,20 +331,20 @@ extension JobExecution {
 
     /// Builds under the build lock, which is released before the test resource is taken.
     private func buildForTesting(_ project: XcodeProject) throws -> URL {
-        let buildLock = try acquireLock([locks.lock(for: .build)])
-        defer { buildLock.release() }
-        try setState(.building, "Building \(project.context.scheme) for testing")
+        return try holdingBuildLock {
+            try setState(.building, "Building \(project.context.scheme) for testing")
 
-        let startedAt = now()
-        let resultBundle = resultsDirectory.appending(path: "build.xcresult")
-        let arguments = XcodebuildInvocation.buildForTesting(project.context, resultBundle: resultBundle)
-        try buildOrThrowFailure(arguments, project, resultBundle)
+            let startedAt = now()
+            let resultBundle = resultsDirectory.appending(path: "build.xcresult")
+            let arguments = XcodebuildInvocation.buildForTesting(project.context, resultBundle: resultBundle)
+            try buildOrThrowFailure(arguments, project, resultBundle)
 
-        return try TestPlanning.findXctestrun(
-            in: layout.derivedDataDirectory.appending(path: "Build/Products", directoryHint: .isDirectory),
-            platform: request.platform,
-            modifiedSince: startedAt.addingTimeInterval(-xctestrunClockSkewAllowanceSeconds)
-        )
+            return try TestPlanning.findXctestrun(
+                in: layout.derivedDataDirectory.appending(path: "Build/Products", directoryHint: .isDirectory),
+                platform: request.platform,
+                modifiedSince: startedAt.addingTimeInterval(-xctestrunClockSkewAllowanceSeconds)
+            )
+        }
     }
 
     private func testResourceLocks() -> [NamedLock] {
@@ -356,13 +378,16 @@ extension JobExecution {
     }
 
     /// The tests the xctestrun lists, or nil when the enumeration fails.
-    private func enumerateTests(in xctestrun: URL, destination: TestDestination) -> [String]? {
+    private func enumerateTests(
+        in xctestrun: URL, destination: TestDestination, derivedDataDirectory: URL
+    ) -> [String]? {
         let enumerationFile = resultsDirectory.appending(path: "tests.json")
         return attempt("enumerate tests") {
             _ = try captureOutput(
                 XcodebuildInvocation.xcodebuildPath,
                 XcodebuildInvocation.enumerateTests(
-                    xctestrun: xctestrun, destination: destination.argument, outputFile: enumerationFile))
+                    xctestrun: xctestrun, destination: destination.argument,
+                    derivedDataDirectory: derivedDataDirectory, outputFile: enumerationFile))
             return try TestPlanning.testIdentifiers(fromEnumeration: Data(contentsOf: enumerationFile))
         }
     }

@@ -13,6 +13,7 @@ private struct FakeSimulatorCopy: Equatable {
 private struct ToolCall {
     let executable: String
     let arguments: [String]
+    let environment: [String: String]
 }
 
 /// Answers every tool call the runner makes with a plausible success unless the test overrides it.
@@ -92,7 +93,8 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
         timeoutSeconds: TimeInterval?,
         additionalEnvironment: [String: String]
     ) throws -> ProcessOutput {
-        record(executablePath, arguments)
+        record(executablePath, arguments, environment: additionalEnvironment)
+        if executablePath.hasSuffix("/rsync") { copyTestRuns(arguments) }
         if executablePath.hasSuffix("/rsync"), let error = stateLock.withLock({ rsyncError }) {
             return ProcessOutput(exitStatus: 23, standardOutput: Data(), standardError: Data(error.utf8))
         }
@@ -117,9 +119,10 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
         _ arguments: [String],
         currentDirectory: URL?,
         logFile: URL,
+        additionalEnvironment: [String: String],
         onLaunch: (@Sendable (Int32) -> Void)?
     ) throws -> Int32 {
-        record(executablePath, arguments)
+        record(executablePath, arguments, environment: additionalEnvironment)
         if arguments.first == "test-without-building" {
             for line in takeOutputOfNextTestRun() { try LogFile.appendLine(line, to: logFile) }
             if isTestRunThatThrows() { throw ProcessRunnerError.timedOut(executablePath: executablePath, arguments: arguments, seconds: 1) }
@@ -138,8 +141,20 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
         stateLock.withLock { outputOfNextTestRuns.isEmpty ? [] : outputOfNextTestRuns.removeFirst() }
     }
 
-    private func record(_ executable: String, _ arguments: [String]) {
-        stateLock.withLock { recordedCalls.append(ToolCall(executable: executable, arguments: arguments)) }
+    private func record(_ executable: String, _ arguments: [String], environment: [String: String]) {
+        stateLock.withLock {
+            recordedCalls.append(ToolCall(executable: executable, arguments: arguments, environment: environment))
+        }
+    }
+
+    /// Like the staging rsync, leaves the included `.xctestrun` in the destination (the last two arguments are
+    /// the source and the destination).
+    private func copyTestRuns(_ arguments: [String]) {
+        let folders = arguments.suffix(2)
+        for include in arguments where include.hasSuffix(".xctestrun") {
+            let name = include.replacingOccurrences(of: "--include=/", with: "")
+            try? FileManager.default.copyItem(atPath: folders.first! + name, toPath: folders.last! + name)
+        }
     }
 
     private func answer(to arguments: [String]) -> String {
@@ -244,14 +259,14 @@ private final class Observations: @unchecked Sendable {
     }
 }
 
-/// Lets a fake tool cancel the job it runs for, although the job's id exists only after the harness does.
-private final class CancelOnTestRun: @unchecked Sendable {
+/// Lets a fake inside the harness act on what exists only after the harness does, such as a job's id.
+private final class DeferredAction: @unchecked Sendable {
     private let stateLock = NSLock()
-    private var cancel: (() -> Void)?
+    private var deferred: (() -> Void)?
 
     var action: (() -> Void)? {
-        get { stateLock.withLock { cancel } }
-        set { stateLock.withLock { cancel = newValue } }
+        get { stateLock.withLock { deferred } }
+        set { stateLock.withLock { deferred = newValue } }
     }
 
     func run() { action?() }
@@ -277,7 +292,8 @@ private struct Harness {
         isDeviceSetInsideAllowedRoot: Bool = true,
         freeBytes: Int = 100 * 1_000_000_000,
         desktopApps: [DesktopApp] = [],
-        appendBehavior: @escaping @Sendable (_ arguments: [String], _ harness: HarnessPaths) -> Int32 = { _, _ in 0 }
+        appendBehavior: @escaping @Sendable (_ arguments: [String], _ harness: HarnessPaths) -> Int32 = { _, _ in 0 },
+        now: @escaping @Sendable () -> Date = { Date() }
     ) throws {
         root = try makeTemporaryDirectory().resolvingSymlinksInPath()
         paths = makeTestPaths(root: root)
@@ -285,7 +301,8 @@ private struct Harness {
         workspaces = WorkspaceStore(paths: paths)
         workspaceID = try workspaces.initialize(sourcePath: "/src/app", branch: nil, now: Date())
         layout = workspaces.layout(for: workspaceID)
-        let harnessPaths = HarnessPaths(layout: layout, locks: LockTable(paths: paths))
+        let harnessPaths = HarnessPaths(
+            layout: layout, locks: LockTable(paths: paths), userTemporaryDirectory: paths.userTemporaryDirectory)
         let allowedRoot = root.appending(path: "sims", directoryHint: .isDirectory)
         let deviceSet = (isDeviceSetInsideAllowedRoot ? allowedRoot : root.appending(path: "elsewhere"))
             .appending(path: "Devices", directoryHint: .isDirectory)
@@ -300,7 +317,7 @@ private struct Harness {
             allowedRoot: allowedRoot, deviceSetDirectory: deviceSet, passesSetArgument: false,
             goldens: SimulatorPoolConfiguration.production.goldens, commandTimeoutSeconds: 11, bootTimeoutSeconds: 22)
         runner = JobRunner(
-            paths: paths, tools: tools, now: { Date() }, lockPollInterval: 0.02,
+            paths: paths, tools: tools, now: now, lockPollInterval: 0.02,
             simulatorPoolConfiguration: poolConfiguration, desktop: desktop.preparation,
             readFreeBytes: { _ in freeBytes })
 
@@ -343,6 +360,7 @@ private struct Harness {
 private struct HarnessPaths: Sendable {
     let layout: WorkspaceLayout
     let locks: LockTable
+    let userTemporaryDirectory: URL
 
     var productsDirectory: URL { layout.derivedDataDirectory.appending(path: "Build/Products", directoryHint: .isDirectory) }
 
@@ -354,7 +372,8 @@ private struct HarnessPaths: Sendable {
             <key>__xctestrun_metadata__</key><dict><key>FormatVersion</key><integer>1</integer></dict>
             <key>UnitTests</key><dict><key>BlueprintName</key><string>UnitTests</string></dict>
             <key>UITests</key><dict><key>BlueprintName</key><string>UITests</string><key>IsUITestBundle</key><true/>
-            <key>TestHostPath</key><string>__TESTROOT__/Debug/UITests-Runner.app</string></dict>
+            <key>TestHostPath</key><string>__TESTROOT__/Debug/UITests-Runner.app</string>
+            <key>UITargetAppPath</key><string>__TESTROOT__/Debug/App.app</string></dict>
             </dict></plist>
             """
         try? FileManager.default.createDirectory(at: productsDirectory, withIntermediateDirectories: true)
@@ -939,7 +958,7 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
     }
 
     @Test func stopsTheAppLeftRunningWhenTheJobIsCancelledDuringTheTests() throws {
-        let cancelJob = CancelOnTestRun()
+        let cancelJob = DeferredAction()
         let harness = try Harness { arguments, paths in
             if isBuildForTesting(arguments) { paths.writeXctestrun(platform: .macos) }
             if arguments.first == "test-without-building" { cancelJob.run() }
@@ -1149,7 +1168,7 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
     }
 
     @Test func cancelDuringTheRerunEndsCancelledWithTheFirstRunsResults() throws {
-        let cancelJob = CancelOnTestRun()
+        let cancelJob = DeferredAction()
         let harness = try makeHarness(failures: [("testA", screenLookupMessage)]) { testRunNumber, _ in
             if testRunNumber == 2 { cancelJob.run() }
         }
@@ -1196,5 +1215,198 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
         _ = harness.runner.run(id)
 
         #expect(testRunCalls(harness).count == 1)
+    }
+}
+
+// MARK: - Temporary files
+
+@Suite struct TemporaryFolderRunTests {
+    private let buildEnvironment = TemporaryFolder.build.environment
+    private let desktopEnvironment = TemporaryFolder.desktop.environment
+
+    private func makeHarness(
+        platform: Platform = .macos,
+        duringTestRun: @escaping @Sendable (_ harnessPaths: HarnessPaths) -> Void = { _ in }
+    ) throws -> Harness {
+        try Harness(appendBehavior: { arguments, paths in
+            if isBuildForTesting(arguments) { paths.writeXctestrun(platform: platform) }
+            if arguments.first == "test-without-building" { duringTestRun(paths) }
+            return 0
+        })
+    }
+
+    private func testRunCalls(_ harness: Harness) -> [ToolCall] {
+        harness.tools.calls(startingWith: "test-without-building")
+    }
+
+    @Test func theSuffixIsPassedToTheTestProcessesToo() {
+        #expect(desktopEnvironment == [
+            "DIRHELPER_USER_DIR_SUFFIX": "mn-d",
+            "TEST_RUNNER_DIRHELPER_USER_DIR_SUFFIX": "mn-d",
+        ])
+    }
+
+    @Test func aMacOSRunBuildsWithTheBuildFolderAndTestsWithTheDesktopFolder() throws {
+        let harness = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+
+        #expect(harness.runner.run(try harness.submit(action: .test, kind: .unit)) == 0)
+
+        #expect(harness.tools.calls(startingWith: "build-for-testing").map(\.environment) == [buildEnvironment])
+        #expect(testRunCalls(harness).map(\.environment) == [desktopEnvironment, desktopEnvironment])
+    }
+
+    @Test func anIOSRunOnlyBuildsWithATemporaryFolder() throws {
+        let harness = try makeHarness(platform: .iosSimulator)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+
+        #expect(harness.runner.run(try harness.submit(action: .test, platform: .iosSimulator, kind: .unit)) == 0)
+
+        #expect(harness.tools.calls(startingWith: "build-for-testing").map(\.environment) == [buildEnvironment])
+        #expect(testRunCalls(harness).map(\.environment) == [[:], [:]])
+    }
+
+    @Test func aPackageRunUsesTheBuildFolder() throws {
+        let harness = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        try harness.addPackageManifest()
+
+        _ = harness.runner.run(try harness.submit(action: .test, kind: .package))
+
+        #expect(harness.tools.calls(startingWith: "swift").map(\.environment) == [buildEnvironment])
+    }
+
+    @Test func theFolderIsEmptiedBeforeAndAfterTheTests() throws {
+        let observations = Observations()
+        let harness = try makeHarness(duringTestRun: { paths in
+            let folder = paths.userTemporaryDirectory.appending(path: "mn-d")
+            observations.note("left over: \(FileManager.default.fileExists(atPath: folder.appending(path: "leftover").path))")
+            try? Data().write(to: folder.appending(path: "written-by-tests"))
+        })
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let folder = harness.paths.userTemporaryDirectory.appending(path: "mn-d")
+        try FileManager.default.createDirectory(at: folder.appending(path: "leftover"), withIntermediateDirectories: true)
+
+        _ = harness.runner.run(try harness.submit(action: .test, kind: .unit))
+
+        #expect(observations.facts.first == "left over: false")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [".trash"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.appending(path: ".trash").path) == [])
+    }
+
+    @Test func aFolderThatCannotBeEmptiedDoesNotChangeTheOutcome() throws {
+        let harness = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        try FileManager.default.createDirectory(at: harness.paths.userTemporaryDirectory, withIntermediateDirectories: true)
+        try Data().write(to: harness.paths.userTemporaryDirectory.appending(path: "mn-d"))
+        let id = try harness.submit(action: .test, kind: .unit)
+
+        #expect(harness.runner.run(id) == 0)
+
+        #expect(try harness.status(of: id).outcome == .passed)
+        #expect(try harness.log(of: id).contains("Could not empty the temporary folder mn-d"))
+    }
+
+    @Test(arguments: [(Platform.macos, TestKind.unit), (.iosSimulator, .ui)])
+    func testsThatRunInPlaceUseTheWorkspacesDerivedData(platform: Platform, kind: TestKind) throws {
+        let harness = try makeHarness(platform: platform)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+
+        _ = harness.runner.run(try harness.submit(action: .test, platform: platform, kind: kind))
+
+        let expected = harness.layout.derivedDataDirectory.path(percentEncoded: false)
+        #expect(testRunCalls(harness).map { argument(after: "-derivedDataPath", in: $0.arguments) } == [expected, expected])
+    }
+
+    @Test func aMacUIRunKeepsDerivedDataInItsStageAndGivesTheAppTheDesktopFolder() throws {
+        let harness = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+
+        _ = harness.runner.run(try harness.submit(action: .test, kind: .ui))
+
+        let stage = harness.paths.stageRoot.appending(path: harness.workspaceID.rawValue, directoryHint: .isDirectory)
+        let expected = stage.appending(path: "DerivedData", directoryHint: .isDirectory).path(percentEncoded: false)
+        #expect(testRunCalls(harness).map { argument(after: "-derivedDataPath", in: $0.arguments) } == [expected, expected])
+        let testRun = try String(contentsOf: stage.appending(path: "Fixture_macosx27.2-arm64.xctestrun"), encoding: .utf8)
+        #expect(testRun.contains("<key>DIRHELPER_USER_DIR_SUFFIX</key>"))
+        #expect(testRun.contains("<string>mn-d</string>"))
+    }
+}
+
+// MARK: - Old test files
+
+@Suite struct TestFileCleanupInJobTests {
+    enum Ending { case passed, failed, cancelled }
+
+    private func makeHarness(
+        testExitStatus: Int32 = 0, onTestRun: DeferredAction = DeferredAction(), onTimeRead: DeferredAction = DeferredAction(),
+        platform: Platform = .macos
+    ) throws -> Harness {
+        try Harness(
+            appendBehavior: { arguments, paths in
+                if isBuildForTesting(arguments) { paths.writeXctestrun(platform: platform) }
+                guard arguments.first == "test-without-building" else { return 0 }
+                onTestRun.run()
+                return testExitStatus
+            },
+            now: {
+                onTimeRead.run()
+                return Date()
+            })
+    }
+
+    @Test(arguments: [(TestKind.ui, Ending.passed), (.all, .failed), (.ui, .cancelled)])
+    func aMacUIJobCleansAfterItsProcessesStoppedAndWhileItHoldsTheDesktop(kind: TestKind, ending: Ending) throws {
+        let onTestRun = DeferredAction()
+        let onTimeRead = DeferredAction()
+        let harness = try makeHarness(
+            testExitStatus: ending == .failed ? 65 : 0, onTestRun: onTestRun, onTimeRead: onTimeRead)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let paths = harness.paths
+        try addOldTestFile(to: paths)
+        let inStage = paths.stageRoot.appending(path: "\(harness.workspaceID)/Debug/Fixture.app/Contents/MacOS/Fixture")
+        harness.desktop.setProcesses([RunningProcess(name: "Fixture", pid: 22469, executablePath: inStage.path)])
+        let id = try harness.submit(action: .test, kind: kind)
+        if ending == .cancelled { onTestRun.action = { try? harness.store.requestCancel(id) } }
+        let observations = Observations()
+        onTimeRead.action = { [events = harness.events, locks = harness.locks] in
+            guard !paths.existsInHome(oldTestFilePath), LockAcquisition.isHeld(locks.lock(for: .macDesktop)) else { return }
+            observations.note(events.events.contains("quit 22469") ? "after the app stopped" : "too early")
+        }
+
+        _ = harness.runner.run(id)
+
+        let expectedOutcomes: [Ending: JobOutcome] = [.passed: .passed, .failed: .testsFailed, .cancelled: .cancelled]
+        #expect(try harness.status(of: id).outcome == expectedOutcomes[ending])
+        #expect(observations.facts.first == "after the app stopped")
+        #expect(try harness.log(of: id).contains("[mac-run] Deleted from ~/Library/Containers/"))
+        #expect(try String(contentsOf: paths.gcLogFile, encoding: .utf8).contains("rule=test-file-cleanup"))
+    }
+
+    @Test(arguments: [(Platform.macos, TestKind.unit), (.macos, .package), (.iosSimulator, .ui)])
+    func otherJobsDeleteNothing(platform: Platform, kind: TestKind) throws {
+        let harness = try makeHarness(platform: platform)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        try addOldTestFile(to: harness.paths)
+        if kind == .package { try harness.addPackageManifest() }
+
+        _ = harness.runner.run(try harness.submit(action: .test, platform: platform, kind: kind))
+
+        #expect(harness.paths.existsInHome(oldTestFilePath))
+    }
+
+    @Test func aFolderThatCannotBeCleanedDoesNotChangeTheOutcome() throws {
+        let harness = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        try addOldTestFile(to: harness.paths)
+        // A file where the folder's trash belongs stops every deletion in that folder.
+        let folder = harness.paths.homeDirectory.appending(path: oldTestFilePath).deletingLastPathComponent()
+        try Data().write(to: folder.appending(path: ".trash"))
+        let id = try harness.submit(action: .test, kind: .ui)
+
+        #expect(harness.runner.run(id) == 0)
+
+        #expect(try harness.status(of: id).outcome == .passed)
+        #expect(try harness.log(of: id).contains("Could not clean ~/Library/Containers/"))
     }
 }

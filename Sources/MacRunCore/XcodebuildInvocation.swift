@@ -69,11 +69,16 @@ public enum XcodebuildInvocation {
             + debugInfoOverrides(for: context.platform)
     }
 
-    public static func enumerateTests(xctestrun: URL, destination: String, outputFile: URL) -> [String] {
+    /// Without `-derivedDataPath` every `test-without-building` run adds a folder to
+    /// `~/Library/Developer/Xcode/DerivedData`.
+    public static func enumerateTests(
+        xctestrun: URL, destination: String, derivedDataDirectory: URL, outputFile: URL
+    ) -> [String] {
         [
             "test-without-building",
             "-xctestrun", xctestrun.path(percentEncoded: false),
             "-destination", destination,
+            "-derivedDataPath", derivedDataDirectory.path(percentEncoded: false),
             "-enumerate-tests",
             "-test-enumeration-style", "flat",
             "-test-enumeration-format", "json",
@@ -82,13 +87,14 @@ public enum XcodebuildInvocation {
     }
 
     public static func testWithoutBuilding(
-        xctestrun: URL, destination: String, resultBundle: URL,
+        xctestrun: URL, destination: String, derivedDataDirectory: URL, resultBundle: URL,
         onlyTesting: [String], skipTesting: [String], isSerial: Bool, testTimeoutSeconds: Int?
     ) -> [String] {
         let base = [
             "test-without-building",
             "-xctestrun", xctestrun.path(percentEncoded: false),
             "-destination", destination,
+            "-derivedDataPath", derivedDataDirectory.path(percentEncoded: false),
             "-resultBundlePath", resultBundle.path(percentEncoded: false),
             // On failure xcodebuild otherwise runs `simctl diagnose` / `log collect`, which stalls for
             // up to 10 minutes for a non-admin user.

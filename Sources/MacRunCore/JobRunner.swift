@@ -15,6 +15,7 @@ protocol ToolRunning: Sendable {
         _ arguments: [String],
         currentDirectory: URL?,
         logFile: URL,
+        additionalEnvironment: [String: String],
         onLaunch: (@Sendable (Int32) -> Void)?
     ) throws -> Int32
 }
@@ -54,10 +55,12 @@ struct SystemTools: ToolRunning {
         _ arguments: [String],
         currentDirectory: URL?,
         logFile: URL,
+        additionalEnvironment: [String: String],
         onLaunch: (@Sendable (Int32) -> Void)?
     ) throws -> Int32 {
         try ProcessRunner.runAppendingOutput(
-            executablePath, arguments, currentDirectory: currentDirectory, logFile: logFile, onLaunch: onLaunch)
+            executablePath, arguments, currentDirectory: currentDirectory, logFile: logFile,
+            additionalEnvironment: additionalEnvironment, onLaunch: onLaunch)
     }
 }
 
@@ -281,6 +284,8 @@ final class JobExecution {
 
     private var lastWaitingMessage: String?
     private var lastWaitingLogDate: Date?
+    /// The temp folder of the tools run now; nil outside the locks that give the job one.
+    var temporaryFolder: TemporaryFolder?
 
     init(id: JobID, request: JobRequest, workspaceID: WorkspaceID, runner: JobRunner) {
         self.id = id
@@ -464,6 +469,7 @@ final class JobExecution {
             arguments,
             currentDirectory: directory,
             logFile: store.files(for: id).log,
+            additionalEnvironment: temporaryFolder?.environment ?? [:],
             onLaunch: { [termination] in termination.childDidLaunch(processID: $0) }
         )
         termination.childDidExit()
@@ -473,7 +479,9 @@ final class JobExecution {
 
     /// Returns standard output of a tool that must succeed.
     func captureOutput(_ executablePath: String, _ arguments: [String], in directory: URL? = nil) throws -> Data {
-        let output = try tools.run(executablePath, arguments, currentDirectory: directory)
+        let output = try tools.run(
+            executablePath, arguments, currentDirectory: directory, timeoutSeconds: nil,
+            additionalEnvironment: temporaryFolder?.environment ?? [:])
         guard output.exitStatus == 0 else {
             throw JobRunnerError.toolFailed(
                 command: ([URL(filePath: executablePath).lastPathComponent] + arguments.prefix(2)).joined(separator: " "),

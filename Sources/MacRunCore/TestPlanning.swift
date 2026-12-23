@@ -34,6 +34,8 @@ public enum TestPlanningError: Error, Equatable, CustomStringConvertible {
 public enum TestPlanning {
     private static let xctestrunMetadataKey = "__xctestrun_metadata__"
     private static let testRootMarker = "__TESTROOT__/"
+    private static let testConfigurationsKey = "TestConfigurations"
+    private static let testTargetsKey = "TestTargets"
 
     /// The .xctestrun in `productsDirectory` for the platform (file name contains "_macosx" for macos,
     /// "_iphonesimulator" for ios-sim) modified at or after `modifiedSince`.
@@ -64,30 +66,25 @@ public enum TestPlanning {
     /// Reads format version 1 (one dictionary per target at the top level, which is what a scheme without
     /// test plans produces) and format version 2 (`TestConfigurations` containing `TestTargets`).
     public static func testTargets(fromXctestrun data: Data) throws -> [TestTargetInfo] {
-        let plist: Any
-        do {
-            plist = try PropertyListSerialization.propertyList(from: data, format: nil)
-        } catch {
-            throw TestPlanningError.unreadable("xctestrun is not a property list: \(error.localizedDescription)")
-        }
-        guard let root = plist as? [String: Any] else {
-            throw TestPlanningError.unreadable("xctestrun root is not a dictionary")
-        }
-
-        let targetDictionaries: [[String: Any]]
-        if let configurations = root["TestConfigurations"] as? [[String: Any]] {
-            targetDictionaries = configurations.flatMap { $0["TestTargets"] as? [[String: Any]] ?? [] }
-        } else {
-            targetDictionaries = root
-                .filter { $0.key != xctestrunMetadataKey }
-                .compactMap { $0.value as? [String: Any] }
-        }
-
+        let targetDictionaries = targetDictionaries(in: try readXctestrunRoot(data))
         let targets = targetDictionaries.compactMap(makeTargetInfo)
         guard !targets.isEmpty else {
             throw TestPlanningError.unreadable("xctestrun lists no test targets")
         }
         return uniqueTargetsSortedByName(targets)
+    }
+
+    /// The file with `variables` added to the environment of the app under test of every UI test target.
+    static func addingUITargetAppEnvironment(_ variables: [String: String], to xctestrun: Data) throws -> Data {
+        let root = try updatingTargetDictionaries(in: readXctestrunRoot(xctestrun)) { target in
+            guard target["UITargetAppPath"] != nil else { return target }
+            let environmentKey = "UITargetAppEnvironmentVariables"
+            let environment = target[environmentKey] as? [String: Any] ?? [:]
+            var target = target
+            target[environmentKey] = environment.merging(variables) { _, added in added }
+            return target
+        }
+        return try PropertyListSerialization.data(fromPropertyList: root, format: .xml, options: 0)
     }
 
     /// The folders of the products directory that the .xctestrun refers to: the first path component after
@@ -166,6 +163,48 @@ public enum TestPlanning {
         case .iosSimulator: true
         case .macos: kind == .ui || kind == .all
         }
+    }
+
+    private static func readXctestrunRoot(_ data: Data) throws -> [String: Any] {
+        let plist: Any
+        do {
+            plist = try PropertyListSerialization.propertyList(from: data, format: nil)
+        } catch {
+            throw TestPlanningError.unreadable("xctestrun is not a property list: \(error.localizedDescription)")
+        }
+        guard let root = plist as? [String: Any] else {
+            throw TestPlanningError.unreadable("xctestrun root is not a dictionary")
+        }
+        return root
+    }
+
+    private static func targetDictionaries(in root: [String: Any]) -> [[String: Any]] {
+        if let configurations = root[testConfigurationsKey] as? [[String: Any]] {
+            return configurations.flatMap { $0[testTargetsKey] as? [[String: Any]] ?? [] }
+        }
+        return root
+            .filter { $0.key != xctestrunMetadataKey }
+            .compactMap { $0.value as? [String: Any] }
+    }
+
+    /// `root` with every dictionary that `targetDictionaries(in:)` reads replaced by `update` of it.
+    private static func updatingTargetDictionaries(
+        in root: [String: Any], _ update: ([String: Any]) -> [String: Any]
+    ) -> [String: Any] {
+        var updatedRoot = root
+        if let configurations = root[testConfigurationsKey] as? [[String: Any]] {
+            updatedRoot[testConfigurationsKey] = configurations.map { configuration in
+                guard let targets = configuration[testTargetsKey] as? [[String: Any]] else { return configuration }
+                var configuration = configuration
+                configuration[testTargetsKey] = targets.map(update)
+                return configuration
+            }
+        } else {
+            for (key, value) in root where key != xctestrunMetadataKey {
+                if let target = value as? [String: Any] { updatedRoot[key] = update(target) }
+            }
+        }
+        return updatedRoot
     }
 
     private static func collectStrings(in value: Any) -> [String] {

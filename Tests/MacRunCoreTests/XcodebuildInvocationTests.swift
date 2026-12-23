@@ -66,23 +66,25 @@ import Testing
 
     @Test func enumeratesTestsFromXctestrun() {
         let arguments = XcodebuildInvocation.enumerateTests(
-            xctestrun: URL(filePath: "/job/App.xctestrun"), destination: "id=U", outputFile: URL(filePath: "/job/tests.json"))
+            xctestrun: URL(filePath: "/job/App.xctestrun"), destination: "id=U",
+            derivedDataDirectory: URL(filePath: "/job/dd"), outputFile: URL(filePath: "/job/tests.json"))
 
         #expect(arguments == [
             "test-without-building", "-xctestrun", "/job/App.xctestrun", "-destination", "id=U",
-            "-enumerate-tests", "-test-enumeration-style", "flat", "-test-enumeration-format", "json",
+            "-derivedDataPath", "/job/dd", "-enumerate-tests", "-test-enumeration-style", "flat", "-test-enumeration-format", "json",
             "-test-enumeration-output-path", "/job/tests.json",
         ])
     }
 
     @Test func runsTestsSeriallyWithOnlyAndSkipFilters() {
         let arguments = XcodebuildInvocation.testWithoutBuilding(
-            xctestrun: URL(filePath: "/job/App.xctestrun"), destination: "id=U", resultBundle: resultBundle,
+            xctestrun: URL(filePath: "/job/App.xctestrun"), destination: "id=U",
+            derivedDataDirectory: URL(filePath: "/job/dd"), resultBundle: resultBundle,
             onlyTesting: ["T/A", "T/B"], skipTesting: ["T/C"], isSerial: true, testTimeoutSeconds: nil)
 
         #expect(arguments == [
             "test-without-building", "-xctestrun", "/job/App.xctestrun", "-destination", "id=U",
-            "-resultBundlePath", "/job/build.xcresult", "-collect-test-diagnostics", "never",
+            "-derivedDataPath", "/job/dd", "-resultBundlePath", "/job/build.xcresult", "-collect-test-diagnostics", "never",
             "-only-testing:T/A", "-only-testing:T/B", "-skip-testing:T/C",
             "-parallel-testing-enabled", "NO",
         ])
@@ -90,19 +92,21 @@ import Testing
 
     @Test func runsTestsInParallelWithoutFilters() {
         let arguments = XcodebuildInvocation.testWithoutBuilding(
-            xctestrun: URL(filePath: "/job/App.xctestrun"), destination: "id=U", resultBundle: resultBundle,
+            xctestrun: URL(filePath: "/job/App.xctestrun"), destination: "id=U",
+            derivedDataDirectory: URL(filePath: "/job/dd"), resultBundle: resultBundle,
             onlyTesting: [], skipTesting: [], isSerial: false, testTimeoutSeconds: nil)
 
         #expect(arguments == [
             "test-without-building", "-xctestrun", "/job/App.xctestrun", "-destination", "id=U",
-            "-resultBundlePath", "/job/build.xcresult", "-collect-test-diagnostics", "never",
+            "-derivedDataPath", "/job/dd", "-resultBundlePath", "/job/build.xcresult", "-collect-test-diagnostics", "never",
         ])
     }
 
     @Test(arguments: [300, 45])
     func addsTheTestTimeoutFlagsWhenALimitIsGiven(limitSeconds: Int) {
         let arguments = XcodebuildInvocation.testWithoutBuilding(
-            xctestrun: URL(filePath: "/job/App.xctestrun"), destination: "id=U", resultBundle: resultBundle,
+            xctestrun: URL(filePath: "/job/App.xctestrun"), destination: "id=U",
+            derivedDataDirectory: URL(filePath: "/job/dd"), resultBundle: resultBundle,
             onlyTesting: [], skipTesting: [], isSerial: true, testTimeoutSeconds: limitSeconds)
 
         #expect(arguments.suffix(6) == [

@@ -257,7 +257,7 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
     /// Only the driver's `xcodebuild` is started this way; it reports no pid, so nothing can signal it.
     func runAppendingOutput(
         _ executablePath: String, _ arguments: [String], currentDirectory: URL?, logFile: URL,
-        onLaunch: (@Sendable (Int32) -> Void)?
+        additionalEnvironment: [String: String], onLaunch: (@Sendable (Int32) -> Void)?
     ) throws -> Int32 {
         guard URL(filePath: executablePath).lastPathComponent == "xcodebuild" else {
             Issue.record("A session appended the output of \(executablePath) to a log")
@@ -265,7 +265,9 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
         }
         let behavior = stateLock.withLock {
             recordedCalls.append(
-                RecordedToolCall(executable: executablePath, arguments: arguments, timeoutSeconds: nil, environment: [:]))
+                RecordedToolCall(
+                    executable: executablePath, arguments: arguments, timeoutSeconds: nil,
+                    environment: additionalEnvironment))
             eventLog?.append("xcodebuild")
             return xcodebuildBehavior
         }
@@ -435,11 +437,16 @@ final class SessionTestEnvironment: @unchecked Sendable {
     func makeKeeper(
         isTerminationRequested: @escaping @Sendable () -> Bool = { false },
         actionLockWaitSeconds: TimeInterval = 0.2,
-        onSleep: @escaping @Sendable () -> Void = {}
+        onSleep: @escaping @Sendable () -> Void = {},
+        onTimeRead: @escaping @Sendable () -> Void = {}
     ) -> SessionKeeper {
         let clock = clock
         return SessionKeeper(
-            paths: paths, now: { clock.now },
+            paths: paths,
+            now: {
+                onTimeRead()
+                return clock.now
+            },
             sleep: { seconds in
                 clock.advance(by: seconds)
                 onSleep()
