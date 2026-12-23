@@ -37,9 +37,8 @@ final class XCTestDriverRun: @unchecked Sendable {
     }
 }
 
-/// Edits `.xctestrun` files. The one of a session is the build's template with the session's folder and time limit
-/// added; it sits in the copied products folder, so `xcodebuild` resolves the template's `__TESTROOT__` to that
-/// folder itself.
+/// The `.xctestrun` of one session: the build's template with the session's folder and time limit added. It sits
+/// in the copied products folder, so `xcodebuild` resolves the template's `__TESTROOT__` to that folder itself.
 enum XCTestRunFile {
     static let fileName = "MacNodeXCDriver.xctestrun"
     private static let environmentKey = "TestingEnvironmentVariables"
@@ -69,34 +68,6 @@ enum XCTestRunFile {
             throw CommandLineError.internalFailure("The XCTest driver's .xctestrun has no test target with \(environmentKey)")
         }
         return try PropertyListSerialization.data(fromPropertyList: written, format: .xml, options: 0)
-    }
-
-    /// The file with `variables` added to the environment of the app under test of every UI test target. Reads
-    /// both format versions (see `TestPlanning.testTargets`).
-    static func addingUITargetAppEnvironment(_ variables: [String: String], to xctestrun: Data) throws -> Data {
-        guard var root = try PropertyListSerialization.propertyList(from: xctestrun, format: nil) as? [String: Any]
-        else {
-            throw CommandLineError.internalFailure("The .xctestrun is not a property list dictionary")
-        }
-        func addingVariables(to target: [String: Any]) -> [String: Any] {
-            guard target["UITargetAppPath"] != nil else { return target }
-            let environmentKey = "UITargetAppEnvironmentVariables"
-            let environment = target[environmentKey] as? [String: Any] ?? [:]
-            var target = target
-            target[environmentKey] = environment.merging(variables) { _, added in added }
-            return target
-        }
-        if let configurations = root["TestConfigurations"] as? [[String: Any]] {
-            root["TestConfigurations"] = configurations.map { configuration in
-                var configuration = configuration
-                let targets = configuration["TestTargets"] as? [[String: Any]] ?? []
-                configuration["TestTargets"] = targets.map(addingVariables)
-                return configuration
-            }
-        } else {
-            root = root.mapValues { value in (value as? [String: Any]).map(addingVariables) ?? value }
-        }
-        return try PropertyListSerialization.data(fromPropertyList: root, format: .xml, options: 0)
     }
 }
 

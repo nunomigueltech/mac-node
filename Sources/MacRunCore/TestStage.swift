@@ -130,7 +130,7 @@ extension JobExecution {
     /// XCUITest starts the app under test through LaunchServices, so it does not inherit `xcodebuild`'s
     /// environment. A sandboxed app ignores the variable.
     private func giveAppsUnderTestTheTemporaryFolder(in xctestrun: URL) throws {
-        let edited = try XCTestRunFile.addingUITargetAppEnvironment(
+        let edited = try TestPlanning.addingUITargetAppEnvironment(
             [TemporaryFolder.suffixVariable: TemporaryFolder.desktop.rawValue], to: Data(contentsOf: xctestrun))
         try edited.write(to: xctestrun, options: .atomic)
     }

@@ -285,7 +285,7 @@ final class JobExecution {
     private var lastWaitingMessage: String?
     private var lastWaitingLogDate: Date?
     /// The temp folder of the tools run now; nil outside the locks that give the job one.
-    private var temporaryFolder: TemporaryFolder?
+    var temporaryFolder: TemporaryFolder?
 
     init(id: JobID, request: JobRequest, workspaceID: WorkspaceID, runner: JobRunner) {
         self.id = id
@@ -456,27 +456,6 @@ final class JobExecution {
     func throwIfInterrupted() throws {
         if store.isCancelRequested(id) { throw JobInterruption.cancelled }
         if termination.wasRequested { throw JobInterruption.terminatedBySignal }
-    }
-
-    // MARK: - Temporary files
-
-    /// Empties the folder and makes the tools run from now on write to it. Only with the folder's lock held.
-    func claimTemporaryFolder(_ folder: TemporaryFolder) {
-        temporaryFolder = folder
-        emptyTemporaryFolder()
-    }
-
-    /// Empties the claimed folder, before its lock is released.
-    func releaseTemporaryFolder() {
-        emptyTemporaryFolder()
-        temporaryFolder = nil
-    }
-
-    private func emptyTemporaryFolder() {
-        guard let temporaryFolder else { return }
-        attempt("empty the temporary folder \(temporaryFolder.rawValue)") {
-            try temporaryFolder.empty(in: paths.userTemporaryDirectory)
-        }
     }
 
     // MARK: - Running tools

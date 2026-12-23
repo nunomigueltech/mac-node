@@ -29,3 +29,26 @@ enum TemporaryFolder: String {
         try ConfinedDeletion(folder: rawValue, below: userTemporaryDirectory).deleteContentsOfRoot()
     }
 }
+
+// MARK: - In a job
+
+extension JobExecution {
+    /// Empties the folder and makes the tools run from now on write to it. Only with the folder's lock held.
+    func claimTemporaryFolder(_ folder: TemporaryFolder) {
+        temporaryFolder = folder
+        emptyTemporaryFolder()
+    }
+
+    /// Empties the claimed folder, before its lock is released.
+    func releaseTemporaryFolder() {
+        emptyTemporaryFolder()
+        temporaryFolder = nil
+    }
+
+    private func emptyTemporaryFolder() {
+        guard let temporaryFolder else { return }
+        attempt("empty the temporary folder \(temporaryFolder.rawValue)") {
+            try temporaryFolder.empty(in: paths.userTemporaryDirectory)
+        }
+    }
+}
