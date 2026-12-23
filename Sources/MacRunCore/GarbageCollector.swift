@@ -284,7 +284,7 @@ public struct GarbageCollector: Sendable {
         }
     }
 
-    /// Holds the workspace's job lock (or the build lock for the package wipe) for the whole deletion. A stage
+    /// Holds the action's lock, if `lockToHold` names one, for the whole deletion. A stage
     /// action deletes in the stage root, old test files in their own folder, everything else in the mac-test root.
     private func performDeletion(
         _ action: PlannedAction, macTestDeletion: ConfinedDeletion, stageDeletion: ConfinedDeletion?
@@ -324,7 +324,11 @@ public struct GarbageCollector: Sendable {
             return LockTable(paths: paths).lock(for: .build)
         case .stageOfRemovedWorkspace, .staleStage:
             return LockTable(paths: paths).workspaceLock(workspaceID: action.path)
-        case .oldRecords, .sessionStageOfEndedSession, .oldTestFiles:
+        case .oldTestFiles:
+            // A running macOS test may have just created files that look old: a copy keeps its source's modification
+            // time, and writing deep inside a folder does not change the folder's.
+            return LockTable(paths: paths).lock(for: .macDesktop)
+        case .oldRecords, .sessionStageOfEndedSession:
             return nil
         }
     }

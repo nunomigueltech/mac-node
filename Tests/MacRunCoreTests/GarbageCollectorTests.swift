@@ -817,6 +817,21 @@ private func testFileActions(_ report: GarbageCollectionReport) -> [PlannedActio
         #expect(report.freeBytesAfter == report.freeBytesBefore + buildVolumeBytes)
     }
 
+    @Test func areLeftAloneWhileAMacOSTestHoldsTheDesktop() throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        try fixture.addStagedApp("Fixture", bundleID: "dev.macnode.fixture")
+        try fixture.addHomeFile("\(appTmp)/old", modifiedDaysAgo: 2)
+        let desktopLock = try fixture.hold(fixture.locks.lock(for: .macDesktop))
+        defer { desktopLock.release() }
+
+        let report = try fixture.runGC()
+
+        #expect(testFileActions(report).map(\.decision) == [.skip])
+        #expect(testFileActions(report).map(\.reason) == ["mac-desktop is in use"])
+        #expect(fixture.existsInHome("\(appTmp)/old"))
+    }
+
     @Test(arguments: ["..", ".", "../Preferences", "a/b", "", "has space"])
     func ignoresAHostileBundleID(bundleID: String) throws {
         let fixture = try CollectorFixture()
