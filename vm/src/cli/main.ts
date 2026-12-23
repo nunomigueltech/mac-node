@@ -17,6 +17,7 @@ import {
 } from "../core/jobs.ts";
 import {
   isTerminalState,
+  jobCallMarginSeconds,
   type DoctorCheck,
   type DrainResult,
   type JobOutcome,
@@ -60,11 +61,11 @@ const exitCodeUsage = 64;
 const exitCodeInvalidInput = 65;
 const exitCodeBusy = 3;
 const exitCodeUnreachable = 4;
+const exitCodeJobStillRunning = 6;
 const exitCodeInternal = 70;
 const exitCodeInterrupted = 130;
 
 const startDeadlineMs = 120_000;
-const pollDeadlineMs = 45_000;
 const pollWaitSeconds = 30;
 const resultsDeadlineMs = 120_000;
 const cancelDeadlineMs = 30_000;
@@ -81,7 +82,7 @@ const platforms = ["macos", "ios-sim"] as const;
 const testKinds = ["package", "unit", "ui", "all"] as const;
 const usage = `Usage:
   mac-test status
-  mac-test wait <job-id>
+  mac-test wait <job-id> [--timeout SECONDS]
   mac-test wait-session <session-id> [--timeout SECONDS]
   mac-test build <path> --platform macos|ios-sim [--scheme S] [--device D] [--clean]
   mac-test test <path> --kind package|unit|ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]... [--test-timeout SECONDS] [--clean]
@@ -95,22 +96,22 @@ const usage = `Usage:
 --clean (build and test): remove this workspace's DerivedData on the Mac before the job builds, for when stale build products break a build; it forces a full rebuild, so do not use it routinely.
 --test-timeout (ui and all): time limit of each UI test in seconds, 1 to 600, default 300; a test that runs longer fails by name.
 
-wait follows a job that mac_build or mac_test started until it ends, then prints the results like test does and exits with the same code. Run it as a background command with a timeout of at least 90 minutes (5400000 ms), because a job can wait 60 minutes for the Mac and then run, or your harness stops it at 30 minutes; do not poll mac_job from the conversation. Ctrl-C or killing it leaves the job running; it exits 4 after 10 minutes without the Mac.
+wait follows a job that mac_build or mac_test started until it ends, then prints the results like test does and exits with the same code. A subagent's prompt cache expires after 5 minutes: if you are a subagent (started by another agent with its Agent tool), run "mac-test wait <job-id> --timeout 270" in the foreground with a command timeout of 330000 ms; on exit 6 run it again at once, until it exits with another code. Otherwise run "mac-test wait <job-id>" once as a background command, with a timeout of at least 90 minutes (5400000 ms), because a job can wait 60 minutes for the Mac and then run; do not poll mac_job from the conversation. --timeout: 1 to 7200 seconds, no limit by default; it exits 6 when the job has not ended by then. Ctrl-C or killing it leaves the job running; it exits 4 after 10 minutes without the Mac, or at the timeout when the Mac is then unreachable.
 
-wait-session waits until a UI session that waits in line for its resource is active, and keeps its place meanwhile: a waiting session gives up its place after 120 s without a call, and wait-session asks about it every 30 s. Run it as a background command with a timeout of at least 65 minutes (3900000 ms), or your harness stops it at 30 minutes. --timeout: 1 to 7200 seconds, default 3600. It exits 0 when the session is active, 70 when it ended, 3 when still not active at the timeout, 4 when the Mac was unreachable at the last check, 130 when interrupted.
+wait-session waits until a UI session that waits in line for its resource is active, and keeps its place meanwhile: a waiting session gives up its place 120 s after the last poll, and wait-session asks about it at least every 30 s. If you are a subagent (started by another agent with its Agent tool), run "mac-test wait-session <session-id> --timeout 270" in the foreground with a command timeout of 330000 ms; on exit 3 run it again at once, until it exits with another code. Otherwise run "mac-test wait-session <session-id>" once as a background command, with a timeout of at least 65 minutes (3900000 ms). --timeout: 1 to 7200 seconds, default 3600. It exits 0 when the session is active, 70 when it ended, 3 when still not active at the timeout, 4 when the Mac was unreachable at the last check, 130 when interrupted.
 
 gc deletes old workspaces, results and build folders on the Mac; --dry-run lists what it would do. drain stops new jobs and waits until the Mac can be updated or restarted; drain --resume accepts jobs again. reap ends sessions whose keeper died and removes stale simulator copies. doctor checks the VM and the Mac and prints a fix for each problem.
 
 Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait limit, 4 Mac unreachable,
-5 cancelled, 64 usage error, 65 invalid input, 70 error, 130 interrupted.`;
+5 cancelled, 6 job still running (wait --timeout), 64 usage error, 65 invalid input, 70 error, 130 interrupted.`;
 
 class UsageError extends Error {}
 
 type Command =
   | { name: "help" }
   | { name: "status" }
-  | { name: "wait"; jobId: string }
-  | { name: "wait-session"; sessionId: string; timeoutSeconds: number }
+  | { name: "wait"; jobId: string; timeoutSeconds?: number }
+  | { name: "wait-session"; sessionId: string; timeoutSeconds?: number }
   | { name: "gc"; request: CleanupRequest }
   | { name: "drain"; isResume: boolean }
   | { name: "reap" }
@@ -123,6 +124,7 @@ const sharedOptions = {
   device: { type: "string" },
   clean: { type: "boolean" },
 } as const;
+const waitOptions = { timeout: { type: "string" } } as const;
 const testOptions = {
   ...sharedOptions,
   kind: { type: "string" },
@@ -155,9 +157,9 @@ function parseTestTimeoutSeconds(text: string | undefined): number | undefined {
   return seconds;
 }
 
-function parseWaitTimeoutSeconds(text: string | undefined): number {
+function parseWaitTimeoutSeconds(text: string | undefined): number | undefined {
   if (text === undefined) {
-    return defaultWaitTimeoutSeconds;
+    return undefined;
   }
   const seconds = Number(text);
   if (!Number.isInteger(seconds) || seconds < 1 || seconds > maxWaitTimeoutSeconds) {
@@ -175,10 +177,12 @@ function parseCommand(args: string[]): Command {
     case "status":
       parseOptions(rest, {}, 0);
       return { name: "status" };
-    case "wait":
-      return { name: "wait", jobId: parseOptions(rest, {}, 1, "job-id").positionals[0] ?? "" };
+    case "wait": {
+      const { values, positionals } = parseOptions(rest, waitOptions, 1, "job-id");
+      return { name: "wait", jobId: positionals[0] ?? "", timeoutSeconds: parseWaitTimeoutSeconds(values.timeout) };
+    }
     case "wait-session": {
-      const { values, positionals } = parseOptions(rest, { timeout: { type: "string" } }, 1, "session-id");
+      const { values, positionals } = parseOptions(rest, waitOptions, 1, "session-id");
       return { name: "wait-session", sessionId: positionals[0] ?? "", timeoutSeconds: parseWaitTimeoutSeconds(values.timeout) };
     }
     case "gc": {
@@ -265,7 +269,7 @@ export async function runCli(args: string[], io: CliIo): Promise<number> {
       case "status":
         return await printStatus(io);
       case "wait":
-        return await followJobToResults(command.jobId, io, () => exitCodeInterrupted);
+        return await followJobToResults(command.jobId, io, () => exitCodeInterrupted, command.timeoutSeconds);
       case "wait-session":
         return await waitUntilSessionActive(command.sessionId, command.timeoutSeconds, io);
       case "job":
@@ -377,17 +381,20 @@ function formatBytes(bytes: number): string {
  * Asks about the session until it is active (`session --wait-seconds 30` answers as soon as its state changes).
  * On the Mac every such question counts as a poll that keeps a waiting session's place in line.
  */
-async function waitUntilSessionActive(sessionId: string, timeoutSeconds: number, io: CliIo): Promise<number> {
+async function waitUntilSessionActive(sessionId: string, requestedTimeoutSeconds: number | undefined, io: CliIo): Promise<number> {
   requireSessionId(sessionId);
+  const timeoutSeconds = requestedTimeoutSeconds ?? defaultWaitTimeoutSeconds;
+  const rerunCommand = describeWaitCommand("wait-session", sessionId, requestedTimeoutSeconds);
   let lastReport = "";
   return pollMac(
     {
       timeoutSeconds,
       pauseMs: waitSessionPauseMs,
-      rerunCommand: `mac-test wait-session ${sessionId}`,
-      timeoutMessage: `Session ${sessionId} is still not active after ${timeoutSeconds} s`,
-      check: async () => {
-        const answer = await raceInterrupt(io.node.macRun.session(sessionId, waitSessionPollSeconds), io.interrupted);
+      rerunCommand,
+      timeoutMessage: `Session ${sessionId} is still not active after ${timeoutSeconds} s; run ${rerunCommand} again`,
+      check: async (msLeft) => {
+        const waitSeconds = waitSecondsWithin(waitSessionPollSeconds, msLeft);
+        const answer = await raceInterrupt(io.node.macRun.session(sessionId, waitSeconds), io.interrupted);
         if (answer === interrupted) {
           return exitCodeInterrupted;
         }
@@ -420,7 +427,7 @@ interface MacPoll {
   /** The last line when the timeout passes while the Mac was reachable. */
   timeoutMessage: string;
   /** One look at the Mac: the exit code once the command is done, undefined to go on. */
-  check: () => Promise<number | undefined>;
+  check: (msLeft: number) => Promise<number | undefined>;
 }
 
 /** Runs `check` until it gives an exit code or the timeout passes; an unreachable Mac is retried until then. */
@@ -431,7 +438,7 @@ async function pollMac(poll: MacPoll, io: CliIo): Promise<number> {
 
   while (true) {
     try {
-      const exitCode = await poll.check();
+      const exitCode = await poll.check(deadlineMs - node.now());
       unreachableReason = undefined;
       if (exitCode !== undefined) {
         return exitCode;
@@ -459,6 +466,16 @@ async function pollMac(poll: MacPoll, io: CliIo): Promise<number> {
       return exitCodeInterrupted;
     }
   }
+}
+
+/** The wait to ask the Mac for in one poll: at most `maxSeconds`, and not past what is left of the time limit. */
+function waitSecondsWithin(maxSeconds: number, msLeft: number): number {
+  return Math.max(0, Math.min(maxSeconds, Math.floor(msLeft / 1000)));
+}
+
+function describeWaitCommand(subcommand: "wait" | "wait-session", id: string, timeoutSeconds: number | undefined): string {
+  const timeoutOption = timeoutSeconds === undefined ? "" : ` --timeout ${timeoutSeconds}`;
+  return `mac-test ${subcommand} ${id}${timeoutOption}`;
 }
 
 /** The agent's sandbox cannot open a connection to the Mac: the MCP tools open the one that mac-test reuses. */
@@ -596,14 +613,19 @@ async function runJob(request: StartJobRequest, io: CliIo): Promise<number> {
 }
 
 /** Follows the job to its end, prints its results and returns the exit code of its outcome. */
-async function followJobToResults(jobId: string, io: CliIo, onInterrupted: () => number | Promise<number>): Promise<number> {
+async function followJobToResults(
+  jobId: string,
+  io: CliIo,
+  onInterrupted: () => number | Promise<number>,
+  timeoutSeconds?: number,
+): Promise<number> {
   const { node } = io;
-  const finalJob = await followJob(jobId, io);
+  const finalJob = await followJob(jobId, io, timeoutSeconds);
   if (finalJob === interrupted) {
     return onInterrupted();
   }
-  if (finalJob === undefined) {
-    return exitCodeUnreachable;
+  if (typeof finalJob === "number") {
+    return finalJob;
   }
 
   const fetched = await fetchResults(node, jobId, { deadlineMs: node.now() + resultsDeadlineMs });
@@ -614,9 +636,16 @@ async function followJobToResults(jobId: string, io: CliIo, onInterrupted: () =>
   return exitCode;
 }
 
-/** Polls until the job ends. Returns undefined when the Mac stayed unreachable too long. */
-async function followJob(jobId: string, io: CliIo): Promise<JobResult | typeof interrupted | undefined> {
+/**
+ * Polls until the job ends. Returns an exit code instead when following stops first: the Mac stayed unreachable
+ * too long, or `timeoutSeconds` passed. The job is never cancelled here.
+ */
+async function followJob(jobId: string, io: CliIo, timeoutSeconds?: number): Promise<JobResult | typeof interrupted | number> {
   const { node } = io;
+  const deadlineMs = timeoutSeconds === undefined ? Infinity : node.now() + timeoutSeconds * 1000;
+  // The Mac waits whole seconds, so less than one left counts as passed.
+  const hasTimeoutPassed = () => deadlineMs - node.now() < 1000;
+  const rerunCommand = describeWaitCommand("wait", jobId, timeoutSeconds);
   let logOffset = 0;
   let lastProgressLine = "";
   let unreachableSinceMs: number | undefined;
@@ -632,11 +661,12 @@ async function followJob(jobId: string, io: CliIo): Promise<JobResult | typeof i
   };
 
   while (true) {
-    const pollOptions = { deadlineMs: node.now() + pollDeadlineMs, onUnreachable };
+    const waitSeconds = waitSecondsWithin(pollWaitSeconds, deadlineMs - node.now());
+    const pollOptions = { deadlineMs: node.now() + (waitSeconds + jobCallMarginSeconds) * 1000, onUnreachable };
     let job: JobResult | typeof interrupted;
     try {
       job = await raceInterrupt(
-        pollJob(node, jobId, { waitSeconds: pollWaitSeconds, logOffset, maxLogBytes: 1 }, pollOptions),
+        pollJob(node, jobId, { waitSeconds, logOffset, maxLogBytes: 1 }, pollOptions),
         io.interrupted,
       );
     } catch (error) {
@@ -644,9 +674,13 @@ async function followJob(jobId: string, io: CliIo): Promise<JobResult | typeof i
         throw error;
       }
       onUnreachable(error);
+      if (hasTimeoutPassed()) {
+        io.err(describeUnreachableAtTimeout(error.reason, rerunCommand));
+        return exitCodeUnreachable;
+      }
       if (node.now() - (unreachableSinceMs ?? node.now()) >= giveUpAfterUnreachableMs) {
         io.err(`Gave up after 10 minutes. Job ${jobId} keeps running on the Mac; check it with mac-test status.`);
-        return undefined;
+        return exitCodeUnreachable;
       }
       continue;
     }
@@ -666,6 +700,10 @@ async function followJob(jobId: string, io: CliIo): Promise<JobResult | typeof i
     }
     if (isTerminalState(job.state)) {
       return job;
+    }
+    if (hasTimeoutPassed()) {
+      io.out(`Job ${jobId} has not ended after ${timeoutSeconds} s (${progressLine}); run ${rerunCommand} again`);
+      return exitCodeJobStillRunning;
     }
   }
 }
