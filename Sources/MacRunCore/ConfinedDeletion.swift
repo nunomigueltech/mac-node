@@ -33,7 +33,10 @@ public struct ConfinedDeletion: Sendable {
     private static let allocationBlockBytes = 512
     private static let directoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
 
-    private let rootPath: String
+    /// Resolved once with `realpath`, so links in it are followed.
+    private let basePath: String
+    /// The folders from `basePath` down to the root, opened without following links.
+    private var rootComponents: [String] = []
     /// Never touched, at any depth.
     private let untouchableTopLevelNames: Set<String>
     /// Folders that must exist; only what is inside them may be deleted.
@@ -42,7 +45,7 @@ public struct ConfinedDeletion: Sendable {
     /// The mac-test root, with its `ci`, job, session, workspace, lock and package folders protected.
     public static func macTestRoot(_ root: URL) throws -> ConfinedDeletion {
         try ConfinedDeletion(
-            root: root, untouchableTopLevelNames: ["ci", trashName],
+            base: root, untouchableTopLevelNames: ["ci", trashName],
             protectedFolderNames: ["jobs", "sessions", "workspaces", "locks", "packages"])
     }
 
@@ -50,15 +53,22 @@ public struct ConfinedDeletion: Sendable {
     /// entries are the workspace folders themselves. The root is resolved once, so a link in the root's own path
     /// is followed here and nowhere else.
     public init(root: URL) throws {
-        try self.init(root: root, untouchableTopLevelNames: [Self.trashName], protectedFolderNames: [])
+        try self.init(base: root, untouchableTopLevelNames: [Self.trashName], protectedFolderNames: [])
     }
 
-    private init(root: URL, untouchableTopLevelNames: Set<String>, protectedFolderNames: Set<String>) throws {
-        guard let resolvedPath = realpath(root.path, nil) else {
-            throw ConfinedDeletionError.systemCall(operation: "realpath", path: root.path, code: errno)
+    /// Like `init(root:)` for a root that whoever writes below `base` could replace with a link: only `base` is
+    /// resolved, and a symbolic link between it and the root is refused whenever the root is opened.
+    init(folder: String, below base: URL) throws {
+        try self.init(root: base)
+        rootComponents = try splitIntoSafeComponents(folder)
+    }
+
+    private init(base: URL, untouchableTopLevelNames: Set<String>, protectedFolderNames: Set<String>) throws {
+        guard let resolvedPath = realpath(base.path, nil) else {
+            throw ConfinedDeletionError.systemCall(operation: "realpath", path: base.path, code: errno)
         }
         defer { free(resolvedPath) }
-        rootPath = String(cString: resolvedPath)
+        basePath = String(cString: resolvedPath)
         self.untouchableTopLevelNames = untouchableTopLevelNames
         self.protectedFolderNames = protectedFolderNames
     }
@@ -143,13 +153,7 @@ public struct ConfinedDeletion: Sendable {
     // MARK: Validation
 
     private func validatedComponents(of relativePath: String) throws -> [String] {
-        guard !relativePath.isEmpty else { throw refused(relativePath, "the path is empty") }
-        guard !relativePath.hasPrefix("/") else { throw refused(relativePath, "the path is absolute") }
-        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        let hasUnsafeComponent = components.contains { $0.isEmpty || $0 == "." || $0 == ".." }
-        guard !hasUnsafeComponent else {
-            throw refused(relativePath, "the path has an empty, '.' or '..' component")
-        }
+        let components = try splitIntoSafeComponents(relativePath)
         guard !untouchableTopLevelNames.contains(components[0]) else {
             throw refused(relativePath, "'\(components[0])' is never touched")
         }
@@ -159,12 +163,30 @@ public struct ConfinedDeletion: Sendable {
         return components
     }
 
+    private func splitIntoSafeComponents(_ relativePath: String) throws -> [String] {
+        guard !relativePath.isEmpty else { throw refused(relativePath, "the path is empty") }
+        guard !relativePath.hasPrefix("/") else { throw refused(relativePath, "the path is absolute") }
+        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let hasUnsafeComponent = components.contains { $0.isEmpty || $0 == "." || $0 == ".." }
+        guard !hasUnsafeComponent else {
+            throw refused(relativePath, "the path has an empty, '.' or '..' component")
+        }
+        return components
+    }
+
     // MARK: Walking
 
+    private var rootPath: String {
+        ([basePath] + rootComponents).joined(separator: "/")
+    }
+
     private func openRoot() throws -> Int32 {
-        let descriptor = open(rootPath, Self.directoryFlags)
-        guard descriptor >= 0 else { throw systemCall("open", rootPath, errno) }
-        return descriptor
+        let base = open(basePath, Self.directoryFlags)
+        guard base >= 0 else { throw systemCall("open", basePath, errno) }
+        guard let root = try openDirectory(rootComponents, below: base, path: rootPath) else {
+            throw systemCall("openat", rootPath, ENOENT)
+        }
+        return root
     }
 
     /// The directory that holds the target, or nil when a folder on the way does not exist.
@@ -174,7 +196,12 @@ public struct ConfinedDeletion: Sendable {
 
     /// Nil when the folder, or one on the way, does not exist.
     private func openDirectory(_ components: some Sequence<String>, relativePath: String) throws -> Int32? {
-        var current = try openRoot()
+        try openDirectory(components, below: try openRoot(), path: relativePath)
+    }
+
+    /// Walks down from `start`, which it closes, without following links. Nil when a folder does not exist.
+    private func openDirectory(_ components: some Sequence<String>, below start: Int32, path: String) throws -> Int32? {
+        var current = start
         for name in components {
             let next = openat(current, name, Self.directoryFlags)
             let code = errno
@@ -182,8 +209,8 @@ public struct ConfinedDeletion: Sendable {
             guard next >= 0 else {
                 switch code {
                 case ENOENT: return nil
-                case ELOOP, ENOTDIR: throw refused(relativePath, "'\(name)' is a symbolic link or not a directory")
-                default: throw systemCall("openat", relativePath, code)
+                case ELOOP, ENOTDIR: throw refused(path, "'\(name)' is a symbolic link or not a directory")
+                default: throw systemCall("openat", path, code)
                 }
             }
             current = next

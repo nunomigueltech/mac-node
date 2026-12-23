@@ -51,8 +51,7 @@ struct TestFileFolders {
     /// that folder, so its trash is inside it: a trash in the home folder would be the user's own `~/.Trash`.
     func deleteEntries(in path: String, modifiedBefore cutoff: Date) throws {
         let names = try listEntryNames(in: path, modifiedBefore: cutoff)
-        try ConfinedDeletion(root: homeDirectory.appending(path: path, directoryHint: .isDirectory))
-            .delete(rootEntries: names)
+        try ConfinedDeletion(folder: path, below: homeDirectory).delete(rootEntries: names)
     }
 
     private func listEntryNames(in path: String, modifiedBefore cutoff: Date) throws -> [String] {

@@ -871,6 +871,30 @@ private func testFileActions(_ report: GarbageCollectionReport) -> [PlannedActio
         #expect(FileManager.default.fileExists(atPath: target.appending(path: "\(targetTail)/keep").path))
     }
 
+    @Test(arguments: [appTmp, attachments])
+    func refusesAFolderReplacedByALinkJustBeforeTheDeletion(folderPath: String) throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        try fixture.addStagedApp("Fixture", bundleID: "dev.macnode.fixture")
+        try fixture.addTestManagerContainer()
+        try fixture.addHomeFile("\(folderPath)/old", modifiedDaysAgo: 2)
+        let target = fixture.base.appending(path: "outside", directoryHint: .isDirectory)
+        try fixture.write("keep", to: "old", under: target)
+        try FileManager.default.setAttributes(
+            [.modificationDate: daysAgo(2)], ofItemAtPath: target.appending(path: "old").path)
+        let folder = fixture.home.appending(path: folderPath)
+        var collector = fixture.makeCollector()
+        collector.beforeDeletion = { _ in
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.createSymbolicLink(at: folder, withDestinationURL: target)
+        }
+
+        let report = try collector.run(schedule: .nightly, isDryRun: false, goneWorkspaces: [])
+
+        #expect(testFileActions(report).map(\.decision) == [.skip])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: target.path) == ["old"])
+    }
+
     @Test func aFolderThatCannotBeDeletedFromIsASkipAndGCGoesOn() throws {
         let fixture = try CollectorFixture()
         defer { fixture.remove() }

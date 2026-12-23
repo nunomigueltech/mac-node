@@ -23,6 +23,6 @@ enum TemporaryFolder: String {
     func empty(in userTemporaryDirectory: URL) throws {
         let folder = userTemporaryDirectory.appending(path: rawValue, directoryHint: .isDirectory)
         guard FileManager.default.fileExists(atPath: folder.path) else { return }
-        try ConfinedDeletion(root: folder).deleteContentsOfRoot()
+        try ConfinedDeletion(folder: rawValue, below: userTemporaryDirectory).deleteContentsOfRoot()
     }
 }
