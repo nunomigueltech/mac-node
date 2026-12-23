@@ -99,6 +99,23 @@ async function run(args: string[], handlers: Handlers = {}, interrupted?: AbortS
   return { exitCode, out, err };
 }
 
+/** Runs `wait` against a Mac that holds every poll for the seconds asked and then gives the next response. */
+async function runTimedWait(args: string[], ...responses: unknown[]) {
+  const answer = inSequence(...responses);
+  const askedWaitSeconds: number[] = [];
+  const out: string[] = [];
+  const err: string[] = [];
+  const node: MacNode = createFakeNode({
+    job: async (_jobId, { waitSeconds }) => {
+      askedWaitSeconds.push(waitSeconds);
+      await node.sleep(waitSeconds * 1000);
+      return answer();
+    },
+  });
+  const exitCode = await runCli(["wait", jobId, ...args], { node, out: (line) => out.push(line), err: (line) => err.push(line), host: emptyHost });
+  return { exitCode, out, err, askedWaitSeconds };
+}
+
 const appPath = () => path.join(home, "dev", "app");
 const buildArgs = () => ["build", appPath(), "--platform", "macos"];
 const testArgs = () => ["test", appPath(), "--kind", "unit", "--platform", "ios-sim", "--only", "A/B"];
@@ -124,7 +141,11 @@ describe("usage errors", () => {
     doctorWithArgument: ["doctor", "everything"],
     waitWithoutId: ["wait"],
     waitTwoIds: ["wait", jobId, jobId],
-    waitWithOption: ["wait", jobId, "--timeout", "60"],
+    waitWithUnknownOption: ["wait", jobId, "--follow"],
+    waitTimeoutZero: ["wait", jobId, "--timeout", "0"],
+    waitTimeoutTooLong: ["wait", jobId, "--timeout", "7201"],
+    waitTimeoutNotAnInteger: ["wait", jobId, "--timeout", "1.5"],
+    waitTimeoutWithoutValue: ["wait", jobId, "--timeout"],
     waitSessionWithoutId: ["wait-session"],
     waitSessionTwoIds: ["wait-session", "20260101-000000-abcdef", "20260101-000000-abcdef"],
     waitSessionTimeoutZero: ["wait-session", "20260101-000000-abcdef", "--timeout", "0"],
@@ -347,6 +368,41 @@ describe("wait", () => {
     assert.equal(err.at(-1), `Gave up after 10 minutes. Job ${jobId} keeps running on the Mac; check it with mac-test status.`);
   });
 
+  it("exits6WithTheCommandToRunAgainWhenTheJobHasNotEndedAtTheTimeout", async () => {
+    const { exitCode, out, err } = await runTimedWait(["--timeout", "270"], jobResult("building", "Building"));
+    assert.equal(exitCode, 6);
+    assert.equal(out.at(-1), `Job ${jobId} has not ended after 270 s (building: Building); run mac-test wait ${jobId} --timeout 270 again`);
+    assert.deepEqual(err, []);
+  });
+
+  it("asksForNoMoreThanTheSecondsLeftInTheLastPoll", async () => {
+    const { askedWaitSeconds } = await runTimedWait(["--timeout", "70"], jobResult("building", "Building"));
+    assert.deepEqual(askedWaitSeconds, [30, 30, 10]);
+  });
+
+  it("printsTheResultsOfAJobThatEndsBeforeTheTimeout", async () => {
+    const { exitCode, out } = await runTimedWait(["--timeout", "270"], jobResult("building", "Building"), finishedJob("passed"));
+    assert.equal(exitCode, 0);
+    assert.equal(out.at(-1), "passed (exit 0)");
+  });
+
+  it("followsPastAnyTimeoutLimitWithoutTheOption", async () => {
+    const stillBuilding = Array<unknown>(300).fill(jobResult("building", "Building"));
+    const { exitCode, askedWaitSeconds } = await runTimedWait([], ...stillBuilding, finishedJob("passed"));
+    assert.equal(exitCode, 0);
+    assert.equal(askedWaitSeconds.length, 301);
+    assert.ok(askedWaitSeconds.every((seconds) => seconds === 30));
+  });
+
+  it("exits4WithTheCommandToRunAgainWhenUnreachableAtTheTimeout", async () => {
+    const { exitCode, err } = await run(["wait", jobId, "--timeout", "20"], { job: () => { throw new MacUnreachableError("Network is unreachable"); } });
+    assert.equal(exitCode, 4);
+    assert.equal(
+      err.at(-1),
+      `Mac unreachable (Network is unreachable): call mac_status once to reopen the connection, then run mac-test wait ${jobId} --timeout 20 again; do not loop.`,
+    );
+  });
+
   it("reportsAFailureOfTheMacAnswerForAnUnknownJob", async () => {
     const { exitCode, err } = await run(["wait", jobId], { job: () => { throw new Error(`No such job ${jobId}`); } });
     assert.equal(exitCode, 70);
@@ -472,7 +528,15 @@ describe("wait-session", () => {
   it("exits3WhenTheSessionIsStillNotActiveAtTheTimeout", async () => {
     const { exitCode, err } = await run(["wait-session", sessionId, "--timeout", "3"], { session: () => waitingFor("1st") });
     assert.equal(exitCode, 3);
-    assert.deepEqual(err, [`Session ${sessionId} is still not active after 3 s`]);
+    assert.deepEqual(err, [`Session ${sessionId} is still not active after 3 s; run mac-test wait-session ${sessionId} --timeout 3 again`]);
+  });
+
+  it("asksForNoMoreThanTheSecondsLeft", async () => {
+    const askedWaitSeconds: unknown[] = [];
+    await run(["wait-session", sessionId, "--timeout", "3"], {
+      session: (_sessionId, waitSeconds) => { askedWaitSeconds.push(waitSeconds); return waitingFor("1st"); },
+    });
+    assert.deepEqual(askedWaitSeconds, [3, 2, 1, 0]);
   });
 
   it("printsOnlyWhenThePlaceChanges", async () => {
@@ -497,7 +561,7 @@ describe("wait-session", () => {
     assert.equal(unreachable.exitCode, 4);
     assert.equal(
       unreachable.err.at(-1),
-      `Mac unreachable (Network is unreachable): call mac_status once to reopen the connection, then run mac-test wait-session ${sessionId} again; do not loop.`,
+      `Mac unreachable (Network is unreachable): call mac_status once to reopen the connection, then run mac-test wait-session ${sessionId} --timeout 3 again; do not loop.`,
     );
   });
 
