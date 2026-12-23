@@ -153,7 +153,6 @@ struct GarbageCollectionSnapshot {
     let records: [RecordSnapshot]
     let stages: [StageSnapshot]
     let sessionStages: [SessionStageSnapshot]
-    /// Only taken for the nightly schedule.
     let testFileFolders: [TestFileFolderSnapshot]
 }
 

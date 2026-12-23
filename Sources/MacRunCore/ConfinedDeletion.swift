@@ -28,7 +28,7 @@ public struct ConfinedDeletion: Sendable {
         case alreadyGone
     }
 
-    private static let trashName = ".trash"
+    static let trashName = ".trash"
     private static let trashPermissions: mode_t = 0o700
     private static let allocationBlockBytes = 512
     private static let directoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC

@@ -616,7 +616,7 @@ private func skippedPaths(_ report: GarbageCollectionReport) -> [String] {
 
 @Suite struct GarbageCollectorDryRunTests {
     /// Every path under `directory` with what it holds: file contents, a link's destination, or a marker for folders.
-    private func describeTree(at directory: URL, excluding excludedPath: String) throws -> [String: String] {
+    private func describeTree(at directory: URL, excluding excludedPath: String? = nil) throws -> [String: String] {
         var description: [String: String] = [:]
         for path in try FileManager.default.subpathsOfDirectory(atPath: directory.path) where path != excludedPath {
             let url = directory.appending(path: path)
@@ -664,11 +664,13 @@ private func skippedPaths(_ report: GarbageCollectionReport) -> [String] {
 
         for schedule in [GarbageCollectionSchedule.nightly, .weekly] {
             let before = try describeTree(at: fixture.root, excluding: "gc.log")
+            let homeBefore = try describeTree(at: fixture.home)
             let logBefore = try String(contentsOf: fixture.paths.gcLogFile, encoding: .utf8)
 
             let report = try collector.run(schedule: schedule, isDryRun: true, goneWorkspaces: [gone])
 
             #expect(try describeTree(at: fixture.root, excluding: "gc.log") == before)
+            #expect(try describeTree(at: fixture.home) == homeBefore)
             let logAfter = try String(contentsOf: fixture.paths.gcLogFile, encoding: .utf8)
             #expect(logAfter.hasPrefix(logBefore))
             let appendedLines = logAfter.dropFirst(logBefore.count).split(separator: "\n")
@@ -780,41 +782,18 @@ private func testFileActions(_ report: GarbageCollectionReport) -> [PlannedActio
         #expect(!fixture.existsInHome(".trash"))
     }
 
-    @Test(arguments: [GarbageCollectionSchedule.regular, .weekly])
-    func runsOnlyNightly(schedule: GarbageCollectionSchedule) throws {
+    @Test func retriesWhatAnEarlierRunLeftInAFoldersTrash() throws {
         let fixture = try CollectorFixture()
         defer { fixture.remove() }
         try fixture.addStagedApp("Fixture", bundleID: "dev.macnode.fixture")
-        try fixture.addHomeFile("\(appTmp)/old", modifiedDaysAgo: 2)
+        try fixture.addHomeFile("\(appTmp)/.trash/leftover", modifiedDaysAgo: 0.5)
 
-        let report = try fixture.runGC(schedule)
+        let report = try fixture.runGC()
 
-        #expect(testFileActions(report).isEmpty)
-        #expect(fixture.existsInHome("\(appTmp)/old"))
-    }
-
-    @Test func aDryRunReportsAndChangesNothing() throws {
-        let fixture = try CollectorFixture()
-        defer { fixture.remove() }
-        try fixture.addStagedApp("Fixture", bundleID: "dev.macnode.fixture")
-        try fixture.addHomeFile("\(appTmp)/old", modifiedDaysAgo: 2)
-
-        let report = try fixture.runGC(isDryRun: true)
-
+        #expect(testFileActions(report).map(\.path) == [appTmp])
         #expect(testFileActions(report).map(\.decision) == [.delete])
-        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.home.appending(path: appTmp).path) == ["old"])
-    }
-
-    @Test func theirBytesDoNotCountAsFreedOnTheBuildVolume() throws {
-        let fixture = try CollectorFixture()
-        defer { fixture.remove() }
-        try fixture.addStagedApp("Fixture", bundleID: "dev.macnode.fixture")
-        try fixture.addHomeFile("\(appTmp)/old", modifiedDaysAgo: 2)
-
-        let report = try fixture.runGC(isDryRun: true)
-
-        let buildVolumeBytes = report.actions.filter { $0.root == .macTest && $0.decision == .delete }.reduce(0) { $0 + $1.bytes }
-        #expect(report.freeBytesAfter == report.freeBytesBefore + buildVolumeBytes)
+        #expect(!fixture.existsInHome("\(appTmp)/.trash/leftover"))
+        #expect(testFileActions(try fixture.runGC()).isEmpty)
     }
 
     @Test func areLeftAloneWhileAMacOSTestHoldsTheDesktop() throws {

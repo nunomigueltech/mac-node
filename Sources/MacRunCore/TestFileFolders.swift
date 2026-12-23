@@ -23,10 +23,11 @@ struct TestFileFolders {
     let homeDirectory: URL
     let stageRoot: URL
 
-    /// The folders that hold entries last modified before `cutoff`, and those that could not be read.
-    func readSnapshots(modifiedBefore cutoff: Date) -> [TestFileFolderSnapshot] {
+    /// The folders that hold entries last modified before `cutoff` or something in their trash, and those that
+    /// could not be read.
+    func readSnapshots(stagedWorkspaceIDs: [String], modifiedBefore cutoff: Date) -> [TestFileFolderSnapshot] {
         var snapshots: [TestFileFolderSnapshot] = []
-        var folderPaths = readStagedBundleIDs().sorted().map { "\(Self.containersPath)/\($0)/Data/tmp" }
+        var folderPaths = readBundleIDs(stagedBy: stagedWorkspaceIDs).sorted().map { "\(Self.containersPath)/\($0)/Data/tmp" }
         do {
             folderPaths = try findTestManagerAttachmentPaths() + folderPaths
         } catch {
@@ -34,12 +35,15 @@ struct TestFileFolders {
         }
         for path in folderPaths {
             do {
-                let names = try listEntryNames(in: path, modifiedBefore: cutoff)
-                guard !names.isEmpty else { continue }
+                let entryPaths =
+                    try listEntryNames(in: path, modifiedBefore: cutoff).map { "\(path)/\($0)" }
+                    + listTrashEntryPaths(of: path)
+                guard !entryPaths.isEmpty else { continue }
                 let home = try ConfinedDeletion(root: homeDirectory)
-                let bytes = try names.reduce(0) { $0 + (try home.allocatedSize(of: "\(path)/\($1)")) }
+                let bytes = try entryPaths.reduce(0) { $0 + (try home.allocatedSize(of: $1)) }
                 snapshots.append(
-                    TestFileFolderSnapshot(path: path, oldEntryCount: names.count, oldEntryBytes: bytes, problem: nil))
+                    TestFileFolderSnapshot(
+                        path: path, oldEntryCount: entryPaths.count, oldEntryBytes: bytes, problem: nil))
             } catch {
                 snapshots.append(unreadable(path, error))
             }
@@ -47,7 +51,7 @@ struct TestFileFolders {
         return snapshots
     }
 
-    /// Deletes the entries of one folder that were last modified before `cutoff`. The deletion is confined to
+    /// Deletes the entries of one folder that were last modified before `cutoff`, and what is in its trash. The deletion is confined to
     /// that folder, so its trash is inside it: a trash in the home folder would be the user's own `~/.Trash`.
     func deleteEntries(in path: String, modifiedBefore cutoff: Date) throws {
         let names = try listEntryNames(in: path, modifiedBefore: cutoff)
@@ -58,6 +62,12 @@ struct TestFileFolders {
         try ConfinedDeletion(root: homeDirectory).entries(in: path)
             .filter { $0.modifiedAt < cutoff }
             .map(\.name)
+    }
+
+    /// What an earlier deletion moved to the folder's trash and was cut short before unlinking.
+    private func listTrashEntryPaths(of path: String) throws -> [String] {
+        let trashPath = "\(path)/\(ConfinedDeletion.trashName)"
+        return try ConfinedDeletion(root: homeDirectory).entries(in: trashPath).map { "\(trashPath)/\($0.name)" }
     }
 
     private func unreadable(_ path: String, _ error: any Error) -> TestFileFolderSnapshot {
@@ -81,8 +91,8 @@ struct TestFileFolders {
 
     /// The bundle ids of the apps in the product folders of every test stage. A UI test runner is one of them,
     /// with an id that ends in `.xctrunner`.
-    private func readStagedBundleIDs() -> Set<String> {
-        let stages = listContents(of: stageRoot).filter { WorkspaceID(validating: $0.lastPathComponent) != nil }
+    private func readBundleIDs(stagedBy workspaceIDs: [String]) -> Set<String> {
+        let stages = workspaceIDs.map { stageRoot.appending(path: $0, directoryHint: .isDirectory) }
         let apps = stages.flatMap { listContents(of: $0) }.flatMap { listContents(of: $0) }
             .filter { $0.pathExtension == "app" }
         return Set(

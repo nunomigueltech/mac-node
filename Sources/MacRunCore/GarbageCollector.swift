@@ -158,15 +158,17 @@ public struct GarbageCollector: Sendable {
         stageDeletion: ConfinedDeletion?
     ) throws -> GarbageCollectionSnapshot {
         let sessions = SessionStore(paths: paths)
+        let stages = try StageFolders.read(paths: paths)
         return GarbageCollectionSnapshot(
             now: now(), schedule: schedule, freeBytes: freeBytes, goneWorkspaceIDs: goneWorkspaceIDs,
             workspaces: try readWorkspaces(deletion: deletion, liveSessionAppPaths: readLiveSessionAppPaths(sessions)),
             packageFolders: try schedule == .weekly ? readPackageFolders(deletion: deletion) : [],
             isBuildLockHeld: LockAcquisition.isHeldWithoutCreatingFile(LockTable(paths: paths).lock(for: .build)),
             records: try readJobRecords(deletion: deletion) + readSessionRecords(sessions, deletion: deletion),
-            stages: try StageFolders.read(paths: paths),
+            stages: stages,
             sessionStages: try readSessionStages(sessions, stageDeletion: stageDeletion),
-            testFileFolders: schedule == .nightly ? testFileFolders.readSnapshots(modifiedBefore: testFileCutoff) : [])
+            testFileFolders: testFileFolders.readSnapshots(
+                stagedWorkspaceIDs: stages.map(\.workspaceID), modifiedBefore: testFileCutoff))
     }
 
     private func readWorkspaces(deletion: ConfinedDeletion, liveSessionAppPaths: [String]) throws -> [WorkspaceSnapshot] {
