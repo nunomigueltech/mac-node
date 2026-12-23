@@ -31,9 +31,7 @@ const minLogBytesPerPoll = 1;
 const pathDescription =
   "Absolute path of a folder under ~/.paseo/worktrees, ~/dev or ~/projects. The whole git repository containing it is synced to the Mac; the folder is the project or package directory to build or test.";
 
-const waitCommandRule =
-  'A subagent\'s prompt cache expires after 5 minutes. If you are a subagent (started by another agent with its Agent tool), run "mac-test wait <job_id> --timeout 270" in the foreground with a command timeout of 330000 ms; on exit 6 run it again at once, until it exits with another code. Otherwise run "mac-test wait <job_id>" once as a background command.';
-const followJobAdvice = `follow the job with mac-test wait, which prints the results when the job ends, so mac_results is not needed. ${waitCommandRule} Use mac_job only when you cannot run mac-test: call it until the state is finished, failed or cancelled, then read mac_results.`;
+const followJobAdvice = `follow the job with mac-test wait, which prints the results when the job ends, so mac_results is not needed. A subagent's prompt cache expires after 5 minutes. If you are a subagent (started by another agent with its Agent tool), run "mac-test wait <job_id> --timeout 270" in the foreground with a command timeout of 330000 ms; on exit 6 run it again at once, until it exits with another code. Otherwise run "mac-test wait <job_id>" once as a background command. Use mac_job only when you cannot run mac-test: call it until the state is finished, failed or cancelled, then read mac_results.`;
 const retryAdvice =
   'If the result says the Mac is unreachable or the workspace is busy, that is not a build or test failure: wait and retry, or do other work. Jobs keep running on the Mac if the connection drops.';
 
@@ -120,7 +118,7 @@ export function createMacNodeServer(node: MacNode): McpServer {
   server.registerTool(
     "mac_job",
     {
-      description: `Prefer mac-test wait to this tool for following a job: it takes far fewer turns. ${waitCommandRule} Use this tool only when you cannot run mac-test. Waits up to wait_seconds (default 30, 0 to 60; waits above ${maxEffectiveWaitSeconds} are shortened to ${maxEffectiveWaitSeconds} so the call returns within about ${maxEffectiveWaitSeconds + jobCallMarginSeconds} s) for a job to change, then returns its state, message, outcome and timestamps. The log is left out unless include_log is true; then it returns the new log text since the last call with include_log true for this job. Ask for the log when a job fails or to follow its progress; do not ask on every poll, it fills your context. Call it repeatedly until state is finished, failed or cancelled. state unreachable_retrying means the connection to the Mac dropped: the job keeps running there, so just call mac_job again later. ${retryAdvice}`,
+      description: `Prefer following a job with mac-test wait, as mac_build and mac_test describe: it takes far fewer turns than this tool. Use this tool only when you cannot run mac-test. Waits up to wait_seconds (default 30, 0 to 60; waits above ${maxEffectiveWaitSeconds} are shortened to ${maxEffectiveWaitSeconds} so the call returns within about ${maxEffectiveWaitSeconds + jobCallMarginSeconds} s) for a job to change, then returns its state, message, outcome and timestamps. The log is left out unless include_log is true; then it returns the new log text since the last call with include_log true for this job. Ask for the log when a job fails or to follow its progress; do not ask on every poll, it fills your context. Call it repeatedly until state is finished, failed or cancelled. state unreachable_retrying means the connection to the Mac dropped: the job keeps running there, so just call mac_job again later. ${retryAdvice}`,
       inputSchema: z.object({
         job_id: jobIdSchema,
         wait_seconds: z.number().int().min(0).max(60).default(30).describe("How long to wait for a change before returning."),
