@@ -43,23 +43,20 @@ struct TestFileFolders {
         let oldNames = try home.entries(in: path).filter { $0.modifiedAt < cutoff }.map(\.name)
         // What an earlier deletion moved to the folder's trash and was cut short before unlinking.
         let trashPath = "\(path)/\(ConfinedDeletion.trashName)"
-        let entryPaths =
-            oldNames.map { "\(path)/\($0)" } + (try home.entries(in: trashPath).map { "\(trashPath)/\($0.name)" })
-        guard !entryPaths.isEmpty else { return }
+        let entryCount = oldNames.count + (try home.entries(in: trashPath).count)
+        guard entryCount > 0 else { return }
 
-        let bytes = try entryPaths.reduce(0) { $0 + (try home.allocatedSize(of: $1)) }
         try ConfinedDeletion(folder: path, below: paths.homeDirectory).delete(rootEntries: oldNames)
-        try recordDeletion(from: path, entryCount: entryPaths.count, bytes: bytes, log: log)
+        try recordDeletion(from: path, entryCount: entryCount, log: log)
     }
 
-    private func recordDeletion(from path: String, entryCount: Int, bytes: Int, log: (String) -> Void) throws {
+    private func recordDeletion(from path: String, entryCount: Int, log: (String) -> Void) throws {
         let ageHours = Int(Self.maximumEntryAgeSeconds / 3600)
         let reason = "\(entryCount) entries older than \(ageHours) hours"
-        log("Deleted from ~/\(path): \(reason) (\(TestStagePlanner.describe(bytes: bytes)))")
+        log("Deleted from ~/\(path): \(reason)")
         do {
             try LogFile.appendLine(
-                "\(now().formatted(.iso8601)) delete rule=test-file-cleanup path=~/\(path) bytes=\(bytes) "
-                    + "reason=\(reason)",
+                "\(now().formatted(.iso8601)) delete rule=test-file-cleanup path=~/\(path) reason=\(reason)",
                 to: paths.gcLogFile)
         } catch {
             log("Could not add the cleaning of ~/\(path) to gc.log: \(describeForUser(error))")

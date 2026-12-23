@@ -96,10 +96,10 @@ private final class Lines: @unchecked Sendable {
         }
         #expect(!paths.existsInHome(".trash"))
         #expect(log.values.count == 3)
-        #expect(log.values.allSatisfy { $0.contains("1 entries older than 24 hours (") })
+        #expect(log.values.allSatisfy { $0.hasSuffix(": 1 entries older than 24 hours") })
         let gcLogLines = paths.gcLog.split(separator: "\n")
         #expect(gcLogLines.count == 3)
-        #expect(gcLogLines.contains { $0.contains(" delete rule=test-file-cleanup path=~/\(appTmp) bytes=") })
+        #expect(gcLogLines.contains { $0.contains(" delete rule=test-file-cleanup path=~/\(appTmp) reason=") })
     }
 
     @Test func cleansTheContainerOfASessionsAppThatIsInNoStage() throws {
@@ -173,6 +173,32 @@ private final class Lines: @unchecked Sendable {
         #expect(paths.existsInHome("\(attachments)/old"))
         #expect(!paths.existsInHome("\(appTmp)/old"))
         #expect(log.values.contains { $0.hasPrefix("Could not clean ~/\(attachments): ") })
+    }
+
+    @Test func anUnreadableDirectoryDoesNotKeepTheOtherOldEntriesOfItsFolder() throws {
+        let folder = paths.homeDirectory.appending(path: appTmp)
+        defer {
+            // The deletion may have moved the directory to the folder's trash before it failed.
+            let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)
+            while let entry = enumerator?.nextObject() as? URL {
+                if entry.lastPathComponent.hasSuffix("unreadable") {
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: entry.path)
+                }
+            }
+            try? FileManager.default.removeItem(at: root)
+        }
+        try paths.addStagedApp("Fixture", bundleID: "dev.macnode.fixture")
+        try addHomeFile("\(appTmp)/unreadable/inside", modifiedHoursAgo: 48)
+        try addHomeFile("\(appTmp)/old", modifiedHoursAgo: 48)
+        let unreadable = folder.appending(path: "unreadable").path
+        try FileManager.default.setAttributes(
+            [.modificationDate: now.addingTimeInterval(-48 * 3600), .posixPermissions: 0], ofItemAtPath: unreadable)
+
+        clean()
+
+        #expect(!paths.existsInHome("\(appTmp)/old"))
+        #expect(log.values.count == 1)
+        #expect(log.values.allSatisfy { $0.hasPrefix("Could not clean ~/\(appTmp): ") })
     }
 }
 
