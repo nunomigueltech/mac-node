@@ -279,7 +279,7 @@ Nothing in this repository installs or tests this route. If you use it, disable 
 
 ## Cleanup and doctor
 
-- `gc` runs on the timers above: the regular rules on every run, the nightly run adds the wipe of `DerivedData` in CI workspaces (those created with `--client ci`, as the reusable workflow does) and deletes files over 24 hours old that sandboxed test processes left on the internal disk (in `testmanagerd`'s attachments folder and the container `tmp` folders of the apps and UI test runners in the test stages), the weekly run adds the package wipe.
+- `gc` runs on the timers above: the regular rules on every run, the nightly run adds the wipe of `DerivedData` in CI workspaces (those created with `--client ci`, as the reusable workflow does) and of [day-old test files](docs/mac-run.md#gc---dry-run---nightly----weekly---gone-workspace-id), the weekly run adds the package wipe.
 - Crash logs and Xcode leftovers in builder's `~/Library` are reported (size and entry count), never deleted. `/Volumes/Build/mac-test/ci` is never touched.
 - `gc` also deletes the test stages of removed workspaces, stages unused for 7 days and the internal folders of ended sessions that a crash left behind.
 - A workspace in use is skipped, and every deletion or skip is appended to `/Volumes/Build/mac-test/gc.log`. `mac-test gc --dry-run` (or `mac_gc` with `dry_run` true) changes nothing but `gc.log`.
@@ -299,7 +299,7 @@ Enforced:
 
 - The dispatcher allows only the `mac-run` subcommands in `DispatchPolicy`, and `rrsync` limited to the workspaces folder. It never runs the client's command through a shell and logs every request.
 - The VM syncs only paths that resolve, after symlinks, under `~/.paseo/worktrees`, `~/dev` or `~/projects`, and skips `.git`, `.claude/worktrees`, `.env*`, `*.pem`, `*.p12`, `*.key`, `id_*`, `DerivedData`, `.build`, `build/` and `node_modules`.
-- Deletion in `/Volumes/Build/mac-test` goes through one routine confined to that folder, with owner-approved exceptions on the internal disk. One is the test stages in `~/Library/Caches/mac-node/stage` which `mac-run` and `gc` prune through the same kind of routine confined to that folder (macOS UI test runners on the external volume hang on a privacy prompt, so they run from there). The routine also empties the `mn-b` and `mn-d` folders in builder's temp folder, and the nightly `gc` uses it on the folders of day-old test files. Every use of the routine checks the real path, follows no symlinks and moves the target into a trash folder on the same volume before removing it. Simulator copies under `/Volumes/Build/sims` are removed only through the simulator pool (`simctl delete` of pool copies whose data lies inside the device set).
+- Deletion on the Mac goes through one routine that follows no symlinks and is confined to [the places the owner approved](docs/mac-run.md#the-confined-delete-routine). Simulator copies under `/Volumes/Build/sims` are removed only through the simulator pool (`simctl delete` of pool copies whose data lies inside the device set).
 - `macui` acts only on the app under test; installed binaries are root-owned; external tools are pinned to exact versions.
 
 Not fixed here; the owner should know:
