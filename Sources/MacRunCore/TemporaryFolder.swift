@@ -6,10 +6,13 @@ import Foundation
 /// processes ignore it. macOS does not let builder remove such a folder, only its contents, so the names are
 /// fixed and reused.
 enum TemporaryFolder: String {
+    // The names are short because tools put sockets such as `<temp folder>/<UUID>.sock` in these folders, and a
+    // Unix socket path holds at most 104 bytes.
+
     /// For work under the `build` lock.
-    case build = "mac-node-build"
+    case build = "mn-b"
     /// For macOS test runs and XCTest driver sessions, which hold `mac-desktop`.
-    case desktop = "mac-node-desktop"
+    case desktop = "mn-d"
 
     static let suffixVariable = "DIRHELPER_USER_DIR_SUFFIX"
 

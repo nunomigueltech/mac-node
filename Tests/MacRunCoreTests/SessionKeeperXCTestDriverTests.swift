@@ -72,7 +72,7 @@ struct SessionKeeperXCTestDriverTests {
         let driver = FakeXCTestDriver(directory: environment.store.files(for: id).xcTestDriverDirectory)
         driver.start()
         defer { driver.stop() }
-        let folder = environment.paths.userTemporaryDirectory.appending(path: "mac-node-desktop")
+        let folder = environment.paths.userTemporaryDirectory.appending(path: "mn-d")
         try FileManager.default.createDirectory(at: folder.appending(path: "leftover"), withIntermediateDirectories: true)
 
         _ = environment.makeKeeper(onSleep: {
@@ -90,7 +90,7 @@ struct SessionKeeperXCTestDriverTests {
         let holder = LockHolder(jobID: "job-1", client: .agent, since: environment.clock.now)
         let desktopLock = try environment.holdResource(.macDesktop, as: holder)
         defer { desktopLock.release() }
-        let file = environment.paths.userTemporaryDirectory.appending(path: "mac-node-desktop/of-the-holder")
+        let file = environment.paths.userTemporaryDirectory.appending(path: "mn-d/of-the-holder")
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: file)
 

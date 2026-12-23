@@ -1240,8 +1240,8 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
 
     @Test func theSuffixIsPassedToTheTestProcessesToo() {
         #expect(desktopEnvironment == [
-            "DIRHELPER_USER_DIR_SUFFIX": "mac-node-desktop",
-            "TEST_RUNNER_DIRHELPER_USER_DIR_SUFFIX": "mac-node-desktop",
+            "DIRHELPER_USER_DIR_SUFFIX": "mn-d",
+            "TEST_RUNNER_DIRHELPER_USER_DIR_SUFFIX": "mn-d",
         ])
     }
 
@@ -1278,12 +1278,12 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
     @Test func theFolderIsEmptiedBeforeAndAfterTheTests() throws {
         let observations = Observations()
         let harness = try makeHarness(duringTestRun: { paths in
-            let folder = paths.userTemporaryDirectory.appending(path: "mac-node-desktop")
+            let folder = paths.userTemporaryDirectory.appending(path: "mn-d")
             observations.note("left over: \(FileManager.default.fileExists(atPath: folder.appending(path: "leftover").path))")
             try? Data().write(to: folder.appending(path: "written-by-tests"))
         })
         defer { try? FileManager.default.removeItem(at: harness.root) }
-        let folder = harness.paths.userTemporaryDirectory.appending(path: "mac-node-desktop")
+        let folder = harness.paths.userTemporaryDirectory.appending(path: "mn-d")
         try FileManager.default.createDirectory(at: folder.appending(path: "leftover"), withIntermediateDirectories: true)
 
         _ = harness.runner.run(try harness.submit(action: .test, kind: .unit))
@@ -1297,13 +1297,13 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
         let harness = try makeHarness()
         defer { try? FileManager.default.removeItem(at: harness.root) }
         try FileManager.default.createDirectory(at: harness.paths.userTemporaryDirectory, withIntermediateDirectories: true)
-        try Data().write(to: harness.paths.userTemporaryDirectory.appending(path: "mac-node-desktop"))
+        try Data().write(to: harness.paths.userTemporaryDirectory.appending(path: "mn-d"))
         let id = try harness.submit(action: .test, kind: .unit)
 
         #expect(harness.runner.run(id) == 0)
 
         #expect(try harness.status(of: id).outcome == .passed)
-        #expect(try harness.log(of: id).contains("Could not empty the temporary folder mac-node-desktop"))
+        #expect(try harness.log(of: id).contains("Could not empty the temporary folder mn-d"))
     }
 
     @Test(arguments: [(Platform.macos, TestKind.unit), (.iosSimulator, .ui)])
@@ -1328,6 +1328,6 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
         #expect(testRunCalls(harness).map { argument(after: "-derivedDataPath", in: $0.arguments) } == [expected, expected])
         let testRun = try String(contentsOf: stage.appending(path: "Fixture_macosx27.2-arm64.xctestrun"), encoding: .utf8)
         #expect(testRun.contains("<key>DIRHELPER_USER_DIR_SUFFIX</key>"))
-        #expect(testRun.contains("<string>mac-node-desktop</string>"))
+        #expect(testRun.contains("<string>mn-d</string>"))
     }
 }

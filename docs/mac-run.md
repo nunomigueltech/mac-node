@@ -748,7 +748,7 @@ The session's state records the app's path, bundle identifier, executable and, o
     app-output.log  screen.png  type.txt  home-<n>/  app/<Name>.app
   .trash/        (gc and eviction move what they delete here, then empty it)
 <builder's temp folder>/              (see Temporary files)
-  mac-node-build/  mac-node-desktop/
+  mn-b/  mn-d/
 ```
 
 All files are written atomically as JSON with sorted keys and ISO 8601 dates. Clients should read through `mac-run`, not these files.
@@ -881,8 +881,8 @@ macOS UI work runs on builder's real desktop, so other apps and their windows ca
 Test runs must not fill the internal disk, whatever the tests name their files.
 
 - **Temp folders.** A process with `DIRHELPER_USER_DIR_SUFFIX=<name>` in its environment gets `<builder's temp folder>/<name>/` as its user temp folder (and `<cache folder>/<name>/` as its cache folder); `TMPDIR` does not do that. `mac-run` uses one fixed name per exclusive resource, so two running jobs never share one:
-  - `mac-node-build` for the tools run under the `build` lock (`build`, `build-for-testing`, `swift test`);
-  - `mac-node-desktop` for macOS test runs and XCTest driver sessions, which hold `mac-desktop`.
+  - `mn-b` for the tools run under the `build` lock (`build`, `build-for-testing`, `swift test`);
+  - `mn-d` for macOS test runs and XCTest driver sessions, which hold `mac-desktop`.
 
   The tools also get `TEST_RUNNER_DIRHELPER_USER_DIR_SUFFIX`, which `xcodebuild` hands on to the test processes, and macOS UI runs add the variable to `UITargetAppEnvironmentVariables` in the staged `.xctestrun`, because the app under test does not inherit the environment. iOS simulator tests get nothing. The app of a UI session is launched without it.
 - **Emptying.** While the lock is held, the folder's contents are deleted before and after the job or session, through [the confined delete routine](#the-confined-delete-routine). A failure is logged and does not change the outcome. macOS does not let builder remove such a folder itself, so the names are reused. The suffixed cache folder is left alone: it is a reusable cache. Nothing is deleted directly in builder's temp folder, which holds live files of macOS services and runner sockets.
