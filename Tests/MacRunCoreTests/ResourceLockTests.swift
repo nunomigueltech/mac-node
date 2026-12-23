@@ -3,9 +3,18 @@ import Testing
 
 @testable import MacRunCore
 
+/// Holds every temporary folder of this test process.
+private let testProcessDirectory = FileManager.default.temporaryDirectory
+    .appending(path: "mac-run-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+
+/// Removes it when the process exits, so no test leaves a folder behind, whether or not it removes its own.
+private let removesTestProcessDirectoryAtExit: Void = {
+    atexit { try? FileManager.default.removeItem(at: testProcessDirectory) }
+}()
+
 func makeTemporaryDirectory() throws -> URL {
-    let directory = FileManager.default.temporaryDirectory
-        .appending(path: "mac-run-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+    _ = removesTestProcessDirectoryAtExit
+    let directory = testProcessDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     return directory
 }
