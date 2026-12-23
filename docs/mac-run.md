@@ -425,12 +425,12 @@ Read-only. It takes no options and lists every workspace folder whose `meta.json
 
 ### `gc [--dry-run] [--nightly | --weekly] [--gone-workspace <id>]...`
 
-Deletes what the Mac no longer needs, so the volume keeps its free space. The VM runs it on a schedule (see below); an agent can also call it. All deletion goes through one routine (see The confined delete routine), under the mac-test root and, for test stages, the stage root.
+Deletes what the Mac no longer needs, so the volume keeps its free space. The VM runs it on a schedule (see below); an agent can also call it. All deletion goes through one routine (see The confined delete routine), under the mac-test root, the stage root for test stages and, nightly, the folders of old test files.
 
 | Option | Meaning |
 | --- | --- |
 | `--dry-run` | Plans and reports; changes nothing (see Dry run) |
-| `--nightly` | The regular rules plus the nightly wipe. Exclusive with `--weekly` (64) |
+| `--nightly` | The regular rules plus the nightly wipe and the old test files. Exclusive with `--weekly` (64) |
 | `--weekly` | The regular rules plus the weekly wipe and reports. Exclusive with `--nightly` (64) |
 | `--gone-workspace <id>` | Repeatable. A workspace whose source directory no longer exists on the client. Each value must be 16 lowercase hex digits (65, naming the value, otherwise) |
 
@@ -444,10 +444,17 @@ The regular rules run on every schedule, in this order:
 2. `stale-workspace`: delete workspaces whose `last_used_at` is more than 7 days old. A workspace without a readable `meta.json` is never judged stale.
 3. `old-results`: in each remaining workspace keep the newest 5 `results/<job-id>` folders (job ids sort by time) and delete older ones, except a folder whose job did not end with outcome `passed` and finished less than 14 days ago, which is kept. A folder without a readable `result.json` counts as not a recent failure and is deleted when it is older than the newest 5.
 
-`--nightly` then adds `ci-derived-data`: delete `DerivedData` of every remaining workspace whose client is `ci`. `--weekly` adds `packages-wipe`: delete the contents (not the folder) of `packages/xcode` and `packages/swiftpm`; the action is a `skip` while the `build` lock is held, and the lock is held during the deletion. Then, on every schedule:
+`--nightly` then adds `ci-derived-data`: delete `DerivedData` of every remaining workspace whose client is `ci`, and, after rule 5, `old-test-files` (below). `--weekly` adds `packages-wipe`: delete the contents (not the folder) of `packages/xcode` and `packages/swiftpm`; the action is a `skip` while the `build` lock is held, and the lock is held during the deletion. Then, on every schedule:
 
 4. `low-disk-derived-data`: while the estimated free space is below 150 GB (150 * 10^9 bytes), delete the `DerivedData` folder of the remaining workspaces, least recently used first, until the estimate reaches 150 GB. The estimate counts what the earlier rules free. A workspace whose `DerivedData` was already wiped is not counted twice.
 5. `old-records`: delete job folders under `jobs/` and session folders under `sessions/` that ended more than 14 days ago. A job has ended when its state is terminal and its `runner.lock` is not held; a session when its state is `ended` and its `session.lock` is not held. The age is the `updated_at` of its state. A record that is not ended, or whose state cannot be read, is never deleted.
+
+With `--nightly` only, `old-test-files` comes next, before the stage rules remove the stages it reads. Sandboxed processes ignore the temp folder suffix (see [Temporary files](#temporary-files)), so a sandboxed app, a UI test runner and `testmanagerd` keep files that nothing else removes. The rule deletes the direct entries, whatever their name, that were last modified more than 24 hours ago (a folder's own modification time counts, not that of what is in it) in:
+
+- `~/Library/Daemon Containers/<uuid>/Data/tmp/Attachments` of `testmanagerd`: the container whose `.com.apple.containermanagerd.metadata.plist` has `MCMMetadataIdentifier` `com.apple.testmanagerd`;
+- `~/Library/Containers/<bundle id>/Data/tmp` of every app in a product folder of a test stage, UI test runners (`<id>.xctrunner`) included. The id comes from the client's build, so only `[A-Za-z0-9.-]+` other than `.` and `..` is used.
+
+There is one action per folder that has such entries, with `"root": "home"`, its path relative to builder's home, the total bytes of the old entries and the reason `<n> entries older than 24 hours`. A symbolic link anywhere below the home folder is refused. A folder that cannot be read or deleted from is a `skip` with the reason, and gc goes on. The bytes are on the internal disk, so they do not count toward the estimate of free space. An app is found only while some stage holds it: the containers of an app whose stage was removed or evicted, or that was never staged (only macOS UI runs stage), are not cleaned.
 
 Then, on every schedule, the rules for test stages (see The test stage), which delete in the stage root on the internal disk. Their paths are the workspace id (rule 8: `sessions/<session-id>`), and their JSON actions carry `"root": "stage"`:
 
@@ -480,8 +487,8 @@ Any deletion inside a workspace (the workspace itself, its `DerivedData` or a `r
 }
 ```
 
-- `rule` is one of `gone-workspace`, `stale-workspace`, `old-results`, `ci-derived-data`, `packages-wipe`, `low-disk-derived-data`, `old-records`, `stage-of-removed-workspace`, `stale-stage`, `session-stage-of-ended-session`.
-- `path` is relative to the mac-test root, or, for an action with `"root": "stage"`, to the stage root. `root` is `"mac-test"` or `"stage"` on every action. For `packages-wipe` it names the package folder whose contents are deleted. `bytes` is the allocated size, measured without following links.
+- `rule` is one of `gone-workspace`, `stale-workspace`, `old-results`, `ci-derived-data`, `packages-wipe`, `low-disk-derived-data`, `old-records`, `stage-of-removed-workspace`, `stale-stage`, `session-stage-of-ended-session`, `old-test-files`.
+- `path` is relative to the mac-test root, or, for an action with `"root": "stage"`, to the stage root, or, with `"root": "home"`, to builder's home. `root` is `"mac-test"`, `"stage"` or `"home"` on every action. For `packages-wipe` it names the package folder whose contents are deleted. `bytes` is the allocated size, measured without following links.
 - `action` is `delete` or `skip`. In a real run an action that could not be carried out (a lock was taken meanwhile, a deletion failed) is reported as a `skip` with the reason, and gc goes on with the next one.
 - `free_bytes_before` and `free_bytes_after` are the space available on the volume of the root. In a dry run `free_bytes_after` is an estimate: `free_bytes_before` plus the bytes of the `delete` actions.
 - `reports` is empty except with `--weekly`. It measures (bytes and number of direct entries; a missing folder is 0) four folders of builder's home and deletes nothing in them: `diagnostic-reports` (`~/Library/Logs/DiagnosticReports`), `xctest-devices` (`~/Library/Developer/XCTestDevices`), `xcode-derived-data` (`~/Library/Developer/Xcode/DerivedData`) and `coresimulator-caches` (`~/Library/Developer/CoreSimulator/Caches`). `path` is absolute here.
@@ -502,7 +509,9 @@ All of gc's deletion, and the `DerivedData` deletion of a job submitted with `--
 - It then empties `.trash` one descriptor-relative step at a time: entries are classified with `fstatat(AT_SYMLINK_NOFOLLOW)`, directories are opened with `O_NOFOLLOW` and emptied before `unlinkat(AT_REMOVEDIR)`, everything else, links included, is unlinked without being followed. `removefile(3)` is not used.
 - Every real run empties `.trash` first (leftovers of a crashed run, and folders that `--clean` jobs moved there) and again at the end. A dry run does neither.
 
-The stage root has its own instance of the routine with the same walk, rename and emptying; only its protected names differ: `.trash` is off limits and no folder is protected, because its entries are the workspace folders themselves. This is the one place outside `/Volumes/Build` where `mac-run` deletes. The owner approved the exception: a UI test runner built on the external volume asks macOS for access to a removable volume and hangs until someone answers, so macOS UI test products run from a copy on the internal disk (see The test stage), and that copy has to be pruned there. A real run empties the stage root's `.trash` at the same times as the mac-test one.
+The stage root has its own instance of the routine with the same walk, rename and emptying; only its protected names differ: `.trash` is off limits and no folder is protected, because its entries are the workspace folders themselves. The owner approved this exception outside `/Volumes/Build`: a UI test runner built on the external volume asks macOS for access to a removable volume and hangs until someone answers, so macOS UI test products run from a copy on the internal disk (see The test stage), and that copy has to be pruned there. A real run empties the stage root's `.trash` at the same times as the mac-test one.
+
+The other places outside `/Volumes/Build` where `mac-run` deletes, also approved by the owner, are the two temp folders of its own tools (see [Temporary files](#temporary-files)) and the folders of `old-test-files`. There the routine is confined to the one folder being cleaned: its trash is a `.trash` inside that folder, which stays, empty. It is never rooted at the home folder, whose `.trash` would be the user's own `~/.Trash`.
 
 The weekly reports measure sizes with the same no-follow walk, from builder's home.
 
@@ -517,7 +526,7 @@ The weekly reports measure sizes with the same no-follow walk, from builder's ho
 2026-01-31T03:00:03Z gc finished schedule=nightly dry_run=false deleted=1 skipped=1 freed_bytes=12000000000
 ```
 
-Stage actions are logged with the path `stage/<workspace-id>`. A dry run writes only the summary line. `freed_bytes` is the sum of the `delete` actions. `doctor`'s `last-cleanup` check looks for a `schedule=nightly dry_run=false` line.
+Stage actions are logged with the path `stage/<workspace-id>`, and `old-test-files` actions with `home/<path>`. A dry run writes only the summary line. `freed_bytes` is the sum of the `delete` actions. `doctor`'s `last-cleanup` check looks for a `schedule=nightly dry_run=false` line.
 
 #### Locking
 
@@ -640,7 +649,7 @@ On macOS, every launch of the app in a session prepares the desktop first and wa
 
 A macOS session started with `--driver xctest` (the default) acts on the app through a UI test that `mac-run` runs for the length of the session, so no privacy grant is needed. The driver's own contract (the request and response, the commands it serves, the checks, the tree, resize, how it stops) is [xcdriver.md](xcdriver.md); this section is what `mac-run` does around it. `mac-run` still starts, terminates and resets the app itself (`macui launch` and `macui terminate`, which need no grant).
 
-- Where: `<internal>/driver/` in the session's internal folder (see The session's internal folder). It holds `products/` (a copy of `xcdriver/` beside `mac-run`, made with Homebrew `rsync -a --delete` like the app copy, so the runner runs from the internal disk and the stage sweep at the next session start stops a leftover one; `MacNodeXCDriver.xctestrun` is in it), `xcodebuild.log`, `result.xcresult`, and the files of a call below.
+- Where: `<internal>/driver/` in the session's internal folder (see The session's internal folder). It holds `products/` (a copy of `xcdriver/` beside `mac-run`, made with Homebrew `rsync -a --delete` like the app copy, so the runner runs from the internal disk and the stage sweep at the next session start stops a leftover one; `MacNodeXCDriver.xctestrun` is in it), `xcodebuild.log`, `result.xcresult`, `DerivedData/`, and the files of a call below.
 - Start (keeper, after the app is launched): writes `products/MacNodeXCDriver.xctestrun` over the copied template, adding `MACNODE_XCDRIVER_DIR=<internal>/driver` and `MACNODE_XCDRIVER_MAX_SECONDS=<20 minutes + 120 s>` to the test target's `TestingEnvironmentVariables`. The template's `__TESTROOT__` stays: the file sits in the products folder, and `xcodebuild` resolves it to that folder. It starts `xcodebuild test-without-building -xctestrun <it> -destination platform=macOS -test-timeouts-enabled NO -resultBundlePath <internal>/driver/result.xcresult` as a child of the keeper, with its output in `xcodebuild.log`, then sends `hello` until the driver answers, for at most 60 s (a try waits 3 s). It gives up at once when `xcodebuild` has exited.
 - A call: `mac-run ui` makes a random token (32 bytes from `SecRandomCopyBytes`, as hex), listens on `127.0.0.1` with a port the system chooses and writes `<internal>/driver/request.json` atomically (a temporary name, renamed), readable by the owner only. The request carries the argument list of a target-bound `macui` command: its name, `--pid --bundle-id --app-path` from the session's state (as for `macui`), then its options. `type` gives its text as `--text-file`, the `type.txt` of the session's internal folder, which the driver reads; `capture` gives `--output`, which the driver ignores. `mac-run` accepts one connection, requires the token line and the request's id, decodes the response and removes `request.json`, on every path. The format is in [xcdriver.md](xcdriver.md#request-and-response).
 - Wait: a call waits 60 s for the connection.
@@ -734,10 +743,12 @@ The session's state records the app's path, bundle identifier, executable and, o
   Devices/       (builder's simulator device set; not under <root>, see Simulator pool)
 ~/Library/Caches/mac-node/stage/      (the stage root, on the internal disk; see The test stage)
   <workspace-id>/
-    <product folder>/  <name>.xctestrun  .last-used
+    <product folder>/  <name>.xctestrun  DerivedData/  .last-used
   sessions/<session-id>/
     app-output.log  screen.png  type.txt  home-<n>/  app/<Name>.app
   .trash/        (gc and eviction move what they delete here, then empty it)
+<builder's temp folder>/              (see Temporary files)
+  mac-node-build/  mac-node-desktop/
 ```
 
 All files are written atomically as JSON with sorted keys and ISO 8601 dates. Clients should read through `mac-run`, not these files.
@@ -865,11 +876,24 @@ macOS UI work runs on builder's real desktop, so other apps and their windows ca
 - Never: apart from that, an app is never quit, and nothing is unhidden afterwards. Hiding apps never fails a job or a session; what goes wrong there is logged. Only a system dialog fails the work, as described next.
 - A system dialog (a privacy prompt shown by `UserNotificationCenter`) cannot be hidden, and `mac-run` never clicks or dismisses it. It swallows clicks meant for the app, so work fails fast instead: before the desktop is prepared in a macOS UI test run, and before every `macui launch` of a session (start, `ui launch`, `ui reset`), a `UserNotificationCenter` window on screen fails the job with outcome `error` (exit 70, tests not started), or the session start or the action (exit 70), with `A system dialog (UserNotificationCenter) is on builder's desktop at <x>,<y> <w>x<h>; someone at the Mac must answer it (for macui's screen-capture alert: Allow). Nothing was clicked.` Nothing is launched. Someone at the Mac must answer it; `doctor` warns about it too.
 
+## Temporary files
+
+Test runs must not fill the internal disk, whatever the tests name their files.
+
+- **Temp folders.** A process with `DIRHELPER_USER_DIR_SUFFIX=<name>` in its environment gets `<builder's temp folder>/<name>/` as its user temp folder (and `<cache folder>/<name>/` as its cache folder); `TMPDIR` does not do that. `mac-run` uses one fixed name per exclusive resource, so two running jobs never share one:
+  - `mac-node-build` for the tools run under the `build` lock (`build`, `build-for-testing`, `swift test`);
+  - `mac-node-desktop` for macOS test runs and XCTest driver sessions, which hold `mac-desktop`.
+
+  The tools also get `TEST_RUNNER_DIRHELPER_USER_DIR_SUFFIX`, which `xcodebuild` hands on to the test processes, and macOS UI runs add the variable to `UITargetAppEnvironmentVariables` in the staged `.xctestrun`, because the app under test does not inherit the environment. iOS simulator tests get nothing. The app of a UI session is launched without it.
+- **Emptying.** While the lock is held, the folder's contents are deleted before and after the job or session, through [the confined delete routine](#the-confined-delete-routine). A failure is logged and does not change the outcome. macOS does not let builder remove such a folder itself, so the names are reused. The suffixed cache folder is left alone: it is a reusable cache. Nothing is deleted directly in builder's temp folder, which holds live files of macOS services and runner sockets.
+- **Derived data.** Every `test-without-building` passes `-derivedDataPath`, without which each run adds a folder to `~/Library/Developer/Xcode/DerivedData`. macOS UI runs use `DerivedData/` in the job's stage (the build volume would raise a privacy prompt), which the next staging deletes and stage eviction covers. Other test runs use the workspace's `DerivedData`, and the XCTest driver `driver/DerivedData` in the session's internal folder.
+- **Limits.** Apple does not document the variable; if a macOS release stops honouring it, files pile up in the temp folder again and `doctor`'s `internal-disk` check is the backstop. Sandboxed processes ignore it: what they leave is removed by gc's `old-test-files` rule.
+
 ## The test stage
 
 A macOS UI test runner built into `DerivedData` on `/Volumes/Build` asks macOS for access to a removable volume once per build and hangs until someone answers. A runner copied to the internal disk does not ask. So for macOS `ui` and `all` test jobs, the runner copies the test products to a stage and runs the tests from there. Unit and package tests and iOS simulator tests run in place.
 
-- Where: `~/Library/Caches/mac-node/stage/<workspace-id>/`, one stage per workspace. It holds the product folders that the `.xctestrun` names (for example `Debug/`), the `.xctestrun`, and an empty `.last-used` file whose modification time is the stage's last use.
+- Where: `~/Library/Caches/mac-node/stage/<workspace-id>/`, one stage per workspace. It holds the product folders that the `.xctestrun` names (for example `Debug/`), the `.xctestrun` (with the variable of [Temporary files](#temporary-files) added), the run's `DerivedData/`, and an empty `.last-used` file whose modification time is the stage's last use.
 - When: after the build, inside the job's workspace lock. Both the test enumeration and `test-without-building` use the staged `.xctestrun`.
 - Desktop: on the same jobs the runner hides the other apps before the tests start; see [Desktop preparation](#desktop-preparation).
 - Kept and synced: the stage stays after the job and the next job updates it with Homebrew `rsync -a --delete --delete-excluded`, so unchanged files are not copied again and product folders or `.xctestrun` files that the new build no longer has are removed. `.last-used` is rewritten after each copy.
