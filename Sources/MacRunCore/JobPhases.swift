@@ -174,7 +174,7 @@ extension JobExecution {
 
         let testLock = try acquireLock(testResourceLocks())
         defer { testLock.release() }
-        // Simulator apps and runners are sandboxed by the simulator, so only macOS runs take a temp folder.
+        // What simulator apps and runners write is in their simulator copy, which is deleted after the run.
         if request.platform == .macos { claimTemporaryFolder(.desktop) }
         defer { releaseTemporaryFolder() }
         try setState(.testing, "Running \(kind.rawValue) tests")
