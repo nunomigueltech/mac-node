@@ -236,6 +236,7 @@ struct SessionKeeper {
         }
         attempt("delete the session's files on the internal disk", session) { try store.deleteInternalFiles(of: session.id) }
         emptyDriverTemporaryFolder(of: session)
+        deleteOldTestFiles(of: session)
         if let copy = session.simulator { simulatorPool.checkIn(copy) }
 
         // The resource goes first: a client that sees `ended` may start a session at once.
@@ -254,6 +255,13 @@ struct SessionKeeper {
         attempt("empty the temporary folder \(TemporaryFolder.desktop.rawValue)", session) {
             try TemporaryFolder.desktop.empty(in: paths.userTemporaryDirectory)
         }
+    }
+
+    /// Only a macOS session that got `mac-desktop` may delete them; its app has stopped by now.
+    private func deleteOldTestFiles(of session: RunningSession) {
+        guard session.request.target == .mac, session.resourceLock != nil else { return }
+        TestFileFolders(paths: paths, now: now)
+            .deleteOldEntries(sessionAppBundleID: session.status.app.bundleID, log: { log($0, session) })
     }
 
     /// An action (`app_reset`, `app_launch`) starts the app again and stores its new pid, which

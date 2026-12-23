@@ -14,8 +14,8 @@ public enum ConfinedDeletionError: Error, Equatable, CustomStringConvertible {
     }
 }
 
-/// The only code that deletes what gc, stage eviction and `TemporaryFolder` remove: under the mac-test root, the
-/// stage root, the temp folders mac-run gives its tools and the folders of `TestFileFolders`.
+/// The only code that deletes what gc, stage eviction, `TemporaryFolder` and `TestFileFolders` remove: under the
+/// mac-test root, the stage root, the temp folders mac-run gives its tools and the test file folders.
 /// The two fixed files `drain` and `.doctor-probe` are removed directly by `drain --resume` and by doctor.
 ///
 /// A target is a path relative to the root. Every parent component is opened with `O_NOFOLLOW` from a

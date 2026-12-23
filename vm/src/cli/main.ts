@@ -495,7 +495,7 @@ function printCleanupSummary({ gc, goneWorkspaceIds, warnings }: CleanupReport, 
     io.out(`Workspaces whose source folder is gone: ${goneWorkspaceIds.join(", ")}`);
   }
   for (const action of gc.actions) {
-    const path = action.root === "stage" || action.root === "home" ? `${action.root}/${action.path}` : action.path;
+    const path = action.root === "stage" ? `stage/${action.path}` : action.path;
     io.out(`${action.action.toUpperCase()} ${action.rule} ${path} (${formatBytes(action.bytes)}): ${action.reason}`);
   }
   for (const report of gc.reports) {

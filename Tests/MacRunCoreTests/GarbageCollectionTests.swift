@@ -38,13 +38,12 @@ private func makeSnapshot(
     schedule: GarbageCollectionSchedule = .regular, freeBytes: Int = plentyOfFreeBytes,
     goneWorkspaceIDs: [String] = [], workspaces: [WorkspaceSnapshot] = [],
     packageFolders: [PackageFolderSnapshot] = [], isBuildLockHeld: Bool = false, records: [RecordSnapshot] = [],
-    stages: [StageSnapshot] = [], sessionStages: [SessionStageSnapshot] = [],
-    testFileFolders: [TestFileFolderSnapshot] = []
+    stages: [StageSnapshot] = [], sessionStages: [SessionStageSnapshot] = []
 ) -> GarbageCollectionSnapshot {
     GarbageCollectionSnapshot(
         now: now, schedule: schedule, freeBytes: freeBytes, goneWorkspaceIDs: goneWorkspaceIDs,
         workspaces: workspaces, packageFolders: packageFolders, isBuildLockHeld: isBuildLockHeld, records: records,
-        stages: stages, sessionStages: sessionStages, testFileFolders: testFileFolders)
+        stages: stages, sessionStages: sessionStages)
 }
 
 private func makeStage(
@@ -451,25 +450,6 @@ private extension GarbageCollectionPlan {
     @Test func doesNotCountFolderBytesAsFreeSpaceOnTheBuildVolume() {
         let result = plan(makeSnapshot(freeBytes: plentyOfFreeBytes, sessionStages: [makeSessionStage(bytes: 5_000)]))
 
-        #expect(result.estimatedFreeBytesAfter == plentyOfFreeBytes)
-    }
-}
-
-@Suite struct OldTestFilesRuleTests {
-    private let folder = TestFileFolderSnapshot(
-        path: "Library/Containers/dev.macnode.fixture/Data/tmp", oldEntryCount: 1, oldEntryBytes: 500, problem: nil)
-
-    @Test(arguments: [GarbageCollectionSchedule.regular, .weekly])
-    func runsOnlyNightly(schedule: GarbageCollectionSchedule) {
-        let result = plan(makeSnapshot(schedule: schedule, testFileFolders: [folder]))
-
-        #expect(result.actions.isEmpty)
-    }
-
-    @Test func theirBytesDoNotCountAsFreedOnTheBuildVolume() {
-        let result = plan(makeSnapshot(schedule: .nightly, testFileFolders: [folder]))
-
-        #expect(result.paths(.delete, rule: .oldTestFiles) == [folder.path])
         #expect(result.estimatedFreeBytesAfter == plentyOfFreeBytes)
     }
 }

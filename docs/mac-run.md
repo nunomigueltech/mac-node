@@ -425,12 +425,12 @@ Read-only. It takes no options and lists every workspace folder whose `meta.json
 
 ### `gc [--dry-run] [--nightly | --weekly] [--gone-workspace <id>]...`
 
-Deletes what the Mac no longer needs, so the volume keeps its free space. The VM runs it on a schedule (see below); an agent can also call it. All deletion goes through one routine (see The confined delete routine), under the mac-test root, the stage root for test stages and, nightly, the folders of old test files.
+Deletes what the Mac no longer needs, so the volume keeps its free space. The VM runs it on a schedule (see below); an agent can also call it. All deletion goes through one routine (see The confined delete routine), under the mac-test root and, for test stages, the stage root.
 
 | Option | Meaning |
 | --- | --- |
 | `--dry-run` | Plans and reports; changes nothing (see Dry run) |
-| `--nightly` | The regular rules plus the nightly wipe and the old test files. Exclusive with `--weekly` (64) |
+| `--nightly` | The regular rules plus the nightly wipe. Exclusive with `--weekly` (64) |
 | `--weekly` | The regular rules plus the weekly wipe and reports. Exclusive with `--nightly` (64) |
 | `--gone-workspace <id>` | Repeatable. A workspace whose source directory no longer exists on the client. Each value must be 16 lowercase hex digits (65, naming the value, otherwise) |
 
@@ -448,13 +448,6 @@ The regular rules run on every schedule, in this order:
 
 4. `low-disk-derived-data`: while the estimated free space is below 150 GB (150 * 10^9 bytes), delete the `DerivedData` folder of the remaining workspaces, least recently used first, until the estimate reaches 150 GB. The estimate counts what the earlier rules free. A workspace whose `DerivedData` was already wiped is not counted twice.
 5. `old-records`: delete job folders under `jobs/` and session folders under `sessions/` that ended more than 14 days ago. A job has ended when its state is terminal and its `runner.lock` is not held; a session when its state is `ended` and its `session.lock` is not held. The age is the `updated_at` of its state. A record that is not ended, or whose state cannot be read, is never deleted.
-
-With `--nightly` only, `old-test-files` comes next, before the stage rules remove the stages it reads. Sandboxed processes ignore the temp folder suffix (see [Temporary files](#temporary-files)), so a sandboxed app, a UI test runner and `testmanagerd` keep files that nothing else removes. The rule deletes the direct entries, whatever their name, that were last modified more than 24 hours ago (a folder's own modification time counts, not that of what is in it) in:
-
-- `~/Library/Daemon Containers/<uuid>/Data/tmp/Attachments` of `testmanagerd`: the container whose `.com.apple.containermanagerd.metadata.plist` has `MCMMetadataIdentifier` `com.apple.testmanagerd`;
-- `~/Library/Containers/<bundle id>/Data/tmp` of every app in a product folder of a test stage, UI test runners (`<id>.xctrunner`) included. The id comes from the client's build, so only `[A-Za-z0-9.-]+` other than `.` and `..` is used.
-
-What an earlier run moved into a folder's `.trash` and could not unlink counts as such entries and is deleted too. There is one action per folder that has such entries, with `"root": "home"`, its path relative to builder's home, their total bytes and the reason `<n> entries older than 24 hours`. A copied file keeps its source's modification time, and writing deep inside a folder does not change the folder's, so a running macOS test may own entries that look old: the rule holds the `mac-desktop` lock while it deletes, and its action is a `skip` (`mac-desktop is in use`) when a job or session holds it. A symbolic link anywhere below the home folder is refused. A folder that cannot be read or deleted from is a `skip` with the reason, and gc goes on. The bytes are on the internal disk, so they do not count toward the estimate of free space. An app is found only while some stage holds it: the containers of an app whose stage was removed or evicted, or that was never staged (only macOS UI runs stage), are not cleaned.
 
 Then, on every schedule, the rules for test stages (see The test stage), which delete in the stage root on the internal disk. Their paths are the workspace id (rule 8: `sessions/<session-id>`), and their JSON actions carry `"root": "stage"`:
 
@@ -487,10 +480,10 @@ Any deletion inside a workspace (the workspace itself, its `DerivedData` or a `r
 }
 ```
 
-- `rule` is one of `gone-workspace`, `stale-workspace`, `old-results`, `ci-derived-data`, `packages-wipe`, `low-disk-derived-data`, `old-records`, `stage-of-removed-workspace`, `stale-stage`, `session-stage-of-ended-session`, `old-test-files`.
-- `path` is relative to the mac-test root, or, for an action with `"root": "stage"`, to the stage root, or, with `"root": "home"`, to builder's home. `root` is `"mac-test"`, `"stage"` or `"home"` on every action. For `packages-wipe` it names the package folder whose contents are deleted. `bytes` is the allocated size, measured without following links.
+- `rule` is one of `gone-workspace`, `stale-workspace`, `old-results`, `ci-derived-data`, `packages-wipe`, `low-disk-derived-data`, `old-records`, `stage-of-removed-workspace`, `stale-stage`, `session-stage-of-ended-session`.
+- `path` is relative to the mac-test root, or, for an action with `"root": "stage"`, to the stage root. `root` is `"mac-test"` or `"stage"` on every action. For `packages-wipe` it names the package folder whose contents are deleted. `bytes` is the allocated size, measured without following links.
 - `action` is `delete` or `skip`. In a real run an action that could not be carried out (a lock was taken meanwhile, a deletion failed) is reported as a `skip` with the reason, and gc goes on with the next one.
-- `free_bytes_before` and `free_bytes_after` are the space available on the volume of the root. In a dry run `free_bytes_after` is an estimate: `free_bytes_before` plus the bytes of the `delete` actions in the mac-test root.
+- `free_bytes_before` and `free_bytes_after` are the space available on the volume of the root. In a dry run `free_bytes_after` is an estimate: `free_bytes_before` plus the bytes of the `delete` actions.
 - `reports` is empty except with `--weekly`. It measures (bytes and number of direct entries; a missing folder is 0) four folders of builder's home and deletes nothing in them: `diagnostic-reports` (`~/Library/Logs/DiagnosticReports`), `xctest-devices` (`~/Library/Developer/XCTestDevices`), `xcode-derived-data` (`~/Library/Developer/Xcode/DerivedData`) and `coresimulator-caches` (`~/Library/Developer/CoreSimulator/Caches`). `path` is absolute here.
 
 Exit 75 when another `gc` holds `locks/gc.lock`: `mac-run: Another gc is running (it holds locks/gc.lock)`.
@@ -503,7 +496,7 @@ Exit 75 when another `gc` holds `locks/gc.lock`: `mac-run: Another gc is running
 
 All of gc's deletion, and the `DerivedData` deletion of a job submitted with `--clean`, is one routine, `ConfinedDeletion` (the files `<root>/drain` and doctor's `.doctor-probe` are removed directly by `drain --resume` and `doctor`):
 
-- It resolves the root once with `realpath`. For the temp folders and the folders of `old-test-files`, which whoever writes there could replace with a link, only builder's temp folder or home is resolved, and the folders from it to the root are opened without following links. A target is a path relative to the root; absolute paths, empty paths and `.` or `..` components are refused, and so are the root, `.trash`, the folders `jobs`, `sessions`, `workspaces`, `locks` and `packages` themselves (only what is inside them may go), and `ci` and everything inside it.
+- It resolves the root once with `realpath`. For the temp folders and the test file folders (see [Temporary files](#temporary-files)), which whoever writes there could replace with a link, only builder's temp folder or home is resolved, and the folders from it to the root are opened without following links. A target is a path relative to the root; absolute paths, empty paths and `.` or `..` components are refused, and so are the root, `.trash`, the folders `jobs`, `sessions`, `workspaces`, `locks` and `packages` themselves (only what is inside them may go), and `ci` and everything inside it.
 - It walks from a descriptor of the root to the target's parent one component at a time with `openat(O_DIRECTORY | O_NOFOLLOW)`. A symbolic link on the way fails the walk and the target is refused, so nothing behind a link is touched.
 - It does not delete in place. It renames the target into `<root>/.trash` as `<uuid>-<name>` with `renameat`, which moves a symbolic link itself and never what it points to. A rename across volumes (`EXDEV`) is refused. A target that is already gone is not an error.
 - It then empties `.trash` one descriptor-relative step at a time: entries are classified with `fstatat(AT_SYMLINK_NOFOLLOW)`, directories are opened with `O_NOFOLLOW` and emptied before `unlinkat(AT_REMOVEDIR)`, everything else, links included, is unlinked without being followed. `removefile(3)` is not used.
@@ -511,7 +504,7 @@ All of gc's deletion, and the `DerivedData` deletion of a job submitted with `--
 
 The stage root has its own instance of the routine with the same walk, rename and emptying; only its protected names differ: `.trash` is off limits and no folder is protected, because its entries are the workspace folders themselves. The owner approved this exception outside `/Volumes/Build`: a UI test runner built on the external volume asks macOS for access to a removable volume and hangs until someone answers, so macOS UI test products run from a copy on the internal disk (see The test stage), and that copy has to be pruned there. A real run empties the stage root's `.trash` at the same times as the mac-test one.
 
-The other places outside `/Volumes/Build` where `mac-run` deletes, also approved by the owner, are the two temp folders of its own tools (see [Temporary files](#temporary-files)) and the folders of `old-test-files` (see [`gc`](#gc---dry-run---nightly----weekly---gone-workspace-id)). There the routine is confined to the one folder being cleaned: its trash is a `.trash` inside that folder, which stays, empty. It is never rooted at the home folder, whose `.trash` would be the user's own `~/.Trash`.
+The other places outside `/Volumes/Build` where `mac-run` deletes, also approved by the owner, are the two temp folders of its own tools and the folders of old test files (see [Temporary files](#temporary-files) for both). There the routine is confined to the one folder being cleaned: its trash is a `.trash` inside that folder, which stays, empty. It is never rooted at the home folder, whose `.trash` would be the user's own `~/.Trash`.
 
 The weekly reports measure sizes with the same no-follow walk, from builder's home.
 
@@ -526,11 +519,11 @@ The weekly reports measure sizes with the same no-follow walk, from builder's ho
 2026-01-31T03:00:03Z gc finished schedule=nightly dry_run=false deleted=1 skipped=1 freed_bytes=12000000000
 ```
 
-Stage actions are logged with the path `stage/<workspace-id>`, and `old-test-files` actions with `home/<path>`. A dry run writes only the summary line. `freed_bytes` is the sum of the `delete` actions. `doctor`'s `last-cleanup` check looks for a `schedule=nightly dry_run=false` line.
+Stage actions are logged with the path `stage/<workspace-id>`. A dry run writes only the summary line. `freed_bytes` is the sum of the `delete` actions. `doctor`'s `last-cleanup` check looks for a `schedule=nightly dry_run=false` line.
 
 #### Locking
 
-`gc` takes `locks/gc.lock` (flock, never deleted) without waiting, so two runs never overlap, and holds it to the end. Jobs and sessions need no knowledge of gc: gc only takes a workspace's `.job.lock`, the `build` lock or, for `old-test-files`, the `mac-desktop` lock, for the time of one deletion and without waiting, never two of them at once.
+`gc` takes `locks/gc.lock` (flock, never deleted) without waiting, so two runs never overlap, and holds it to the end. Jobs and sessions need no knowledge of gc: gc only takes a workspace's `.job.lock` or the `build` lock for the time of one deletion, never both a workspace and a global resource at once.
 
 #### Schedule
 
@@ -887,7 +880,12 @@ Test runs must not fill the internal disk, whatever the tests name their files.
   The tools also get `TEST_RUNNER_DIRHELPER_USER_DIR_SUFFIX`, which `xcodebuild` hands on to the test processes, and macOS UI runs add the variable to `UITargetAppEnvironmentVariables` in the staged `.xctestrun`, because the app under test does not inherit the environment. iOS simulator tests get nothing. The app of a UI session is launched without it.
 - **Emptying.** While the lock is held, the folder's contents are deleted before and after the job or session, through [the confined delete routine](#the-confined-delete-routine). A failure is logged and does not change the outcome. macOS does not let builder remove such a folder itself, so the names are reused. The suffixed cache folder is left alone: it is a reusable cache. Nothing is deleted directly in builder's temp folder, which holds live files of macOS services and runner sockets.
 - **Derived data.** Every `test-without-building` passes `-derivedDataPath`, without which each run adds a folder to `~/Library/Developer/Xcode/DerivedData`. macOS UI runs use `DerivedData/` in the job's stage (the build volume would raise a privacy prompt), which the next staging deletes and stage eviction covers. Other test runs use the workspace's `DerivedData`, and the XCTest driver `driver/DerivedData` in the session's internal folder.
-- **Limits.** Apple does not document the variable; if a macOS release stops honouring it, files pile up in the temp folder again and `doctor`'s `internal-disk` check is the backstop. Sandboxed processes ignore it: what they leave is removed by gc's `old-test-files` rule.
+- **Limits.** Apple does not document the variable; if a macOS release stops honouring it, files pile up in the temp folder again and `doctor`'s `internal-disk` check is the backstop. Sandboxed processes ignore it: see Old test files.
+- **Old test files.** A sandboxed app, a UI test runner and `testmanagerd` keep files that nothing else removes. Every macOS UI test job (`ui` and `all`) and every macOS session deletes them as it ends, whatever its result, once its test processes and app are stopped and while it still holds `mac-desktop`. It deletes the direct entries, whatever their name, that were last modified more than 24 hours ago (a folder's own modification time counts, not that of what is in it) in:
+  - `~/Library/Daemon Containers/<uuid>/Data/tmp/Attachments` of `testmanagerd`: the container whose `.com.apple.containermanagerd.metadata.plist` has `MCMMetadataIdentifier` `com.apple.testmanagerd`;
+  - `~/Library/Containers/<bundle id>/Data/tmp` of every app in a product folder of a test stage, UI test runners (`<id>.xctrunner`) included, and in a session also of the session's app. The id comes from the client's build, so only `[A-Za-z0-9.-]+` other than `.` and `..` is used.
+
+  What an earlier deletion moved into a folder's `.trash` and could not unlink counts as such entries and is deleted too. Each cleaned folder is a line in the job's or session's log and in `gc.log` (`delete rule=test-file-cleanup path=~/<path> bytes=<n> reason=<n> entries older than 24 hours`). A symbolic link anywhere below the home folder is refused. A folder that cannot be read or deleted from is logged, the others are still cleaned, and the outcome does not change. An app's container is found only while some stage holds the app (only macOS UI runs stage) or during its own session. Nothing cleans up for a runner or keeper that was killed; the next macOS UI job or session does.
 
 ## The test stage
 

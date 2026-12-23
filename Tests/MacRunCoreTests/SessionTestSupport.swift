@@ -437,11 +437,16 @@ final class SessionTestEnvironment: @unchecked Sendable {
     func makeKeeper(
         isTerminationRequested: @escaping @Sendable () -> Bool = { false },
         actionLockWaitSeconds: TimeInterval = 0.2,
-        onSleep: @escaping @Sendable () -> Void = {}
+        onSleep: @escaping @Sendable () -> Void = {},
+        onTimeRead: @escaping @Sendable () -> Void = {}
     ) -> SessionKeeper {
         let clock = clock
         return SessionKeeper(
-            paths: paths, now: { clock.now },
+            paths: paths,
+            now: {
+                onTimeRead()
+                return clock.now
+            },
             sleep: { seconds in
                 clock.advance(by: seconds)
                 onSleep()

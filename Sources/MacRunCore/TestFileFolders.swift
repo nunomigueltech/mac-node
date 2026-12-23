@@ -1,105 +1,97 @@
 import Foundation
 
-/// A folder of `TestFileFolders` with something to delete, or one that could not be read.
-struct TestFileFolderSnapshot: Equatable {
-    /// Relative to the home folder.
-    let path: String
-    let oldEntryCount: Int
-    let oldEntryBytes: Int
-    /// Why the folder could not be read; nil when it was.
-    let problem: String?
-}
-
 /// The folders of builder's home where sandboxed test processes leave files that nothing else removes: the `tmp`
 /// folder of the container of every app and UI test runner in a test stage, and the attachments folder of
 /// `testmanagerd`. `TemporaryFolder` cannot reach them, because sandboxed processes ignore its suffix.
+/// Old entries are deleted by the holder of `mac-desktop`, once its tests and app have stopped.
 /// Every path is relative to the home folder, and a symbolic link anywhere below it is refused.
 struct TestFileFolders {
+    private static let maximumEntryAgeSeconds: TimeInterval = 24 * 60 * 60
     private static let containersPath = "Library/Containers"
     private static let daemonContainersPath = "Library/Daemon Containers"
     private static let daemonContainerMetadataName = ".com.apple.containermanagerd.metadata.plist"
     private static let testManagerIdentifier = "com.apple.testmanagerd"
 
-    let homeDirectory: URL
-    let stageRoot: URL
+    let paths: MacTestPaths
+    let now: @Sendable () -> Date
 
-    /// The folders that hold entries last modified before `cutoff` or something in their trash, and those that
-    /// could not be read.
-    func readSnapshots(stagedWorkspaceIDs: [String], modifiedBefore cutoff: Date) -> [TestFileFolderSnapshot] {
-        var snapshots: [TestFileFolderSnapshot] = []
-        var folderPaths = readBundleIDs(stagedBy: stagedWorkspaceIDs).sorted().map { "\(Self.containersPath)/\($0)/Data/tmp" }
+    /// Deletes what is older than a day, and what is in a folder's trash, logging each cleaned folder to `log`
+    /// and gc.log. A folder that cannot be cleaned is logged, and the others still are cleaned. A session's app
+    /// is in no test stage, so its bundle id is passed in.
+    func deleteOldEntries(sessionAppBundleID: String? = nil, log: (String) -> Void) {
+        let bundleIDs = readStagedBundleIDs().union([sessionAppBundleID].compactMap { $0 }).filter(Self.isSafeBundleID)
+        var folderPaths = bundleIDs.sorted().map { "\(Self.containersPath)/\($0)/Data/tmp" }
         do {
             folderPaths = try findTestManagerAttachmentPaths() + folderPaths
         } catch {
-            snapshots.append(unreadable(Self.daemonContainersPath, error))
+            log("Could not clean ~/\(Self.daemonContainersPath): \(describeForUser(error))")
         }
         for path in folderPaths {
             do {
-                let entryPaths =
-                    try listEntryNames(in: path, modifiedBefore: cutoff).map { "\(path)/\($0)" }
-                    + listTrashEntryPaths(of: path)
-                guard !entryPaths.isEmpty else { continue }
-                let home = try ConfinedDeletion(root: homeDirectory)
-                let bytes = try entryPaths.reduce(0) { $0 + (try home.allocatedSize(of: $1)) }
-                snapshots.append(
-                    TestFileFolderSnapshot(
-                        path: path, oldEntryCount: entryPaths.count, oldEntryBytes: bytes, problem: nil))
+                try deleteOldEntries(in: path, log: log)
             } catch {
-                snapshots.append(unreadable(path, error))
+                log("Could not clean ~/\(path): \(describeForUser(error))")
             }
         }
-        return snapshots
     }
 
-    /// Deletes the entries of one folder that were last modified before `cutoff`, and what is in its trash. The deletion is confined to
-    /// that folder, so its trash is inside it: a trash in the home folder would be the user's own `~/.Trash`.
-    func deleteEntries(in path: String, modifiedBefore cutoff: Date) throws {
-        let names = try listEntryNames(in: path, modifiedBefore: cutoff)
-        try ConfinedDeletion(folder: path, below: homeDirectory).delete(rootEntries: names)
-    }
-
-    private func listEntryNames(in path: String, modifiedBefore cutoff: Date) throws -> [String] {
-        try ConfinedDeletion(root: homeDirectory).entries(in: path)
-            .filter { $0.modifiedAt < cutoff }
-            .map(\.name)
-    }
-
-    /// What an earlier deletion moved to the folder's trash and was cut short before unlinking.
-    private func listTrashEntryPaths(of path: String) throws -> [String] {
+    /// The deletion is confined to the folder, so its trash is inside it: a trash in the home folder would be
+    /// the user's own `~/.Trash`.
+    private func deleteOldEntries(in path: String, log: (String) -> Void) throws {
+        let home = try ConfinedDeletion(root: paths.homeDirectory)
+        let cutoff = now().addingTimeInterval(-Self.maximumEntryAgeSeconds)
+        let oldNames = try home.entries(in: path).filter { $0.modifiedAt < cutoff }.map(\.name)
+        // What an earlier deletion moved to the folder's trash and was cut short before unlinking.
         let trashPath = "\(path)/\(ConfinedDeletion.trashName)"
-        return try ConfinedDeletion(root: homeDirectory).entries(in: trashPath).map { "\(trashPath)/\($0.name)" }
+        let entryPaths =
+            oldNames.map { "\(path)/\($0)" } + (try home.entries(in: trashPath).map { "\(trashPath)/\($0.name)" })
+        guard !entryPaths.isEmpty else { return }
+
+        let bytes = try entryPaths.reduce(0) { $0 + (try home.allocatedSize(of: $1)) }
+        try ConfinedDeletion(folder: path, below: paths.homeDirectory).delete(rootEntries: oldNames)
+        try recordDeletion(from: path, entryCount: entryPaths.count, bytes: bytes, log: log)
     }
 
-    private func unreadable(_ path: String, _ error: any Error) -> TestFileFolderSnapshot {
-        TestFileFolderSnapshot(
-            path: path, oldEntryCount: 0, oldEntryBytes: 0, problem: "could not read: \(describeForUser(error))")
+    private func recordDeletion(from path: String, entryCount: Int, bytes: Int, log: (String) -> Void) throws {
+        let ageHours = Int(Self.maximumEntryAgeSeconds / 3600)
+        let reason = "\(entryCount) entries older than \(ageHours) hours"
+        log("Deleted from ~/\(path): \(reason) (\(TestStagePlanner.describe(bytes: bytes)))")
+        do {
+            try LogFile.appendLine(
+                "\(now().formatted(.iso8601)) delete rule=test-file-cleanup path=~/\(path) bytes=\(bytes) "
+                    + "reason=\(reason)",
+                to: paths.gcLogFile)
+        } catch {
+            log("Could not add the cleaning of ~/\(path) to gc.log: \(describeForUser(error))")
+        }
     }
 
     /// The containers of daemons are named by a UUID; their metadata tells whose they are. One whose metadata
     /// cannot be read belongs to another daemon or to nobody.
     private func findTestManagerAttachmentPaths() throws -> [String] {
-        try ConfinedDeletion(root: homeDirectory).entries(in: Self.daemonContainersPath)
+        try ConfinedDeletion(root: paths.homeDirectory).entries(in: Self.daemonContainersPath)
             .map { "\(Self.daemonContainersPath)/\($0.name)" }
             .filter { readDaemonIdentifier(of: $0) == Self.testManagerIdentifier }
             .map { "\($0)/Data/tmp/Attachments" }
     }
 
     private func readDaemonIdentifier(of containerPath: String) -> String? {
-        let metadata = homeDirectory.appending(path: "\(containerPath)/\(Self.daemonContainerMetadataName)")
+        let metadata = paths.homeDirectory.appending(path: "\(containerPath)/\(Self.daemonContainerMetadataName)")
         return readPropertyList(at: metadata)?["MCMMetadataIdentifier"] as? String
     }
 
     /// The bundle ids of the apps in the product folders of every test stage. A UI test runner is one of them,
     /// with an id that ends in `.xctrunner`.
-    private func readBundleIDs(stagedBy workspaceIDs: [String]) -> Set<String> {
-        let stages = workspaceIDs.map { stageRoot.appending(path: $0, directoryHint: .isDirectory) }
+    private func readStagedBundleIDs() -> Set<String> {
+        let stages = listContents(of: paths.stageRoot)
+            .filter { WorkspaceID(validating: $0.lastPathComponent) != nil }
         let apps = stages.flatMap { listContents(of: $0) }.flatMap { listContents(of: $0) }
             .filter { $0.pathExtension == "app" }
         return Set(
             apps.compactMap { app in
                 let infoPlist = BuiltAppLocation.infoPlistURL(ofApp: app, platform: .macos)
                 return readPropertyList(at: infoPlist)?["CFBundleIdentifier"] as? String
-            }.filter(Self.isSafeBundleID))
+            })
     }
 
     /// The id comes from a client's build and becomes a path component.

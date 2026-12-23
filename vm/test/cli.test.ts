@@ -617,15 +617,6 @@ describe("gc", () => {
     assert.ok(out.includes("DELETE stale-stage stage/0123456789abcdef (700.0 kB): unused for 9 days"));
   });
 
-  it("printsHomeActionsWithTheHomePrefix", async () => {
-    const homeAction = { rule: "old-test-files", root: "home", path: "Library/Containers/a.b/Data/tmp", bytes: 700_000, action: "delete", reason: "2 entries older than 24 hours" };
-    const { out } = await run(["gc", "--dry-run", "--nightly"], {
-      workspaces: twoWorkspaces,
-      gc: () => ({ ...gcResult, actions: [homeAction] }),
-    });
-    assert.ok(out.includes("DELETE old-test-files home/Library/Containers/a.b/Data/tmp (700.0 kB): 2 entries older than 24 hours"));
-  });
-
   it("printsActionsReportsTotalsAndFreeSpace", async () => {
     const { out } = await run(["gc", "--dry-run"], { workspaces: twoWorkspaces, gc: () => gcResult });
     assert.ok(out.includes("DELETE gone-workspace workspaces/0123456789abcdef (13.4 GB): source folder is gone"));

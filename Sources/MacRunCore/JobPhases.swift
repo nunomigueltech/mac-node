@@ -183,6 +183,8 @@ extension JobExecution {
         // What simulator apps and runners write is in their simulator copy, which is deleted after the run.
         if request.platform == .macos { claimTemporaryFolder(.desktop) }
         defer { releaseTemporaryFolder() }
+        // Runs after the processes left in the stage are stopped, below, and before the desktop is released.
+        defer { if isMacUITestRun(kind) { TestFileFolders(paths: paths, now: now).deleteOldEntries(log: log) } }
         try setState(.testing, "Running \(kind.rawValue) tests")
         // XCUITest starts the app through LaunchServices, so it outlives xcodebuild, a failed run and a cancel.
         defer { if isMacUITestRun(kind) { desktop.stopProcesses(inside: stageDirectory, log: log) } }

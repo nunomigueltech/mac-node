@@ -10,11 +10,15 @@ public struct MacTestPaths: Sendable {
     /// builder's temp folder, in which `TemporaryFolder` names the folders that mac-run's tools write to.
     public let userTemporaryDirectory: URL
 
+    /// builder's home folder, in which `TestFileFolders` deletes what test processes leave.
+    public let homeDirectory: URL
+
     public static let production = MacTestPaths(
         root: URL(filePath: "/Volumes/Build/mac-test"),
         stageRoot: FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/Caches/mac-node/stage", directoryHint: .isDirectory),
-        userTemporaryDirectory: readUserTemporaryDirectory())
+        userTemporaryDirectory: readUserTemporaryDirectory(),
+        homeDirectory: FileManager.default.homeDirectoryForCurrentUser)
 
     /// Not `FileManager.temporaryDirectory`, which `TMPDIR` overrides.
     private static func readUserTemporaryDirectory() -> URL {
@@ -28,10 +32,11 @@ public struct MacTestPaths: Sendable {
     /// its name is not a workspace id.
     public static let sessionStagesFolderName = "sessions"
 
-    public init(root: URL, stageRoot: URL, userTemporaryDirectory: URL) {
+    public init(root: URL, stageRoot: URL, userTemporaryDirectory: URL, homeDirectory: URL) {
         self.root = root
         self.stageRoot = stageRoot
         self.userTemporaryDirectory = userTemporaryDirectory
+        self.homeDirectory = homeDirectory
     }
 
     public var jobsDirectory: URL { root.appending(path: "jobs", directoryHint: .isDirectory) }
