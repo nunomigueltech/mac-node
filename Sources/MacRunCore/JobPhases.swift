@@ -102,6 +102,8 @@ extension JobExecution {
     func runBuild(of project: XcodeProject) throws -> JobVerdict {
         let buildLock = try acquireLock([locks.lock(for: .build)])
         defer { buildLock.release() }
+        claimTemporaryFolder(.build)
+        defer { releaseTemporaryFolder() }
         try setState(.building, "Building \(project.context.scheme)")
 
         let resultBundle = resultsDirectory.appending(path: "build.xcresult")
@@ -134,6 +136,8 @@ extension JobExecution {
         try ProjectDetection.requirePackageManifest(in: packageDirectory)
         let buildLock = try acquireLock([locks.lock(for: .build)])
         defer { buildLock.release() }
+        claimTemporaryFolder(.build)
+        defer { releaseTemporaryFolder() }
         try setState(.testing, "Running package tests")
 
         let xunitOutput = resultsDirectory.appending(path: "xunit.xml")
@@ -170,15 +174,24 @@ extension JobExecution {
 
         let testLock = try acquireLock(testResourceLocks())
         defer { testLock.release() }
+        // Simulator apps and runners are sandboxed by the simulator, so only macOS runs take a temp folder.
+        if request.platform == .macos { claimTemporaryFolder(.desktop) }
+        defer { releaseTemporaryFolder() }
         try setState(.testing, "Running \(kind.rawValue) tests")
         // XCUITest starts the app through LaunchServices, so it outlives xcodebuild, a failed run and a cancel.
         defer { if isMacUITestRun(kind) { desktop.stopProcesses(inside: stageDirectory, log: log) } }
         var windowCountsBeforeTests: [String: Int] = [:]
         if isMacUITestRun(kind) { windowCountsBeforeTests = try prepareDesktopForUITests(stoppingInside: paths.stageRoot) }
 
+        // A macOS UI test run must not touch the build volume from the runner, which would raise a privacy prompt.
+        // The next staging deletes this folder, since it is not a product of the build.
+        let derivedDataDirectory =
+            isMacUITestRun(kind)
+            ? stageDirectory.appending(path: "DerivedData", directoryHint: .isDirectory) : layout.derivedDataDirectory
         let destination = try chooseDestination(holding: testLock)
         defer { destination.simulatorCopy.map(simulatorPool.checkIn) }
-        let enumeratedTests = enumerateTests(in: xctestrun, destination: destination)
+        let enumeratedTests = enumerateTests(
+            in: xctestrun, destination: destination, derivedDataDirectory: derivedDataDirectory)
         let skipTesting = findPerformanceTests(among: enumeratedTests)
         let expectedTestCount = enumeratedTests.map {
             TestPlanning.expectedTestCount(among: $0, onlyTesting: onlyTesting, skipTesting: skipTesting)
@@ -189,6 +202,7 @@ extension JobExecution {
             let arguments = XcodebuildInvocation.testWithoutBuilding(
                 xctestrun: xctestrun,
                 destination: destination.argument,
+                derivedDataDirectory: derivedDataDirectory,
                 resultBundle: resultBundle,
                 onlyTesting: onlyTesting,
                 skipTesting: skipTesting,
@@ -311,6 +325,8 @@ extension JobExecution {
     private func buildForTesting(_ project: XcodeProject) throws -> URL {
         let buildLock = try acquireLock([locks.lock(for: .build)])
         defer { buildLock.release() }
+        claimTemporaryFolder(.build)
+        defer { releaseTemporaryFolder() }
         try setState(.building, "Building \(project.context.scheme) for testing")
 
         let startedAt = now()
@@ -356,13 +372,16 @@ extension JobExecution {
     }
 
     /// The tests the xctestrun lists, or nil when the enumeration fails.
-    private func enumerateTests(in xctestrun: URL, destination: TestDestination) -> [String]? {
+    private func enumerateTests(
+        in xctestrun: URL, destination: TestDestination, derivedDataDirectory: URL
+    ) -> [String]? {
         let enumerationFile = resultsDirectory.appending(path: "tests.json")
         return attempt("enumerate tests") {
             _ = try captureOutput(
                 XcodebuildInvocation.xcodebuildPath,
                 XcodebuildInvocation.enumerateTests(
-                    xctestrun: xctestrun, destination: destination.argument, outputFile: enumerationFile))
+                    xctestrun: xctestrun, destination: destination.argument,
+                    derivedDataDirectory: derivedDataDirectory, outputFile: enumerationFile))
             return try TestPlanning.testIdentifiers(fromEnumeration: Data(contentsOf: enumerationFile))
         }
     }

@@ -15,6 +15,7 @@ protocol ToolRunning: Sendable {
         _ arguments: [String],
         currentDirectory: URL?,
         logFile: URL,
+        additionalEnvironment: [String: String],
         onLaunch: (@Sendable (Int32) -> Void)?
     ) throws -> Int32
 }
@@ -54,10 +55,12 @@ struct SystemTools: ToolRunning {
         _ arguments: [String],
         currentDirectory: URL?,
         logFile: URL,
+        additionalEnvironment: [String: String],
         onLaunch: (@Sendable (Int32) -> Void)?
     ) throws -> Int32 {
         try ProcessRunner.runAppendingOutput(
-            executablePath, arguments, currentDirectory: currentDirectory, logFile: logFile, onLaunch: onLaunch)
+            executablePath, arguments, currentDirectory: currentDirectory, logFile: logFile,
+            additionalEnvironment: additionalEnvironment, onLaunch: onLaunch)
     }
 }
 
@@ -281,6 +284,8 @@ final class JobExecution {
 
     private var lastWaitingMessage: String?
     private var lastWaitingLogDate: Date?
+    /// The temp folder of the tools run now; nil outside the locks that give the job one.
+    private var temporaryFolder: TemporaryFolder?
 
     init(id: JobID, request: JobRequest, workspaceID: WorkspaceID, runner: JobRunner) {
         self.id = id
@@ -453,6 +458,27 @@ final class JobExecution {
         if termination.wasRequested { throw JobInterruption.terminatedBySignal }
     }
 
+    // MARK: - Temporary files
+
+    /// Empties the folder and makes the tools run from now on write to it. Only with the folder's lock held.
+    func claimTemporaryFolder(_ folder: TemporaryFolder) {
+        temporaryFolder = folder
+        emptyTemporaryFolder()
+    }
+
+    /// Empties the claimed folder, before its lock is released.
+    func releaseTemporaryFolder() {
+        emptyTemporaryFolder()
+        temporaryFolder = nil
+    }
+
+    private func emptyTemporaryFolder() {
+        guard let temporaryFolder else { return }
+        attempt("empty the temporary folder \(temporaryFolder.rawValue)") {
+            try temporaryFolder.empty(in: paths.userTemporaryDirectory)
+        }
+    }
+
     // MARK: - Running tools
 
     /// Appends the tool's output to the job log and returns its exit status.
@@ -464,6 +490,7 @@ final class JobExecution {
             arguments,
             currentDirectory: directory,
             logFile: store.files(for: id).log,
+            additionalEnvironment: temporaryFolder?.environment ?? [:],
             onLaunch: { [termination] in termination.childDidLaunch(processID: $0) }
         )
         termination.childDidExit()
@@ -473,7 +500,9 @@ final class JobExecution {
 
     /// Returns standard output of a tool that must succeed.
     func captureOutput(_ executablePath: String, _ arguments: [String], in directory: URL? = nil) throws -> Data {
-        let output = try tools.run(executablePath, arguments, currentDirectory: directory)
+        let output = try tools.run(
+            executablePath, arguments, currentDirectory: directory, timeoutSeconds: nil,
+            additionalEnvironment: temporaryFolder?.environment ?? [:])
         guard output.exitStatus == 0 else {
             throw JobRunnerError.toolFailed(
                 command: ([URL(filePath: executablePath).lastPathComponent] + arguments.prefix(2)).joined(separator: " "),

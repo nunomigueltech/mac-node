@@ -204,6 +204,31 @@ struct XCTestRunFileTests {
         #expect(metadata["FormatVersion"] as? Int == 1)
     }
 
+    @Test(arguments: [
+        #"<key>UITests</key><dict><key>UITargetAppPath</key><string>A.app</string><key>UITargetAppEnvironmentVariables</key><dict><key>KEPT</key><string>1</string></dict></dict>"#,
+        #"<key>TestConfigurations</key><array><dict><key>TestTargets</key><array><dict><key>UITargetAppPath</key><string>A.app</string><key>UITargetAppEnvironmentVariables</key><dict><key>KEPT</key><string>1</string></dict></dict></array></dict></array>"#,
+    ])
+    func addsVariablesToTheAppUnderTestInBothFormatVersions(body: String) throws {
+        let testRun = Data(#"<?xml version="1.0"?><plist version="1.0"><dict>\#(body)</dict></plist>"#.utf8)
+
+        let edited = try XCTestRunFile.addingUITargetAppEnvironment(["ADDED": "2"], to: testRun)
+
+        let root = try #require(PropertyListSerialization.propertyList(from: edited, format: nil) as? [String: Any])
+        let configurations = root["TestConfigurations"] as? [[String: Any]]
+        let target = try #require(
+            root["UITests"] as? [String: Any] ?? (configurations?.first?["TestTargets"] as? [[String: Any]])?.first)
+        #expect(target["UITargetAppEnvironmentVariables"] as? [String: String] == ["KEPT": "1", "ADDED": "2"])
+    }
+
+    @Test func leavesATargetWithoutAnAppUnderTestAlone() throws {
+        let testRun = Data(#"<?xml version="1.0"?><plist version="1.0"><dict><key>UnitTests</key><dict/></dict></plist>"#.utf8)
+
+        let edited = try XCTestRunFile.addingUITargetAppEnvironment(["ADDED": "2"], to: testRun)
+
+        let root = try #require(PropertyListSerialization.propertyList(from: edited, format: nil) as? [String: Any])
+        #expect((root["UnitTests"] as? [String: Any])?.isEmpty == true)
+    }
+
     @Test func refusesATemplateWithoutATestTarget() {
         let template = Data(#"<?xml version="1.0"?><plist version="1.0"><dict><key>a</key><string>b</string></dict></plist>"#.utf8)
 

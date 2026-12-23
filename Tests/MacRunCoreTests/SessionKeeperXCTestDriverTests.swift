@@ -54,14 +54,49 @@ struct SessionKeeperXCTestDriverTests {
         let xcodebuilds = environment.tools.calls(of: XcodebuildInvocation.xcodebuildPath)
         #expect(xcodebuilds.map(\.arguments) == [[
             "test-without-building", "-xctestrun", files.xcTestDriverTestRun.path, "-destination", "platform=macOS",
+            "-derivedDataPath", files.xcTestDriverDerivedData.path,
             "-test-timeouts-enabled", "NO", "-resultBundlePath", files.xcTestDriverResultBundle.path,
         ]])
+        #expect(xcodebuilds.map(\.environment) == [TemporaryFolder.desktop.environment])
         let testRunData = try #require(environment.tools.testRunsOfXcodebuild.first)
         let testRun = try #require(PropertyListSerialization.propertyList(from: testRunData, format: nil) as? [String: Any])
         let target = try #require(testRun["MacNodeXCDriverUITests"] as? [String: Any])
         let variables = try #require(target["TestingEnvironmentVariables"] as? [String: String])
         #expect(variables["MACNODE_XCDRIVER_DIR"] == files.xcTestDriverDirectory.path)
         #expect(variables["MACNODE_XCDRIVER_MAX_SECONDS"] == "1320")
+    }
+
+    @Test func emptiesTheDesktopTemporaryFolderBeforeAndAfterTheSession() throws {
+        let environment = try SessionTestEnvironment(installsXCTestDriver: true)
+        let id = try environment.createSession(target: .mac, driver: .xctest)
+        let driver = FakeXCTestDriver(directory: environment.store.files(for: id).xcTestDriverDirectory)
+        driver.start()
+        defer { driver.stop() }
+        let folder = environment.paths.userTemporaryDirectory.appending(path: "mac-node-desktop")
+        try FileManager.default.createDirectory(at: folder.appending(path: "leftover"), withIntermediateDirectories: true)
+
+        _ = environment.makeKeeper(onSleep: {
+            if !FileManager.default.fileExists(atPath: folder.appending(path: "leftover").path) {
+                try? Data().write(to: folder.appending(path: "written-in-the-session"))
+            }
+        }).run(id)
+
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [".trash"])
+    }
+
+    @Test func leavesTheDesktopTemporaryFolderAloneWhenItNeverGotTheDesktop() throws {
+        let environment = try SessionTestEnvironment(installsXCTestDriver: true)
+        let id = try environment.createSession(target: .mac, driver: .xctest)
+        let holder = LockHolder(jobID: "job-1", client: .agent, since: environment.clock.now)
+        let desktopLock = try environment.holdResource(.macDesktop, as: holder)
+        defer { desktopLock.release() }
+        let file = environment.paths.userTemporaryDirectory.appending(path: "mac-node-desktop/of-the-holder")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: file)
+
+        _ = environment.makeKeeper(onSleep: { [store = environment.store] in try? store.requestEnd(id) }).run(id)
+
+        #expect(FileManager.default.fileExists(atPath: file.path))
     }
 
     @Test func endsAsStartFailedBeforeTakingTheDesktopWhenTheDriverIsNotInstalled() throws {

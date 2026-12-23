@@ -12,7 +12,9 @@ func makeTemporaryDirectory() throws -> URL {
 
 /// The stage root is inside the temporary root, so no test touches the real home folder.
 func makeTestPaths(root: URL) -> MacTestPaths {
-    MacTestPaths(root: root, stageRoot: root.appending(path: "stage", directoryHint: .isDirectory))
+    MacTestPaths(
+        root: root, stageRoot: root.appending(path: "stage", directoryHint: .isDirectory),
+        userTemporaryDirectory: root.appending(path: "user-temp", directoryHint: .isDirectory))
 }
 
 private func makeLockTable(in root: URL) -> LockTable {

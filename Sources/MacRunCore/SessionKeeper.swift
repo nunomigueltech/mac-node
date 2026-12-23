@@ -84,6 +84,7 @@ struct SessionKeeper {
         case .ios: try appControl.requireInstalledAXe()
         }
         let resource = try takeResource(for: session)
+        emptyDriverTemporaryFolder(of: session)
         if session.request.target == .mac {
             appControl.stopLeftoversInStage(root: paths.stageRoot, log: { log($0, session) })
         }
@@ -234,6 +235,7 @@ struct SessionKeeper {
             appControl.stopProcesses(inside: store.files(for: session.id).internalDirectory, log: { log($0, session) })
         }
         attempt("delete the session's files on the internal disk", session) { try store.deleteInternalFiles(of: session.id) }
+        emptyDriverTemporaryFolder(of: session)
         if let copy = session.simulator { simulatorPool.checkIn(copy) }
 
         // The resource goes first: a client that sees `ended` may start a session at once.
@@ -243,6 +245,15 @@ struct SessionKeeper {
             try record(session, state: .ended, message: message)
             return true
         } ?? false
+    }
+
+    /// The XCTest driver's `xcodebuild` writes to the desktop temp folder, which is this session's while it holds
+    /// `mac-desktop`. A session that ended while still waiting never held it.
+    private func emptyDriverTemporaryFolder(of session: RunningSession) {
+        guard session.request.driver == .xctest, session.resourceLock != nil else { return }
+        attempt("empty the temporary folder \(TemporaryFolder.desktop.rawValue)", session) {
+            try TemporaryFolder.desktop.empty(in: paths.userTemporaryDirectory)
+        }
     }
 
     /// An action (`app_reset`, `app_launch`) starts the app again and stores its new pid, which

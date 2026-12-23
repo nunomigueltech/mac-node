@@ -36,10 +36,8 @@ public enum ProcessRunner {
         timeoutSeconds: TimeInterval? = nil,
         additionalEnvironment: [String: String] = [:]
     ) throws -> ProcessOutput {
-        let process = try makeProcess(executablePath, arguments, currentDirectory: currentDirectory)
-        if !additionalEnvironment.isEmpty {
-            process.environment = ProcessInfo.processInfo.environment.merging(additionalEnvironment) { _, added in added }
-        }
+        let process = try makeProcess(
+            executablePath, arguments, currentDirectory: currentDirectory, additionalEnvironment: additionalEnvironment)
         let outputPipe = Pipe()
         let errorPipe = Pipe()
         process.standardOutput = outputPipe
@@ -72,9 +70,11 @@ public enum ProcessRunner {
         _ arguments: [String],
         currentDirectory: URL?,
         logFile: URL,
+        additionalEnvironment: [String: String] = [:],
         onLaunch: (@Sendable (Int32) -> Void)? = nil
     ) throws -> Int32 {
-        let process = try makeProcess(executablePath, arguments, currentDirectory: currentDirectory)
+        let process = try makeProcess(
+            executablePath, arguments, currentDirectory: currentDirectory, additionalEnvironment: additionalEnvironment)
         let logDescriptor = open(logFile.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
         guard logDescriptor >= 0 else {
             throw ProcessRunnerError.cannotOpenLogFile(logFile, errno: errno)
@@ -93,7 +93,8 @@ public enum ProcessRunner {
     private static func makeProcess(
         _ executablePath: String,
         _ arguments: [String],
-        currentDirectory: URL?
+        currentDirectory: URL?,
+        additionalEnvironment: [String: String]
     ) throws -> Process {
         guard executablePath.hasPrefix("/") else {
             throw ProcessRunnerError.executablePathIsNotAbsolute(executablePath)
@@ -102,6 +103,9 @@ public enum ProcessRunner {
         process.executableURL = URL(filePath: executablePath)
         process.arguments = arguments
         process.currentDirectoryURL = currentDirectory
+        if !additionalEnvironment.isEmpty {
+            process.environment = ProcessInfo.processInfo.environment.merging(additionalEnvironment) { _, added in added }
+        }
         return process
     }
 

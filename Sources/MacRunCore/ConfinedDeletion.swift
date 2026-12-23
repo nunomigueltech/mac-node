@@ -92,6 +92,28 @@ public struct ConfinedDeletion: Sendable {
         try removeEntries(inDirectory: trash, path: Self.trashName)
     }
 
+    /// Deletes these direct entries of the root, keeping going after a failure and reporting the first one at
+    /// the end.
+    public func delete(rootEntries names: [String]) throws {
+        var firstError: Error?
+        for name in names {
+            do {
+                _ = try moveToTrash(name)
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        try emptyTrash()
+        if let firstError { throw firstError }
+    }
+
+    /// Deletes everything in the root except its trash folder, which stays, empty.
+    public func deleteContentsOfRoot() throws {
+        let root = try openRoot()
+        defer { close(root) }
+        try delete(rootEntries: try listEntryNames(inDirectory: root, path: rootPath).filter { $0 != Self.trashName })
+    }
+
     /// Bytes allocated on disk by the target and everything below it, links counted as links.
     /// Zero when the target does not exist.
     public func allocatedSize(of relativePath: String) throws -> Int {

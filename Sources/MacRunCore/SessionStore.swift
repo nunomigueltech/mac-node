@@ -34,6 +34,7 @@ struct SessionFiles: Sendable {
     var xcTestDriverRequestFile: URL { xcTestDriverDirectory.appending(path: DriverWire.requestFileName) }
     var xcTestDriverStopFile: URL { xcTestDriverDirectory.appending(path: DriverWire.stopFileName) }
     var xcTestDriverLog: URL { xcTestDriverDirectory.appending(path: "xcodebuild.log") }
+    var xcTestDriverDerivedData: URL { xcTestDriverDirectory.appending(path: "DerivedData", directoryHint: .isDirectory) }
     var xcTestDriverResultBundle: URL { xcTestDriverDirectory.appending(path: "result.xcresult") }
 
     /// The app data home of macOS generation `generation`, which starts at 1.

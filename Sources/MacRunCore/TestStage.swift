@@ -117,12 +117,22 @@ extension JobExecution {
         let startedAt = now()
         try copyProducts(productFolders, xctestrun: xctestrun, to: stageDirectory)
         try Data().write(to: stageDirectory.appending(path: lastUsedFileName))
+        let stagedXctestrun = stageDirectory.appending(path: xctestrun.lastPathComponent)
+        try giveAppsUnderTestTheTemporaryFolder(in: stagedXctestrun)
 
         let seconds = String(format: "%.2f", now().timeIntervalSince(startedAt))
         log(
             "Staged \(TestStagePlanner.describe(bytes: productBytes)) of test products to "
                 + "\(stageDirectory.path(percentEncoded: false)) in \(seconds) s")
-        return stageDirectory.appending(path: xctestrun.lastPathComponent)
+        return stagedXctestrun
+    }
+
+    /// XCUITest starts the app under test through LaunchServices, so it does not inherit `xcodebuild`'s
+    /// environment. A sandboxed app ignores the variable.
+    private func giveAppsUnderTestTheTemporaryFolder(in xctestrun: URL) throws {
+        let edited = try XCTestRunFile.addingUITargetAppEnvironment(
+            [TemporaryFolder.suffixVariable: TemporaryFolder.desktop.rawValue], to: Data(contentsOf: xctestrun))
+        try edited.write(to: xctestrun, options: .atomic)
     }
 
     /// Where this workspace's test products are staged for macOS UI runs.
