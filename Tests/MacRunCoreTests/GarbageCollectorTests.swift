@@ -650,6 +650,8 @@ private func skippedPaths(_ report: GarbageCollectionReport) -> [String] {
         try fixture.write("keep", to: "ci/marker.txt")
         try fixture.write("", to: "locks/gc.lock")
         try fixture.write("previous line\n", to: "gc.log")
+        try fixture.addTestManagerContainer()
+        try fixture.addHomeFile("\(attachments)/old", modifiedDaysAgo: 2)
         return gone
     }
 
@@ -699,5 +701,175 @@ private func skippedPaths(_ report: GarbageCollectionReport) -> [String] {
         #expect(action["path"] as? String == "workspaces/\(stale)")
         let directoryReport = try #require((object["reports"] as? [[String: Any]])?.first)
         #expect(Set(directoryReport.keys) == ["name", "path", "bytes", "count"])
+    }
+}
+
+// MARK: - Old test files
+
+private let testManagerContainer = "Library/Daemon Containers/0A1B2C3D-TEST"
+private let attachments = "\(testManagerContainer)/Data/tmp/Attachments"
+private let appTmp = "Library/Containers/dev.macnode.fixture/Data/tmp"
+private let runnerTmp = "Library/Containers/dev.macnode.fixtureUITests.xctrunner/Data/tmp"
+
+private extension CollectorFixture {
+    func writePropertyList(_ entries: [String: String], to relativePath: String, under directory: URL) throws {
+        let data = try PropertyListSerialization.data(fromPropertyList: entries, format: .xml, options: 0)
+        try write(String(decoding: data, as: UTF8.self), to: relativePath, under: directory)
+    }
+
+    /// An app in a stage that was used today, of a workspace that exists.
+    func addStagedApp(_ name: String, bundleID: String) throws {
+        let workspace = try addWorkspace("/src/staged")
+        try addStage(workspace, lastUsedDaysAgo: 1)
+        try writePropertyList(
+            ["CFBundleIdentifier": bundleID],
+            to: "\(workspace)/Debug/\(name).app/Contents/Info.plist", under: paths.stageRoot)
+    }
+
+    func addTestManagerContainer() throws {
+        try writePropertyList(
+            ["MCMMetadataIdentifier": "com.apple.testmanagerd"],
+            to: "\(testManagerContainer)/.com.apple.containermanagerd.metadata.plist", under: home)
+    }
+
+    func addHomeFile(_ relativePath: String, modifiedDaysAgo: Double) throws {
+        try write("temporary", to: relativePath, under: home)
+        try FileManager.default.setAttributes(
+            [.modificationDate: daysAgo(modifiedDaysAgo)], ofItemAtPath: home.appending(path: relativePath).path)
+    }
+
+    func existsInHome(_ relativePath: String) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: home.appending(path: relativePath).path)) != nil
+    }
+
+    func runGC(_ schedule: GarbageCollectionSchedule = .nightly, isDryRun: Bool = false) throws -> GarbageCollectionReport {
+        try makeCollector().run(schedule: schedule, isDryRun: isDryRun, goneWorkspaces: [])
+    }
+}
+
+private func testFileActions(_ report: GarbageCollectionReport) -> [PlannedAction] {
+    report.actions.filter { $0.rule == .oldTestFiles }
+}
+
+@Suite struct GarbageCollectorOldTestFilesTests {
+    @Test func deletesEntriesOverADayOldWhateverTheirNameInEveryTestFolder() throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        try fixture.addStagedApp("Fixture", bundleID: "dev.macnode.fixture")
+        try fixture.addStagedApp("FixtureUITests-Runner", bundleID: "dev.macnode.fixtureUITests.xctrunner")
+        try fixture.addTestManagerContainer()
+        for folder in [attachments, appTmp, runnerTmp] {
+            try fixture.addHomeFile("\(folder)/any name at all", modifiedDaysAgo: 2)
+            try fixture.addHomeFile("\(folder)/recent", modifiedDaysAgo: 0.5)
+        }
+
+        let report = try fixture.runGC()
+
+        #expect(testFileActions(report).map(\.path) == [attachments, appTmp, runnerTmp])
+        for action in testFileActions(report) {
+            #expect(action.root == .home)
+            #expect(action.decision == .delete)
+            #expect(action.reason == "1 entries older than 24 hours")
+            #expect(action.bytes > 0)
+        }
+        for folder in [attachments, appTmp, runnerTmp] {
+            #expect(!fixture.existsInHome("\(folder)/any name at all"))
+            #expect(fixture.existsInHome("\(folder)/recent"))
+        }
+        #expect(fixture.logLines.contains { $0.contains("delete rule=old-test-files path=home/\(appTmp) ") })
+        #expect(!fixture.existsInHome(".trash"))
+    }
+
+    @Test(arguments: [GarbageCollectionSchedule.regular, .weekly])
+    func runsOnlyNightly(schedule: GarbageCollectionSchedule) throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        try fixture.addStagedApp("Fixture", bundleID: "dev.macnode.fixture")
+        try fixture.addHomeFile("\(appTmp)/old", modifiedDaysAgo: 2)
+
+        let report = try fixture.runGC(schedule)
+
+        #expect(testFileActions(report).isEmpty)
+        #expect(fixture.existsInHome("\(appTmp)/old"))
+    }
+
+    @Test func aDryRunReportsAndChangesNothing() throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        try fixture.addStagedApp("Fixture", bundleID: "dev.macnode.fixture")
+        try fixture.addHomeFile("\(appTmp)/old", modifiedDaysAgo: 2)
+
+        let report = try fixture.runGC(isDryRun: true)
+
+        #expect(testFileActions(report).map(\.decision) == [.delete])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.home.appending(path: appTmp).path) == ["old"])
+    }
+
+    @Test func theirBytesDoNotCountAsFreedOnTheBuildVolume() throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        try fixture.addStagedApp("Fixture", bundleID: "dev.macnode.fixture")
+        try fixture.addHomeFile("\(appTmp)/old", modifiedDaysAgo: 2)
+
+        let report = try fixture.runGC(isDryRun: true)
+
+        let buildVolumeBytes = report.actions.filter { $0.root == .macTest && $0.decision == .delete }.reduce(0) { $0 + $1.bytes }
+        #expect(report.freeBytesAfter == report.freeBytesBefore + buildVolumeBytes)
+    }
+
+    @Test(arguments: ["..", ".", "../Preferences", "a/b", "", "has space"])
+    func ignoresAHostileBundleID(bundleID: String) throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        try fixture.addStagedApp("Fixture", bundleID: bundleID)
+        try fixture.addHomeFile("Library/Data/tmp/old", modifiedDaysAgo: 2)
+        try fixture.addHomeFile("Library/Containers/Data/tmp/old", modifiedDaysAgo: 2)
+
+        let report = try fixture.runGC()
+
+        #expect(testFileActions(report).isEmpty)
+        #expect(fixture.existsInHome("Library/Data/tmp/old"))
+        #expect(fixture.existsInHome("Library/Containers/Data/tmp/old"))
+    }
+
+    @Test(arguments: ["Library/Containers/dev.macnode.fixture", appTmp])
+    func refusesASymbolicLinkAndStillCleansTheOtherFolders(linkPath: String) throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        try fixture.addStagedApp("Fixture", bundleID: "dev.macnode.fixture")
+        try fixture.addTestManagerContainer()
+        try fixture.addHomeFile("\(attachments)/old", modifiedDaysAgo: 2)
+        let target = fixture.base.appending(path: "outside", directoryHint: .isDirectory)
+        let targetTail = appTmp.dropFirst(linkPath.count)
+        try fixture.write("keep", to: "\(targetTail)/keep", under: target)
+        try FileManager.default.setAttributes(
+            [.modificationDate: daysAgo(2)], ofItemAtPath: target.appending(path: "\(targetTail)/keep").path)
+        let link = fixture.home.appending(path: linkPath)
+        try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+        let report = try fixture.runGC()
+
+        #expect(testFileActions(report).map(\.path) == [attachments, appTmp])
+        #expect(testFileActions(report).map(\.decision) == [.delete, .skip])
+        #expect(!fixture.existsInHome("\(attachments)/old"))
+        #expect(FileManager.default.fileExists(atPath: target.appending(path: "\(targetTail)/keep").path))
+    }
+
+    @Test func aFolderThatCannotBeDeletedFromIsASkipAndGCGoesOn() throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        try fixture.addStagedApp("Fixture", bundleID: "dev.macnode.fixture")
+        try fixture.addTestManagerContainer()
+        try fixture.addHomeFile("\(attachments)/old", modifiedDaysAgo: 2)
+        try fixture.addHomeFile("\(appTmp)/old", modifiedDaysAgo: 2)
+        // A file where the folder's trash belongs stops every deletion in that folder.
+        try fixture.addHomeFile("\(testManagerContainer)/Data/tmp/Attachments/.trash", modifiedDaysAgo: 2)
+
+        let report = try fixture.runGC()
+
+        #expect(testFileActions(report).map(\.decision) == [.skip, .delete])
+        #expect(fixture.existsInHome("\(attachments)/old"))
+        #expect(!fixture.existsInHome("\(appTmp)/old"))
     }
 }

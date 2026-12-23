@@ -143,6 +143,14 @@ public struct GarbageCollector: Sendable {
             freeBytesAfter: freeBytesAfter, actions: actions, reports: reports)
     }
 
+    private var testFileFolders: TestFileFolders {
+        TestFileFolders(homeDirectory: homeDirectory, stageRoot: paths.stageRoot)
+    }
+
+    private var testFileCutoff: Date {
+        now().addingTimeInterval(-GarbageCollectionPolicy.testFileAgeSeconds)
+    }
+
     // MARK: Reading the disk
 
     private func readSnapshot(
@@ -157,7 +165,8 @@ public struct GarbageCollector: Sendable {
             isBuildLockHeld: LockAcquisition.isHeldWithoutCreatingFile(LockTable(paths: paths).lock(for: .build)),
             records: try readJobRecords(deletion: deletion) + readSessionRecords(sessions, deletion: deletion),
             stages: try StageFolders.read(paths: paths),
-            sessionStages: try readSessionStages(sessions, stageDeletion: stageDeletion))
+            sessionStages: try readSessionStages(sessions, stageDeletion: stageDeletion),
+            testFileFolders: schedule == .nightly ? testFileFolders.readSnapshots(modifiedBefore: testFileCutoff) : [])
     }
 
     private func readWorkspaces(deletion: ConfinedDeletion, liveSessionAppPaths: [String]) throws -> [WorkspaceSnapshot] {
@@ -276,14 +285,11 @@ public struct GarbageCollector: Sendable {
     }
 
     /// Holds the workspace's job lock (or the build lock for the package wipe) for the whole deletion. A stage
-    /// action deletes in the stage root; everything else deletes in the mac-test root.
+    /// action deletes in the stage root, old test files in their own folder, everything else in the mac-test root.
     private func performDeletion(
         _ action: PlannedAction, macTestDeletion: ConfinedDeletion, stageDeletion: ConfinedDeletion?
     ) -> PlannedAction {
         do {
-            guard let deletion = action.root == .stage ? stageDeletion : macTestDeletion else {
-                return action.skipped(because: "could not delete: the stage root does not exist")
-            }
             var heldLock: HeldLock?
             if let lock = lockToHold(for: action) {
                 guard let acquired = try LockAcquisition.tryAcquire(lock, holder: nil) else {
@@ -294,7 +300,15 @@ public struct GarbageCollector: Sendable {
             defer { heldLock?.release() }
 
             beforeDeletion(action)
-            try moveToTrash(action, using: deletion)
+            switch action.root {
+            case .macTest: try moveToTrash(action, using: macTestDeletion)
+            case .stage:
+                guard let stageDeletion else {
+                    return action.skipped(because: "could not delete: the stage root does not exist")
+                }
+                try moveToTrash(action, using: stageDeletion)
+            case .home: try testFileFolders.deleteEntries(in: action.path, modifiedBefore: testFileCutoff)
+            }
             return action
         } catch {
             return action.skipped(because: "could not delete: \(error)")
@@ -310,7 +324,7 @@ public struct GarbageCollector: Sendable {
             return LockTable(paths: paths).lock(for: .build)
         case .stageOfRemovedWorkspace, .staleStage:
             return LockTable(paths: paths).workspaceLock(workspaceID: action.path)
-        case .oldRecords, .sessionStageOfEndedSession:
+        case .oldRecords, .sessionStageOfEndedSession, .oldTestFiles:
             return nil
         }
     }

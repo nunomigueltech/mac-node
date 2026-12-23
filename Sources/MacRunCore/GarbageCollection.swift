@@ -17,6 +17,7 @@ public enum GarbageCollectionRule: String, Codable, Sendable, CaseIterable {
     case stageOfRemovedWorkspace = "stage-of-removed-workspace"
     case staleStage = "stale-stage"
     case sessionStageOfEndedSession = "session-stage-of-ended-session"
+    case oldTestFiles = "old-test-files"
 }
 
 /// The folder an action's path is relative to.
@@ -24,6 +25,8 @@ public enum GarbageCollectionRoot: String, Codable, Sendable {
     case macTest = "mac-test"
     /// The per-workspace test stages and the per-session folders (under `sessions/`) on the internal disk.
     case stage
+    /// builder's home folder.
+    case home
 }
 
 public enum GarbageCollectionDecision: String, Codable, Sendable {
@@ -53,9 +56,9 @@ public struct PlannedAction: Encodable, Sendable, Equatable {
         self.reason = reason
     }
 
-    /// The path as logs name it: stage paths start with `stage/`.
+    /// The path as logs name it: stage paths start with `stage/`, home paths with `home/`.
     var displayPath: String {
-        root == .stage ? "stage/\(path)" : path
+        root == .macTest ? path : "\(root.rawValue)/\(path)"
     }
 
     func skipped(because reason: String) -> PlannedAction {
@@ -80,6 +83,7 @@ enum GarbageCollectionPolicy {
     static let keptFailureAgeSeconds = 14 * secondsPerDay
     static let minimumFreeBytes = 150 * 1_000_000_000
     static let endedRecordAgeSeconds = 14 * secondsPerDay
+    static let testFileAgeSeconds = secondsPerDay
 
     static func wholeDays(_ seconds: TimeInterval) -> Int {
         Int(seconds / secondsPerDay)
@@ -149,6 +153,8 @@ struct GarbageCollectionSnapshot {
     let records: [RecordSnapshot]
     let stages: [StageSnapshot]
     let sessionStages: [SessionStageSnapshot]
+    /// Only taken for the nightly schedule.
+    let testFileFolders: [TestFileFolderSnapshot]
 }
 
 struct GarbageCollectionPlan: Equatable {
@@ -158,7 +164,9 @@ struct GarbageCollectionPlan: Equatable {
 
 /// The rules of gc as a pure function of what is on disk. Rules run in this order: gone workspaces, stale
 /// workspaces, old results, the nightly wipe of ci DerivedData, the weekly package wipe, the low-disk wipe of
-/// DerivedData, old records, stages of removed workspaces, stale stages, session folders of ended sessions. The low-disk rule comes after the wipes so it counts what they free.
+/// DerivedData, old records, the nightly old test files, stages of removed workspaces, stale stages, session folders of
+/// ended sessions. The low-disk rule comes after the wipes so it counts what they free. Old test files are found
+/// through the test stages, so they come before the stage rules.
 struct GarbageCollectionPlanner {
     static func plan(_ snapshot: GarbageCollectionSnapshot) -> GarbageCollectionPlan {
         var planner = GarbageCollectionPlanner(snapshot: snapshot)
@@ -169,6 +177,7 @@ struct GarbageCollectionPlanner {
         if snapshot.schedule == .weekly { planner.planPackagesWipe() }
         planner.planLowDiskDerivedDataWipe()
         planner.planOldRecords()
+        if snapshot.schedule == .nightly { planner.planOldTestFiles() }
         planner.planStagesOfRemovedWorkspaces()
         planner.planStaleStages()
         planner.planSessionStagesOfEndedSessions()
@@ -268,6 +277,19 @@ struct GarbageCollectionPlanner {
         }
     }
 
+    private mutating func planOldTestFiles() {
+        for folder in snapshot.testFileFolders {
+            if let problem = folder.problem {
+                skip(.oldTestFiles, folder.path, root: .home, bytes: 0, problem)
+            } else {
+                let ageHours = Int(GarbageCollectionPolicy.testFileAgeSeconds / 3600)
+                delete(
+                    .oldTestFiles, folder.path, root: .home, bytes: folder.oldEntryBytes,
+                    "\(folder.oldEntryCount) entries older than \(ageHours) hours")
+            }
+        }
+    }
+
     private mutating func planStagesOfRemovedWorkspaces() {
         let existingWorkspaceIDs = Set(snapshot.workspaces.map(\.id))
         for stage in snapshot.stages {
@@ -352,7 +374,8 @@ struct GarbageCollectionPlanner {
 
     // MARK: Recording
 
-    /// Stage bytes are on the internal disk, so they do not count toward the estimate of free space on the build volume.
+    /// Stage and home bytes are on the internal disk, so they do not count toward the estimate of free space on the
+    /// build volume.
     private mutating func delete(
         _ rule: GarbageCollectionRule, _ path: String, root: GarbageCollectionRoot = .macTest, bytes: Int, _ reason: String
     ) {

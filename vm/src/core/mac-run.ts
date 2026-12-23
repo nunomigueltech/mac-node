@@ -256,10 +256,10 @@ export type GcSchedule = "regular" | "nightly" | "weekly";
 
 export interface GcAction {
   rule: string;
-  /** Relative to the mac-test root on the Mac, or to the stage root when `root` is "stage". */
+  /** Relative to the mac-test root on the Mac, to the stage root when `root` is "stage", or to builder's home when it is "home". */
   path: string;
   /** "stage" is the test stages on the Mac's internal disk; older mac-run versions leave `root` out for "mac-test". */
-  root?: "mac-test" | "stage";
+  root?: "mac-test" | "stage" | "home";
   bytes: number;
   action: "delete" | "skip";
   reason: string;

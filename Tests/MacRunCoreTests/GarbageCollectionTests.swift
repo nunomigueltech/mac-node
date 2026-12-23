@@ -43,7 +43,7 @@ private func makeSnapshot(
     GarbageCollectionSnapshot(
         now: now, schedule: schedule, freeBytes: freeBytes, goneWorkspaceIDs: goneWorkspaceIDs,
         workspaces: workspaces, packageFolders: packageFolders, isBuildLockHeld: isBuildLockHeld, records: records,
-        stages: stages, sessionStages: sessionStages)
+        stages: stages, sessionStages: sessionStages, testFileFolders: [])
 }
 
 private func makeStage(

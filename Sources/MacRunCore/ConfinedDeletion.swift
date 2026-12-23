@@ -14,7 +14,8 @@ public enum ConfinedDeletionError: Error, Equatable, CustomStringConvertible {
     }
 }
 
-/// The only code that deletes what gc and stage eviction remove, under the mac-test root and the stage root.
+/// The only code that deletes what gc, stage eviction and `TemporaryFolder` remove: under the mac-test root, the
+/// stage root, the temp folders mac-run gives its tools and the folders of `TestFileFolders`.
 /// The two fixed files `drain` and `.doctor-probe` are removed directly by `drain --resume` and by doctor.
 ///
 /// A target is a path relative to the root. Every parent component is opened with `O_NOFOLLOW` from a
@@ -123,6 +124,22 @@ public struct ConfinedDeletion: Sendable {
         return try allocatedBytes(ofEntry: components[components.count - 1], in: parent, path: relativePath)
     }
 
+    /// The direct entries of a folder below the root and when each was last modified, without the trash that a
+    /// deletion confined to the folder leaves in it. A folder that does not exist has none; a symbolic link on
+    /// the way, or as the folder itself, is refused.
+    public func entries(in relativePath: String) throws -> [(name: String, modifiedAt: Date)] {
+        let components = try validatedComponents(of: relativePath)
+        guard let directory = try openDirectory(components, relativePath: relativePath) else { return [] }
+        defer { close(directory) }
+        return try listEntryNames(inDirectory: directory, path: relativePath)
+            .filter { $0 != Self.trashName }
+            .compactMap { name in
+                let entryPath = "\(relativePath)/\(name)"
+                guard let status = try readEntryStatus(named: name, in: directory, path: entryPath) else { return nil }
+                return (name, Date(timeIntervalSince1970: TimeInterval(status.st_mtimespec.tv_sec)))
+            }
+    }
+
     // MARK: Validation
 
     private func validatedComponents(of relativePath: String) throws -> [String] {
@@ -152,8 +169,13 @@ public struct ConfinedDeletion: Sendable {
 
     /// The directory that holds the target, or nil when a folder on the way does not exist.
     private func openParentDirectory(of components: [String], relativePath: String) throws -> Int32? {
+        try openDirectory(components.dropLast(), relativePath: relativePath)
+    }
+
+    /// Nil when the folder, or one on the way, does not exist.
+    private func openDirectory(_ components: some Sequence<String>, relativePath: String) throws -> Int32? {
         var current = try openRoot()
-        for name in components.dropLast() {
+        for name in components {
             let next = openat(current, name, Self.directoryFlags)
             let code = errno
             close(current)
