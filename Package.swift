@@ -5,7 +5,9 @@ let package = Package(
     name: "mac-node",
     platforms: [.macOS(.v26)],
     products: [
-        .library(name: "XCDriverCore", targets: ["XCDriverCore"])
+        .library(name: "XCDriverCore", targets: ["XCDriverCore"]),
+        // libInject.dylib, loaded into the hidden copy of an app that a live session drives.
+        .library(name: "Inject", type: .dynamic, targets: ["Inject"]),
     ],
     targets: [
         .target(name: "MacRunCore", dependencies: ["UICore", "XCDriverCore"]),
@@ -19,6 +21,9 @@ let package = Package(
         .testTarget(name: "UICoreTests", dependencies: ["UICore"]),
         .target(name: "XCDriverCore", dependencies: ["UICore"]),
         .testTarget(name: "XCDriverCoreTests", dependencies: ["XCDriverCore"]),
+        .target(name: "InjectBoot"),
+        // The proof matches the module name in the app's window class names, so it must stay "Inject".
+        .target(name: "Inject", dependencies: ["InjectBoot", "UICore", "XCDriverCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
     ],
     swiftLanguageModes: [.v6]
 )

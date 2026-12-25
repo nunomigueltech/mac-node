@@ -1,0 +1,424 @@
+import AppKit
+import ObjectiveC
+
+// Inserted into the app's own binary. Swizzles that keep a copy invisible, silent and unable to reach the desktop.
+
+nonisolated(unsafe) var replyFD: Int32 = 1
+let environment = ProcessInfo.processInfo.environment
+
+func say(_ text: String) {
+    let line = "HARNESS \(text)\n"
+    _ = line.withCString { write(2, $0, strlen($0)) }
+}
+
+@_cdecl("harness_boot")
+public func harnessBoot() {
+    unsetenv("DYLD_INSERT_LIBRARIES")
+    unsetenv("HARNESS")
+    replyFD = dup(1)
+    dup2(2, 1)
+    setvbuf(stdout, nil, _IOLBF, 0)
+    separatePreferences("com.carrelwriter.clean-store", suffix: "-harness\(getpid())")
+    MainActor.assumeIsolated {
+        hideAllWindows()
+        stayInBackground()
+        blockAllDragStarts()
+        fakeClipboard()
+        blockTextExits()
+        blockExits()
+        interceptAllPopUps()
+        watchParentAndMemory()
+        Server.shared.watchPopovers()
+        Server.shared.watchActivationPoints()
+        Server.shared.start()
+        if let mode = environment["HARNESS_PROVE_VISIBLE"] { proveGuard(mode) }
+    }
+}
+
+/// Replaces a method on this class only, adding an override when the class only inherits it.
+@discardableResult
+func replace(_ cls: AnyClass, _ name: String, _ block: Any) -> Bool {
+    let selector = NSSelectorFromString(name)
+    guard let method = class_getInstanceMethod(cls, selector) else { say("missing \(cls) \(name)"); return false }
+    class_replaceMethod(cls, selector, imp_implementationWithBlock(block), method_getTypeEncoding(method))
+    return true
+}
+
+func separatePreferences(_ suite: String, suffix: String) {
+    let selector = NSSelectorFromString("initWithSuiteName:")
+    guard let method = class_getInstanceMethod(UserDefaults.self, selector) else { return }
+    typealias Fn = @convention(c) (Unmanaged<AnyObject>, Selector, NSString?) -> Unmanaged<AnyObject>?
+    let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
+    let block: @convention(block) (Unmanaged<AnyObject>, NSString?) -> Unmanaged<AnyObject>? = { me, name in
+        original(me, selector, name.map { $0 as String == suite ? "\(suite)\(suffix)" as NSString : $0 })
+    }
+    method_setImplementation(method, imp_implementationWithBlock(block))
+}
+
+/// The real `setAlphaValue:`, kept only for the one deliberate proof of the guard.
+nonisolated(unsafe) var realSetAlpha: IMP?
+
+/// Every window starts transparent and click-through, and only known classes are ever ordered in.
+@MainActor
+func hideAllWindows() {
+    let alpha = NSSelectorFromString("setAlphaValue:")
+    if let method = class_getInstanceMethod(NSWindow.self, alpha) {
+        typealias Fn = @convention(c) (AnyObject, Selector, CGFloat) -> Void
+        realSetAlpha = method_getImplementation(method)
+        let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
+        let block: @convention(block) (AnyObject, CGFloat) -> Void = { window, _ in original(window, alpha, 0) }
+        method_setImplementation(method, imp_implementationWithBlock(block))
+    }
+    let birth = NSSelectorFromString("initWithContentRect:styleMask:backing:defer:")
+    if let method = class_getInstanceMethod(NSWindow.self, birth) {
+        typealias Fn = @convention(c) (Unmanaged<AnyObject>, Selector, NSRect, UInt, UInt, Bool) -> Unmanaged<AnyObject>?
+        let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
+        let block: @convention(block) (Unmanaged<AnyObject>, NSRect, UInt, UInt, Bool) -> Unmanaged<AnyObject>? = { me, rect, mask, backing, deferred in
+            let result = original(me, birth, rect, mask, backing, deferred)
+            if let object = result?.takeUnretainedValue() {
+                MainActor.assumeIsolated { if let window = object as? NSWindow { hide(window) } }
+            }
+            return result
+        }
+        method_setImplementation(method, imp_implementationWithBlock(block))
+    }
+    blockOrderingAtTheSource()
+}
+
+@MainActor
+private func hide(_ window: NSWindow) {
+    window.alphaValue = 0
+    window.ignoresMouseEvents = true
+    window.animationBehavior = .none
+}
+
+/// Never a Dock icon, never activated: the policy is forced, and the app's own requests to come forward do nothing.
+@MainActor
+func stayInBackground() {
+    let policy = NSSelectorFromString("setActivationPolicy:")
+    if let method = class_getInstanceMethod(NSApplication.self, policy) {
+        typealias Fn = @convention(c) (AnyObject, Selector, Int) -> Bool
+        let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
+        let block: @convention(block) (AnyObject, Int) -> Bool = { app, _ in
+            original(app, policy, NSApplication.ActivationPolicy.prohibited.rawValue)
+        }
+        method_setImplementation(method, imp_implementationWithBlock(block))
+    }
+    replace(NSApplication.self, "activateIgnoringOtherApps:", { (_: AnyObject, _: Bool) in } as @convention(block) (AnyObject, Bool) -> Void)
+    replace(NSApplication.self, "activate", { (_: AnyObject) in } as @convention(block) (AnyObject) -> Void)
+    replace(NSRunningApplication.self, "activateWithOptions:", { (_: AnyObject, _: UInt) -> Bool in false } as @convention(block) (AnyObject, UInt) -> Bool)
+}
+
+nonisolated(unsafe) var keptSessions: [AnyObject] = []
+
+/// Replaces every method that can start a system drag. None calls through, so no real drag can start.
+@MainActor
+func blockAllDragStarts() {
+    let prefixes = ["beginDragging", "_beginDragging", "dragImage", "_dragImage", "dragFile", "dragPromisedFiles", "startDrag", "_startDrag", "beginDrag", "_beginDrag"]
+    var blocked: [String] = []
+    for name in ["NSView", "NSWindow", "NSCoreDragManager", "NSDragManager", "NSApplication", "NSTableView", "NSOutlineView", "NSCollectionView"] {
+        guard let cls: AnyClass = NSClassFromString(name) else { continue }
+        var count: UInt32 = 0
+        guard let list = class_copyMethodList(cls, &count) else { continue }
+        defer { free(list) }
+        for index in 0..<Int(count) {
+            let method = list[index]
+            let selector = NSStringFromSelector(method_getName(method))
+            guard prefixes.contains(where: { selector.hasPrefix($0) }) else { continue }
+            var returnType = [CChar](repeating: 0, count: 8)
+            method_getReturnType(method, &returnType, 8)
+            let returnsObject = returnType[0] == CChar(UInt8(ascii: "@"))
+            let block: @convention(block) (AnyObject) -> AnyObject? = { me in
+                say("BLOCKED drag \(name) \(selector) by \(type(of: me))")
+                dragAttempts += 1
+                guard returnsObject else { return nil }
+                let session = class_createInstance(NSDraggingSession.self, 0) as AnyObject
+                keptSessions.append(session)
+                return session
+            }
+            method_setImplementation(method, imp_implementationWithBlock(block))
+            blocked.append("\(name).\(selector)")
+        }
+    }
+    // The entry point SwiftUI uses on macOS 26, and the two public ones, must be among them.
+    let needed = ["NSView.beginDraggingSessionWithItems:gesture:source:", "NSView.beginDraggingSessionWithItems:event:source:"]
+    let missing = needed.filter { !blocked.contains($0) }
+    say("drag blocked=\(blocked.count) gesture=\(blocked.contains(needed[0]) ? "yes" : "NO") names=\(blocked.joined(separator: ","))")
+    if !missing.isEmpty {
+        say("FATAL drag entry points not replaced: \(missing)")
+        _exit(94)
+    }
+}
+
+/// The app's copy and paste go to a board of its own; the writer's clipboard is never read or written.
+@MainActor
+func fakeClipboard() {
+    let name = "harness.clipboard.\(getpid())"
+    let board = NSPasteboard(name: NSPasteboard.Name(name))
+    board.clearContents()
+    if let meta: AnyClass = object_getClass(NSPasteboard.self) {
+        replace(meta, "generalPasteboard", { (_: AnyObject) -> AnyObject in board } as @convention(block) (AnyObject) -> AnyObject)
+    }
+    let selector = NSSelectorFromString("pasteboardWithName:")
+    guard let method = class_getClassMethod(NSPasteboard.self, selector) else { return }
+    typealias Fn = @convention(c) (AnyObject, Selector, NSString) -> NSPasteboard
+    let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
+    let block: @convention(block) (AnyObject, NSString) -> NSPasteboard = { cls, asked in
+        let isGeneral = (asked as String) == NSPasteboard.Name.general.rawValue
+        return original(cls, selector, isGeneral ? name as NSString : asked)
+    }
+    method_setImplementation(method, imp_implementationWithBlock(block))
+}
+
+/// Panels, alerts, printing and links would put something on the real desktop.
+@MainActor
+func blockExits() {
+    func blocked(_ what: String) { say("BLOCKED \(what)") }
+    for cls in [NSAlert.self, NSSavePanel.self, NSOpenPanel.self] as [AnyClass] {
+        replace(cls, "runModal", { (_: AnyObject) -> Int in blocked("runModal"); return 0 } as @convention(block) (AnyObject) -> Int)
+        replace(cls, "beginSheetModalForWindow:completionHandler:", { (_: AnyObject, _: AnyObject?, _: AnyObject?) in blocked("panel sheet") } as @convention(block) (AnyObject, AnyObject?, AnyObject?) -> Void)
+        replace(cls, "beginWithCompletionHandler:", { (_: AnyObject, _: AnyObject?) in blocked("panel begin") } as @convention(block) (AnyObject, AnyObject?) -> Void)
+    }
+    replace(NSApplication.self, "runModalForWindow:", { (_: AnyObject, _: AnyObject?) -> Int in blocked("runModalForWindow"); return -1001 } as @convention(block) (AnyObject, AnyObject?) -> Int)
+    replace(NSPrintOperation.self, "runOperation", { (_: AnyObject) -> Bool in blocked("print"); return false } as @convention(block) (AnyObject) -> Bool)
+    replace(NSWorkspace.self, "openURL:", { (_: AnyObject, _: AnyObject?) -> Bool in blocked("openURL"); return true } as @convention(block) (AnyObject, AnyObject?) -> Bool)
+    replace(NSWorkspace.self, "openURL:configuration:completionHandler:", { (_: AnyObject, _: AnyObject?, _: AnyObject?, _: AnyObject?) in blocked("openURL") } as @convention(block) (AnyObject, AnyObject?, AnyObject?, AnyObject?) -> Void)
+    replace(NSWorkspace.self, "activateFileViewerSelectingURLs:", { (_: AnyObject, _: AnyObject?) in blocked("reveal in Finder") } as @convention(block) (AnyObject, AnyObject?) -> Void)
+}
+
+nonisolated(unsafe) var capturedMenu: NSMenu?
+
+/// Every way NSMenu has to put itself on screen hands the menu to the harness instead. Nothing is ever drawn.
+@MainActor
+func interceptAllPopUps() {
+    for (cls, isClass) in [(NSMenu.self as AnyClass, false), (object_getClass(NSMenu.self)!, true)] {
+        var count: UInt32 = 0
+        guard let list = class_copyMethodList(cls, &count) else { continue }
+        defer { free(list) }
+        for index in 0..<Int(count) {
+            let name = NSStringFromSelector(method_getName(list[index]))
+            guard name.hasPrefix("popUp") || name.hasPrefix("_popUp") else { continue }
+            // A class method gets the menu as its first argument; an instance method is the menu.
+            let block: @convention(block) (AnyObject, AnyObject?) -> Int = { me, first in
+                MainActor.assumeIsolated { capturedMenu = (isClass ? first : me) as? NSMenu }
+                return 0
+            }
+            method_setImplementation(list[index], imp_implementationWithBlock(block))
+        }
+    }
+}
+
+/// The block at the source. A tooltip has been seen to become visible although its alpha was forced to 0 (the window
+/// server fades it in), so forcing alpha is not enough: a window is ordered in only if its class is one the app is
+/// known to use, and then only transparent. Tooltips, drag images, menus, system panels and unknown classes never are.
+let shownClasses: Set<String> = [
+    "NSWindow", "NSPanel", "SwiftUI.AppKitWindow", "AppKitWindow", "_NSPopoverWindow", "SwiftUI.SheetWindow",
+    "SheetPresentationWindow", "SwiftUI.SheetPresentationWindow",
+]
+
+nonisolated(unsafe) var classesSeen = Set<String>()
+/// NSWindow's own ordering, kept only for the one deliberate proof of the watchdog.
+nonisolated(unsafe) var realOrderWindow: IMP?
+
+@MainActor
+func mayShow(_ window: AnyObject) -> Bool {
+    let name = NSStringFromClass(type(of: window))
+    let allowed = shownClasses.contains(name)
+    if classesSeen.insert(name).inserted { say("window class=\(name) \(allowed ? "shown-transparent" : "NEVER ORDERED IN")") }
+    if allowed, let window = window as? NSWindow { hide(window) }
+    return allowed
+}
+
+nonisolated(unsafe) var installed = Set<Int>()
+
+let orderingSelectors = ["orderWindow:relativeTo:", "orderFront:", "orderBack:", "makeKeyAndOrderFront:", "orderFrontRegardless", "addChildWindow:ordered:"]
+
+/// Which ordering calls on this class reach the block now: something loaded later may have replaced a method.
+func blockReport(_ cls: AnyClass) -> String {
+    orderingSelectors.map { name in
+        guard let method = class_getInstanceMethod(cls, NSSelectorFromString(name)) else { return "\(name)=none" }
+        return "\(name)=\(installed.contains(Int(bitPattern: UnsafeRawPointer(method_getImplementation(method)))) ? "ours" : "NOT-OURS")"
+    }.joined(separator: " ")
+}
+
+/// Wraps the method a message to this class actually reaches, each one once: an inherited method is the same
+/// `Method` as its owner's, and a list of declared methods can hold a second, unused entry for a selector (drop-2).
+private func wrapReached(_ cls: AnyClass, _ name: String, _ make: (IMP, Selector) -> Any) -> Bool {
+    let selector = NSSelectorFromString(name)
+    guard let method = class_getInstanceMethod(cls, selector), wrappedOnce.insert(method).inserted else { return false }
+    let ours = imp_implementationWithBlock(make(method_getImplementation(method), selector))
+    method_setImplementation(method, ours)
+    installed.insert(Int(bitPattern: UnsafeRawPointer(ours)))
+    return true
+}
+
+nonisolated(unsafe) var wrappedOnce = Set<Method>()
+
+@MainActor
+func blockOrderingAtTheSource() {
+    var count: UInt32 = 0
+    guard let all = objc_copyClassList(&count) else { say("FATAL no class list"); _exit(94) }
+    var classes: [AnyClass] = []
+    // Raw pointers: reading the list as objects sends `retain` to every class, and one system class traps on it.
+    let raw = UnsafeRawPointer(OpaquePointer(all)).assumingMemoryBound(to: UnsafeRawPointer.self)
+    let window = unsafeBitCast(NSWindow.self as AnyClass, to: UnsafeRawPointer.self)
+    for index in 0..<Int(count) {
+        var current: AnyClass? = unsafeBitCast(raw[index], to: AnyClass.self)
+        while let cls = current {
+            if unsafeBitCast(cls, to: UnsafeRawPointer.self) == window {
+                classes.append(unsafeBitCast(raw[index], to: AnyClass.self))
+                break
+            }
+            current = class_getSuperclass(cls)
+        }
+    }
+    // The scan has been seen to yield no NSWindow, which left its own ordering methods unwrapped (frame-1). Add the
+    // base classes by name, whatever the scan says.
+    for base: AnyClass in [NSWindow.self, NSPanel.self] + shownClasses.compactMap({ NSClassFromString($0) }) where !classes.contains(where: { $0 == base }) {
+        say("source block: the scan missed \(NSStringFromClass(base))")
+        classes.append(base)
+    }
+    if let meta = NSClassFromString("NSWindow"),
+       let method = class_getInstanceMethod(meta, NSSelectorFromString("orderWindow:relativeTo:")) {
+        realOrderWindow = method_getImplementation(method)
+    }
+    var wrapped = 0
+    for cls in classes {
+        _ = wrapReached(cls, "setAlphaValue:", { imp, selector in
+            typealias Fn = @convention(c) (AnyObject, Selector, CGFloat) -> Void
+            let original = unsafeBitCast(imp, to: Fn.self)
+            return { window, _ in original(window, selector, 0) } as @convention(block) (AnyObject, CGFloat) -> Void
+        })
+        if wrapReached(cls, "orderWindow:relativeTo:", { imp, selector in
+            typealias Fn = @convention(c) (AnyObject, Selector, Int, Int) -> Void
+            let original = unsafeBitCast(imp, to: Fn.self)
+            return { window, place, other in
+                // 0 is "order out", which always passes.
+                if place != 0, !MainActor.assumeIsolated({ mayShow(window) }) { return }
+                original(window, selector, place, other)
+            } as @convention(block) (AnyObject, Int, Int) -> Void
+        }) { wrapped += 1 }
+        for name in ["orderFront:", "orderBack:", "makeKeyAndOrderFront:"] {
+            if wrapReached(cls, name, { imp, selector in
+                typealias Fn = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
+                let original = unsafeBitCast(imp, to: Fn.self)
+                return { window, sender in
+                    if !MainActor.assumeIsolated({ mayShow(window) }) { return }
+                    original(window, selector, sender)
+                } as @convention(block) (AnyObject, AnyObject?) -> Void
+            }) { wrapped += 1 }
+        }
+        if wrapReached(cls, "orderFrontRegardless", { imp, selector in
+            typealias Fn = @convention(c) (AnyObject, Selector) -> Void
+            let original = unsafeBitCast(imp, to: Fn.self)
+            return { window in
+                if !MainActor.assumeIsolated({ mayShow(window) }) { return }
+                original(window, selector)
+            } as @convention(block) (AnyObject) -> Void
+        }) { wrapped += 1 }
+        if wrapReached(cls, "addChildWindow:ordered:", { imp, selector in
+            typealias Fn = @convention(c) (AnyObject, Selector, AnyObject, Int) -> Void
+            let original = unsafeBitCast(imp, to: Fn.self)
+            return { parent, child, place in
+                if !MainActor.assumeIsolated({ mayShow(child) }) { return }
+                original(parent, selector, child, place)
+            } as @convention(block) (AnyObject, AnyObject, Int) -> Void
+        }) { wrapped += 1 }
+    }
+    UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 1_000_000_000])
+    // A popover fades in through the window server too.
+    let show = NSSelectorFromString("showRelativeToRect:ofView:preferredEdge:")
+    if let method = class_getInstanceMethod(NSPopover.self, show) {
+        typealias Fn = @convention(c) (AnyObject, Selector, NSRect, AnyObject, Int) -> Void
+        let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
+        let block: @convention(block) (AnyObject, NSRect, AnyObject, Int) -> Void = { popover, rect, view, edge in
+            MainActor.assumeIsolated { (popover as? NSPopover)?.animates = false }
+            original(popover, show, rect, view, edge)
+        }
+        method_setImplementation(method, imp_implementationWithBlock(block))
+    }
+    say("source block: windowClasses=\(classes.count) wrappedMethods=\(wrapped)")
+    // No copy goes on unless every ordering call on the two base classes lands in the block.
+    for cls in [NSWindow.self, NSPanel.self] as [AnyClass] {
+        let report = blockReport(cls)
+        if report.contains("NOT-OURS") || report.contains("=none") { say("FATAL block incomplete on \(NSStringFromClass(cls)): \(report)"); _exit(94) }
+    }
+}
+
+final class UnknownProofPanel: NSPanel {}
+final class UnknownProofWindow: NSWindow {}
+
+nonisolated(unsafe) var proofFinished = false
+
+/// Two deliberate proofs, each with red 40-point squares in a corner. `block`: a panel and a window of classes of our
+/// own are shown every public way with alpha 1, one of them as a child of the app's window; the block must refuse both
+/// by name and keep them out of the window server. `guard`: the block is stepped around with AppKit's own saved
+/// methods; the watchdog must end the process. A verdict is what the log says, never an exit code alone.
+@MainActor
+func proveGuard(_ mode: String) {
+    // A proof that never ran must not look like one that held (cap-1: with no input the server quits first).
+    atexit {
+        if !proofFinished {
+            fputs("HARNESS PROVE FAILED: the process ended before the proof finished\n", stderr)
+            _exit(93)
+        }
+    }
+    // Late enough for the app's own window to exist.
+    let timer = Timer(timeInterval: 3, repeats: false) { _ in
+        MainActor.assumeIsolated {
+            let rect = NSRect(x: 0, y: 0, width: 40, height: 40)
+            func make(_ kind: NSWindow.Type) -> NSWindow {
+                let window = kind.init(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.backgroundColor = .systemRed
+                return window
+            }
+            func listed(_ window: NSWindow) -> Bool {
+                let all = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
+                return window.windowNumber > 0 && all.contains { ($0[kCGWindowNumber as String] as? Int) == window.windowNumber }
+            }
+            let own = NSApp.windows.first { $0.isVisible }
+            say("PROVE \(mode) showing at utc=\(Date().ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true)))")
+            var proofs: [NSWindow] = []
+            if mode == "block" {
+                let panel = make(UnknownProofPanel.self), child = make(UnknownProofWindow.self)
+                proofs = [panel, child]
+                say("PROVE diag \(blockReport(UnknownProofPanel.self))")
+                for window in proofs {
+                    window.orderFrontRegardless()
+                    window.orderFront(nil)
+                    window.makeKeyAndOrderFront(nil)
+                    window.order(.above, relativeTo: 0)
+                }
+                own?.addChildWindow(child, ordered: .above)
+                say("PROVE diag childAdded parent=\(own.map { NSStringFromClass(Swift.type(of: $0)) } ?? "none")")
+                proofs.forEach { $0.alphaValue = 1 }
+            } else if let realOrderWindow, let realSetAlpha {
+                let window = make(NSWindow.self)
+                proofs = [window]
+                typealias Order = @convention(c) (AnyObject, Selector, Int, Int) -> Void
+                unsafeBitCast(realOrderWindow, to: Order.self)(window, NSSelectorFromString("orderWindow:relativeTo:"), 1, 0)
+                typealias Alpha = @convention(c) (AnyObject, Selector, CGFloat) -> Void
+                unsafeBitCast(realSetAlpha, to: Alpha.self)(window, NSSelectorFromString("setAlphaValue:"), 1)
+            }
+            CATransaction.flush()
+            let keep = Timer(timeInterval: 2, repeats: false) { _ in
+                MainActor.assumeIsolated {
+                    let onScreen = proofs.map(listed)
+                    if let own {
+                        say("PROVE \(mode) appWindow class=\(NSStringFromClass(Swift.type(of: own))) visible=\(own.isVisible) onScreenInServer=\(listed(own)) alpha=\(own.alphaValue)")
+                    } else {
+                        say("PROVE \(mode) appWindow none")
+                    }
+                    let shown = onScreen.contains(true) || proofs.isEmpty
+                    say("PROVE \(mode) alive 2 s after showing: windows=\(proofs.count) each=\(onScreen) visibleToAppKit=\(proofs.map(\.isVisible)) onScreenInServer=\(shown)")
+                    proofs.forEach { $0.orderOut(nil) }
+                    proofFinished = true
+                    _exit(mode == "block" && !shown ? 0 : 93)
+                }
+            }
+            RunLoop.main.add(keep, forMode: .common)
+        }
+    }
+    RunLoop.main.add(timer, forMode: .common)
+}

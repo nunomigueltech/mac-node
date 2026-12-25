@@ -88,6 +88,21 @@ public struct DriverRequestHeader: Equatable, Codable, Sendable {
     public var token: String
 }
 
+/// One line to the harness in the hidden copy of a live session, which answers with one `DriverResponse` line.
+/// `hello` is answered once the copy has a window.
+public struct LiveRequest: Equatable, Codable, Sendable {
+    public var id: String
+    public var command: DriverCommand
+    /// The text of `type`: the copy is sandboxed and cannot read the `--text-file` that its arguments name.
+    public var text: String?
+
+    public init(id: String, command: DriverCommand, text: String? = nil) {
+        self.id = id
+        self.command = command
+        self.text = text
+    }
+}
+
 /// `exitCode` is the exit code `macui` would give: 0 on success, 64, 65, 77, or 70 for a failure of the driver itself.
 public struct DriverResponse: Equatable, Codable, Sendable {
     public var id: String
@@ -133,6 +148,14 @@ public enum DriverJSON {
 
     public static func decodeRequestHeader(from data: Data) throws -> DriverRequestHeader {
         try makeDecoder().decode(DriverRequestHeader.self, from: data)
+    }
+
+    public static func encode(_ request: LiveRequest) throws -> Data {
+        try UICoreJSON.encode(request)
+    }
+
+    public static func decodeLiveRequest(from data: Data) throws -> LiveRequest {
+        try makeDecoder().decode(LiveRequest.self, from: data)
     }
 
     public static func decodeResponse(from data: Data) throws -> DriverResponse {
