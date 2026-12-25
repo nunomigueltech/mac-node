@@ -1,7 +1,5 @@
 import AppKit
 
-nonisolated(unsafe) var dragAttempts = 0
-
 /// For a copy that outlives one job: it ends with its parent, and above 1 GB.
 func watchParentAndMemory() {
     let parent = getppid()

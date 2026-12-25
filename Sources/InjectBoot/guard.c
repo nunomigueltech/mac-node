@@ -1,8 +1,9 @@
-// The required guard of RESUME.md: a thread from process start that ends the process at once when an own window has
+// The required guard of a hidden copy: a thread from process start that ends the process at once when an own window has
 // alpha > 0 or the process is frontmost. It asks the window server each time, never the app's faked answers.
 #include <ApplicationServices/ApplicationServices.h>
 #include <dlfcn.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -150,8 +151,26 @@ static void *watch(void *unused) {
 
 static void at_end(void) { stats("end"); }
 
+// A crash of a hidden copy may put a "quit unexpectedly" dialog on the shared desktop, so it ends as an exit instead.
+static void end_without_crash_report(int signal_number) {
+    static const char line[] = "GUARD FIRED crash signal\n";
+    write(2, line, sizeof line - 1);
+    _exit(91);
+}
+
+static void handle_crash_signals(void) {
+    const int crash_signals[] = {SIGTRAP, SIGILL, SIGABRT, SIGSEGV, SIGBUS};
+    for (size_t i = 0; i < sizeof crash_signals / sizeof crash_signals[0]; i++) {
+        if (signal(crash_signals[i], end_without_crash_report) == SIG_ERR) {
+            say("FIRED no-crash-handler signal=%d", crash_signals[i]);
+            _exit(95);
+        }
+    }
+}
+
 __attribute__((constructor)) static void start(void) {
     if (!getenv("HARNESS")) return;
+    handle_crash_signals();
     front = (front_fn)dlsym(RTLD_DEFAULT, "GetFrontProcess");
     pid_of = (pid_fn)dlsym(RTLD_DEFAULT, "GetProcessPID");
     const char *limit = getenv("HARNESS_LIMIT");

@@ -6,8 +6,6 @@ import ObjectiveC
 @MainActor
 enum VirtualMouse {
     static var location = NSPoint(x: -30000, y: -30000) { didSet { Pointer.shared.location = location } }  // screen
-    static var buttons = 0 { didSet { Pointer.shared.buttons = buttons } }
-    static var modifiers: NSEvent.ModifierFlags = [] { didSet { Pointer.shared.modifiers = modifiers.rawValue } }
     static var eventNumber = 100
     static var installed = false
 
@@ -24,10 +22,9 @@ enum VirtualMouse {
         let meta: AnyClass = object_getClass(NSEvent.self)!
         swap(meta, "mouseLocation", { (_: AnyObject) -> NSPoint in Pointer.shared.location }
             as @convention(block) (AnyObject) -> NSPoint)
-        swap(meta, "pressedMouseButtons", { (_: AnyObject) -> Int in Pointer.shared.buttons }
-            as @convention(block) (AnyObject) -> Int)
-        swap(meta, "modifierFlags", { (_: AnyObject) -> UInt in Pointer.shared.modifiers }
-            as @convention(block) (AnyObject) -> UInt)
+        // No button or modifier key is ever held, whatever the desktop's user holds down.
+        swap(meta, "pressedMouseButtons", { (_: AnyObject) -> Int in 0 } as @convention(block) (AnyObject) -> Int)
+        swap(meta, "modifierFlags", { (_: AnyObject) -> UInt in 0 } as @convention(block) (AnyObject) -> UInt)
         swap(NSWindow.self, "mouseLocationOutsideOfEventStream", { (window: NSWindow) -> NSPoint in
             MainActor.assumeIsolated { window.convertPoint(fromScreen: location) }
         } as @convention(block) (NSWindow) -> NSPoint)
@@ -55,7 +52,7 @@ enum VirtualMouse {
         _ type: NSEvent.EventType, _ screen: NSPoint, _ window: NSWindow, clicks: Int = 1, pressure: Float? = nil
     ) -> NSEvent {
         NSEvent.mouseEvent(
-            with: type, location: window.convertPoint(fromScreen: screen), modifierFlags: modifiers,
+            with: type, location: window.convertPoint(fromScreen: screen), modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
             eventNumber: eventNumber, clickCount: clicks,
             pressure: pressure ?? (type == .leftMouseUp || type == .mouseMoved ? 0 : 1))!
@@ -91,7 +88,7 @@ enum VirtualMouse {
 
     private static func enterExit(_ type: NSEvent.EventType, _ screen: NSPoint, _ window: NSWindow, _ area: NSTrackingArea) -> NSEvent {
         NSEvent.enterExitEvent(
-            with: type, location: window.convertPoint(fromScreen: screen), modifierFlags: modifiers,
+            with: type, location: window.convertPoint(fromScreen: screen), modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
             eventNumber: eventNumber, trackingNumber: area.hash, userData: nil)!
     }
@@ -157,7 +154,8 @@ enum VirtualMouse {
     // MARK: moving
 
     /// Glides the pointer to a screen point in a few steps.
-    static func move(to target: NSPoint, steps: Int = 4) {
+    static func move(to target: NSPoint) {
+        let steps = 4
         installPointerState()
         let start = location.x < -20000 ? NSPoint(x: target.x - 12, y: target.y - 12) : location
         for step in 1...steps {
@@ -176,6 +174,4 @@ enum VirtualMouse {
 final class Pointer: @unchecked Sendable {
     static let shared = Pointer()
     var location = NSPoint(x: -30000, y: -30000)
-    var buttons = 0
-    var modifiers: UInt = 0
 }

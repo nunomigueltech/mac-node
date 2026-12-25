@@ -36,12 +36,14 @@ public func harnessBoot() {
 }
 
 /// Replaces a method on this class only, adding an override when the class only inherits it.
+/// Returns the new implementation, or nil when the class has no such method.
 @discardableResult
-func replace(_ cls: AnyClass, _ name: String, _ block: Any) -> Bool {
+func replace(_ cls: AnyClass, _ name: String, _ block: Any) -> IMP? {
     let selector = NSSelectorFromString(name)
-    guard let method = class_getInstanceMethod(cls, selector) else { say("missing \(cls) \(name)"); return false }
-    class_replaceMethod(cls, selector, imp_implementationWithBlock(block), method_getTypeEncoding(method))
-    return true
+    guard let method = class_getInstanceMethod(cls, selector) else { say("missing \(cls) \(name)"); return nil }
+    let implementation = imp_implementationWithBlock(block)
+    class_replaceMethod(cls, selector, implementation, method_getTypeEncoding(method))
+    return implementation
 }
 
 func separatePreferences(_ suite: String, suffix: String) {
@@ -130,7 +132,6 @@ func blockAllDragStarts() {
             let returnsObject = returnType[0] == CChar(UInt8(ascii: "@"))
             let block: @convention(block) (AnyObject) -> AnyObject? = { me in
                 say("BLOCKED drag \(name) \(selector) by \(type(of: me))")
-                dragAttempts += 1
                 guard returnsObject else { return nil }
                 let session = class_createInstance(NSDraggingSession.self, 0) as AnyObject
                 keptSessions.append(session)
@@ -150,7 +151,8 @@ func blockAllDragStarts() {
     }
 }
 
-/// The app's copy and paste go to a board of its own; the writer's clipboard is never read or written.
+/// The app's copy and paste go to a board of its own; the writer's clipboard is never read or written. The find,
+/// drag, font and ruler boards are shared with every app as well, so each gets its own too.
 @MainActor
 func fakeClipboard() {
     let name = "harness.clipboard.\(getpid())"
@@ -163,9 +165,10 @@ func fakeClipboard() {
     guard let method = class_getClassMethod(NSPasteboard.self, selector) else { return }
     typealias Fn = @convention(c) (AnyObject, Selector, NSString) -> NSPasteboard
     let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
+    let shared = [NSPasteboard.Name.find.rawValue, NSPasteboard.Name.drag.rawValue, NSPasteboard.Name.font.rawValue, NSPasteboard.Name.ruler.rawValue]
     let block: @convention(block) (AnyObject, NSString) -> NSPasteboard = { cls, asked in
-        let isGeneral = (asked as String) == NSPasteboard.Name.general.rawValue
-        return original(cls, selector, isGeneral ? name as NSString : asked)
+        if (asked as String) == NSPasteboard.Name.general.rawValue { return original(cls, selector, name as NSString) }
+        return original(cls, selector, shared.contains(asked as String) ? "harness.\(asked).\(getpid())" as NSString : asked)
     }
     method_setImplementation(method, imp_implementationWithBlock(block))
 }
@@ -184,6 +187,31 @@ func blockExits() {
     replace(NSWorkspace.self, "openURL:", { (_: AnyObject, _: AnyObject?) -> Bool in blocked("openURL"); return true } as @convention(block) (AnyObject, AnyObject?) -> Bool)
     replace(NSWorkspace.self, "openURL:configuration:completionHandler:", { (_: AnyObject, _: AnyObject?, _: AnyObject?, _: AnyObject?) in blocked("openURL") } as @convention(block) (AnyObject, AnyObject?, AnyObject?, AnyObject?) -> Void)
     replace(NSWorkspace.self, "activateFileViewerSelectingURLs:", { (_: AnyObject, _: AnyObject?) in blocked("reveal in Finder") } as @convention(block) (AnyObject, AnyObject?) -> Void)
+    blockDesktopChanges()
+}
+
+/// These change what the owner of the desktop sees: other apps hidden or shown, a Space of its own, a Dock tile.
+let desktopChangingActions = [
+    "hideOtherApplications:", "unhideAllApplications:", "toggleFullScreen:", "miniaturize:", "performMiniaturize:",
+]
+
+/// Replaces them for every way to them: menu, key equivalent and window button.
+@MainActor
+private func blockDesktopChanges() {
+    let windowClasses = [NSWindow.self, NSPanel.self] + shownClasses.compactMap { NSClassFromString($0) }
+    var unblocked: [String] = []
+    for name in desktopChangingActions {
+        let selector = NSSelectorFromString(name)
+        let isApplicationAction = class_getInstanceMethod(NSApplication.self, selector) != nil
+        for cls in isApplicationAction ? [NSApplication.self] : windowClasses {
+            let block: @convention(block) (AnyObject, AnyObject?) -> Void = { _, _ in say("BLOCKED \(name)") }
+            let ours = replace(cls, name, block)
+            let reached = class_getInstanceMethod(cls, selector).map(method_getImplementation)
+            if ours == nil || reached != ours { unblocked.append("\(cls).\(name)") }
+        }
+    }
+    say("desktop changes blocked=\(desktopChangingActions.count) unblocked=\(unblocked)")
+    if !unblocked.isEmpty { say("FATAL desktop changes not blocked: \(unblocked)"); _exit(94) }
 }
 
 nonisolated(unsafe) var capturedMenu: NSMenu?
@@ -242,7 +270,7 @@ func blockReport(_ cls: AnyClass) -> String {
 }
 
 /// Wraps the method a message to this class actually reaches, each one once: an inherited method is the same
-/// `Method` as its owner's, and a list of declared methods can hold a second, unused entry for a selector (drop-2).
+/// `Method` as its owner's, and a list of declared methods can hold a second, unused entry for a selector.
 private func wrapReached(_ cls: AnyClass, _ name: String, _ make: (IMP, Selector) -> Any) -> Bool {
     let selector = NSSelectorFromString(name)
     guard let method = class_getInstanceMethod(cls, selector), wrappedOnce.insert(method).inserted else { return false }
@@ -272,7 +300,7 @@ func blockOrderingAtTheSource() {
             current = class_getSuperclass(cls)
         }
     }
-    // The scan has been seen to yield no NSWindow, which left its own ordering methods unwrapped (frame-1). Add the
+    // The scan has been seen to yield no NSWindow, which left its own ordering methods unwrapped. Add the
     // base classes by name, whatever the scan says.
     for base: AnyClass in [NSWindow.self, NSPanel.self] + shownClasses.compactMap({ NSClassFromString($0) }) where !classes.contains(where: { $0 == base }) {
         say("source block: the scan missed \(NSStringFromClass(base))")
@@ -356,16 +384,24 @@ nonisolated(unsafe) var proofFinished = false
 /// methods; the watchdog must end the process. A verdict is what the log says, never an exit code alone.
 @MainActor
 func proveGuard(_ mode: String) {
-    // A proof that never ran must not look like one that held (cap-1: with no input the server quits first).
+    // A proof that never ran must not look like one that held (with no input the server quits first).
     atexit {
         if !proofFinished {
             fputs("HARNESS PROVE FAILED: the process ended before the proof finished\n", stderr)
             _exit(93)
         }
     }
-    // Late enough for the app's own window to exist.
-    let timer = Timer(timeInterval: 3, repeats: false) { _ in
+    func listed(_ window: NSWindow) -> Bool {
+        let all = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
+        return window.windowNumber > 0 && all.contains { ($0[kCGWindowNumber as String] as? Int) == window.windowNumber }
+    }
+    // The proof needs the app's own window in the window server. After the deadline it runs anyway, and fails.
+    let deadline = Date(timeIntervalSinceNow: 30)
+    let timer = Timer(timeInterval: 0.2, repeats: true) { timer in
         MainActor.assumeIsolated {
+            let hasOwnWindow = NSApp.windows.contains { $0.isVisible && listed($0) }
+            guard hasOwnWindow || Date() > deadline else { return }
+            timer.invalidate()
             let rect = NSRect(x: 0, y: 0, width: 40, height: 40)
             func make(_ kind: NSWindow.Type) -> NSWindow {
                 let window = kind.init(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -373,11 +409,7 @@ func proveGuard(_ mode: String) {
                 window.backgroundColor = .systemRed
                 return window
             }
-            func listed(_ window: NSWindow) -> Bool {
-                let all = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
-                return window.windowNumber > 0 && all.contains { ($0[kCGWindowNumber as String] as? Int) == window.windowNumber }
-            }
-            let own = NSApp.windows.first { $0.isVisible }
+            let own = NSApp.windows.first { $0.isVisible && listed($0) } ?? NSApp.windows.first { $0.isVisible }
             say("PROVE \(mode) showing at utc=\(Date().ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true)))")
             var proofs: [NSWindow] = []
             if mode == "block" {

@@ -8,15 +8,14 @@ import ObjectiveC
 func blockTextExits() {
     func record(_ what: String) { say("BLOCKED \(what)") }
     var missing: [String] = []
-    func put(_ cls: AnyClass, _ name: String, _ block: Any) { if !replace(cls, name, block) { missing.append("\(cls).\(name)") } }
+    func put(_ cls: AnyClass, _ name: String, _ block: Any) { if replace(cls, name, block) == nil { missing.append("\(cls).\(name)") } }
 
     put(NSView.self, "showDefinitionForAttributedString:atPoint:", { (_: AnyObject, text: NSAttributedString?, _: NSPoint) in
-        record("lookup '\(text?.string ?? "")'")
+        record("lookup of \(text?.length ?? 0) characters")
     } as @convention(block) (AnyObject, NSAttributedString?, NSPoint) -> Void)
     put(NSView.self, "showDefinitionForAttributedString:range:options:baselineOriginProvider:",
         { (_: AnyObject, text: NSAttributedString?, range: NSRange, _: AnyObject?, _: AnyObject?) in
-            let string = (text?.string ?? "") as NSString
-            record("lookup '\(NSMaxRange(range) <= string.length ? string.substring(with: range) : string as String)'")
+            record("lookup of \(range.length) characters")
         } as @convention(block) (AnyObject, NSAttributedString?, NSRange, AnyObject?, AnyObject?) -> Void)
     put(NSApplication.self, "orderFrontCharacterPalette:", { (_: AnyObject, _: AnyObject?) in record("character palette") } as @convention(block) (AnyObject, AnyObject?) -> Void)
     replace(NSApplication.self, "startDictation:", { (_: AnyObject, _: AnyObject?) in record("dictation") } as @convention(block) (AnyObject, AnyObject?) -> Void)
@@ -30,19 +29,6 @@ func blockTextExits() {
         { (_: AnyObject, _: Int, _: AnyObject?, _: AnyObject?, _: AnyObject?, _: Int) in
             record("correction response")
         } as @convention(block) (AnyObject, Int, AnyObject?, AnyObject?, AnyObject?, Int) -> Void)
-    // Find and drag pasteboards are shared with every app, as the clipboard is.
-    let selector = NSSelectorFromString("pasteboardWithName:")
-    if let method = class_getClassMethod(NSPasteboard.self, selector) {
-        typealias Fn = @convention(c) (AnyObject, Selector, NSString) -> NSPasteboard
-        let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
-        let shared = [NSPasteboard.Name.find.rawValue, NSPasteboard.Name.drag.rawValue, NSPasteboard.Name.font.rawValue, NSPasteboard.Name.ruler.rawValue]
-        let block: @convention(block) (AnyObject, NSString) -> NSPasteboard = { cls, name in
-            original(cls, selector, shared.contains(name as String) ? "harness.\(name).\(getpid())" as NSString : name)
-        }
-        method_setImplementation(method, imp_implementationWithBlock(block))
-    } else {
-        missing.append("pasteboardWithName:")
-    }
     say("text exits blocked, missing=\(missing)")
     let names = [NSPasteboard(name: .find).name.rawValue, NSPasteboard.general.name.rawValue]
     if !names.allSatisfy({ $0.hasPrefix("harness.") }) || !missing.isEmpty {

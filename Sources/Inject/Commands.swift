@@ -112,6 +112,7 @@ enum Commands {
             guard let menu = item.menu, item.isEnabled, item.submenu == nil, let index = menu.items.firstIndex(of: item) else {
                 throw MacUIError.invalidInput("Menu item \(query.description) is disabled or has a submenu")
             }
+            try checkStaysHidden(item)
             capturedMenu = nil
             menu.performActionForItem(at: index)
             return
@@ -127,7 +128,6 @@ enum Commands {
     private static func press(at point: NSPoint) throws {
         guard let window = VirtualMouse.topWindow(at: point) else { throw MacUIError.invalidInput("No window at that point") }
         capturedMenu = nil
-        server.menuOpener = nil
         VirtualMouse.move(to: point)
         lastPoint = point
         let local = window.convertPoint(fromScreen: point)
@@ -197,6 +197,12 @@ enum Commands {
 
     // MARK: menus
 
+    /// The action is replaced in any case; this tells the caller why nothing happens.
+    private static func checkStaysHidden(_ item: NSMenuItem) throws {
+        guard let action = item.action, desktopChangingActions.contains(NSStringFromSelector(action)) else { return }
+        throw MacUIError.refused("\(item.title.debugDescription) is not available in a live session")
+    }
+
     private static func choose(_ path: [String]) throws {
         var menu = NSApp.mainMenu
         for (depth, title) in path.enumerated() {
@@ -210,6 +216,7 @@ enum Commands {
             if depth == path.count - 1 {
                 guard item.submenu == nil else { throw MacUIError.invalidInput("\(title) is a submenu; name an item in it") }
                 guard item.isEnabled else { throw MacUIError.invalidInput("Menu item \(title.debugDescription) is disabled") }
+                try checkStaysHidden(item)
                 here.performActionForItem(at: index)
                 return
             }

@@ -42,13 +42,13 @@ enum Picture {
         return out.representation(using: .png, properties: [:])
     }
 
-    /// `HARNESS_CAPTURE=cache` draws the views with `cacheDisplay` in place of Core Animation's renderer.
+    /// Core Animation's renderer draws the window; when it cannot, `cacheDisplay` draws the views.
     private static func draw(_ window: NSWindow, at frame: NSRect) {
         window.effectiveAppearance.performAsCurrentDrawingAppearance {
             NSColor.windowBackgroundColor.setFill()
             NSBezierPath(roundedRect: frame, xRadius: cornerRadius, yRadius: cornerRadius).fill()
         }
-        if environment["HARNESS_CAPTURE"] != "cache", let image = Renderer.picture(of: window, scale: scale) {
+        if let image = Renderer.picture(of: window, scale: scale) {
             NSGraphicsContext.current?.cgContext.draw(image, in: frame)
         } else if let view = window.contentView?.superview ?? window.contentView,
             let cached = view.bitmapImageRepForCachingDisplay(in: view.bounds)

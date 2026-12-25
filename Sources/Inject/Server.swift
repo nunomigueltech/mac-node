@@ -31,7 +31,8 @@ func flushViews() {
 @MainActor
 final class Server {
     static let shared = Server()
-    weak var menuOpener: NSObject?
+    /// Held for as long as the copy lives: App Nap comes back when the token is released.
+    nonisolated(unsafe) private var activity: NSObjectProtocol?
     var popoverMoved = Date.distantPast
 
     func watchPopovers() {
@@ -46,7 +47,7 @@ final class Server {
     /// the pipe, which the session keeper holds open, ends the copy.
     nonisolated func start() {
         // Without this, App Nap stretches the timers of a background app, and typed text arrives very slowly.
-        _ = ProcessInfo.processInfo.beginActivity(
+        activity = ProcessInfo.processInfo.beginActivity(
             options: .userInitiatedAllowingIdleSystemSleep, reason: "A live session drives this copy")
         Thread.detachNewThread {
             let done = DispatchSemaphore(value: 0)
