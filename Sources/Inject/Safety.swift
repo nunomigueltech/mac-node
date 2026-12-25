@@ -184,10 +184,80 @@ func blockExits() {
     }
     replace(NSApplication.self, "runModalForWindow:", { (_: AnyObject, _: AnyObject?) -> Int in blocked("runModalForWindow"); return -1001 } as @convention(block) (AnyObject, AnyObject?) -> Int)
     replace(NSPrintOperation.self, "runOperation", { (_: AnyObject) -> Bool in blocked("print"); return false } as @convention(block) (AnyObject) -> Bool)
-    replace(NSWorkspace.self, "openURL:", { (_: AnyObject, _: AnyObject?) -> Bool in blocked("openURL"); return true } as @convention(block) (AnyObject, AnyObject?) -> Bool)
-    replace(NSWorkspace.self, "openURL:configuration:completionHandler:", { (_: AnyObject, _: AnyObject?, _: AnyObject?, _: AnyObject?) in blocked("openURL") } as @convention(block) (AnyObject, AnyObject?, AnyObject?, AnyObject?) -> Void)
-    replace(NSWorkspace.self, "activateFileViewerSelectingURLs:", { (_: AnyObject, _: AnyObject?) in blocked("reveal in Finder") } as @convention(block) (AnyObject, AnyObject?) -> Void)
+    blockOtherProcesses()
     blockDesktopChanges()
+}
+
+/// Replaces the method and checks that a message to the class now reaches the block.
+private func replaceAndProve(_ cls: AnyClass, _ name: String, _ block: Any) -> Bool {
+    guard let ours = replace(cls, name, block) else { return false }
+    return class_getInstanceMethod(cls, NSSelectorFromString(name)).map(method_getImplementation) == ours
+}
+
+/// Finder, other apps and Notification Center are other processes: what they show is on the real desktop.
+@MainActor
+private func blockOtherProcesses() {
+    var count = 0
+    var unblocked: [String] = []
+    func put(_ cls: AnyClass, _ name: String, _ block: Any) {
+        count += 1
+        if !replaceAndProve(cls, name, block) { unblocked.append("\(cls).\(name)") }
+    }
+    func refusal(_ name: String) -> NSError {
+        say("BLOCKED \(name)")
+        return NSError(domain: "harness", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not available in a live session"])
+    }
+    /// The caller waits for its completion handler, which AppKit also calls on a queue of its own.
+    func answer(_ work: @escaping @Sendable () -> Void) { DispatchQueue.global().async(execute: work) }
+
+    put(NSWorkspace.self, "openURL:", { (_: AnyObject, _: AnyObject?) -> Bool in say("BLOCKED openURL:"); return true } as @convention(block) (AnyObject, AnyObject?) -> Bool)
+    put(NSWorkspace.self, "activateFileViewerSelectingURLs:", { (_: AnyObject, _: AnyObject?) in say("BLOCKED activateFileViewerSelectingURLs:") } as @convention(block) (AnyObject, AnyObject?) -> Void)
+    // These ignore their arguments, so each block takes only the receiver.
+    for name in [
+        "selectFile:inFileViewerRootedAtPath:", "showSearchResultsForQueryString:", "openFile:", "openFile:withApplication:",
+        "openFile:withApplication:andDeactivate:", "openFile:fromImage:at:inView:", "openTempFile:", "launchApplication:",
+        "launchApplication:showIcon:autolaunch:", "launchAppWithBundleIdentifier:options:additionalEventParamDescriptor:launchIdentifier:",
+        "openURLs:withAppBundleIdentifier:options:additionalEventParamDescriptor:launchIdentifiers:",
+    ] {
+        put(NSWorkspace.self, name, { (_: AnyObject) -> Bool in say("BLOCKED \(name)"); return false } as @convention(block) (AnyObject) -> Bool)
+    }
+    for name in [
+        "launchApplicationAtURL:options:configuration:error:", "openURL:options:configuration:error:",
+        "openURLs:withApplicationAtURL:options:configuration:error:",
+    ] {
+        put(NSWorkspace.self, name, { (_: AnyObject) -> AnyObject? in say("BLOCKED \(name)"); return nil } as @convention(block) (AnyObject) -> AnyObject?)
+    }
+    typealias Opened = @convention(block) (AnyObject?, NSError?) -> Void
+    for name in ["openApplicationAtURL:configuration:completionHandler:", "openURL:configuration:completionHandler:"] {
+        put(NSWorkspace.self, name, { (_: AnyObject, _: AnyObject?, _: AnyObject?, done: Opened?) in
+            let error = refusal(name)
+            answer { done?(nil, error) }
+        } as @convention(block) (AnyObject, AnyObject?, AnyObject?, Opened?) -> Void)
+    }
+    let openWith = "openURLs:withApplicationAtURL:configuration:completionHandler:"
+    put(NSWorkspace.self, openWith, { (_: AnyObject, _: AnyObject?, _: AnyObject?, _: AnyObject?, done: Opened?) in
+        let error = refusal(openWith)
+        answer { done?(nil, error) }
+    } as @convention(block) (AnyObject, AnyObject?, AnyObject?, AnyObject?, Opened?) -> Void)
+
+    // Only an app that loads the framework has the class, and the harness does not link it.
+    let notifications: AnyClass? = NSClassFromString("UNUserNotificationCenter")
+    if let notifications {
+        typealias Granted = @convention(block) (Bool, NSError?) -> Void
+        let authorize = "requestAuthorizationWithOptions:completionHandler:"
+        put(notifications, authorize, { (_: AnyObject, _: UInt, done: Granted?) in
+            let error = refusal(authorize)
+            answer { done?(false, error) }
+        } as @convention(block) (AnyObject, UInt, Granted?) -> Void)
+        typealias Added = @convention(block) (NSError?) -> Void
+        let add = "addNotificationRequest:withCompletionHandler:"
+        put(notifications, add, { (_: AnyObject, _: AnyObject?, done: Added?) in
+            let error = refusal(add)
+            answer { done?(error) }
+        } as @convention(block) (AnyObject, AnyObject?, Added?) -> Void)
+    }
+    say("other processes blocked=\(count) notifications=\(notifications == nil ? "not-loaded" : "loaded") unblocked=\(unblocked)")
+    if !unblocked.isEmpty { say("FATAL ways to other processes not blocked: \(unblocked)"); _exit(94) }
 }
 
 /// These change what the owner of the desktop sees: other apps hidden or shown, a Space of its own, a Dock tile.
@@ -207,9 +277,7 @@ private func blockDesktopChanges() {
         let isApplicationAction = class_getInstanceMethod(NSApplication.self, selector) != nil
         for cls in isApplicationAction ? [NSApplication.self] : windowClasses {
             let block: @convention(block) (AnyObject, AnyObject?) -> Void = { _, _ in say("BLOCKED \(name)") }
-            let ours = replace(cls, name, block)
-            let reached = class_getInstanceMethod(cls, selector).map(method_getImplementation)
-            if ours == nil || reached != ours { unblocked.append("\(cls).\(name)") }
+            if !replaceAndProve(cls, name, block) { unblocked.append("\(cls).\(name)") }
         }
     }
     say("desktop changes blocked=\(desktopChangingActions.count) unblocked=\(unblocked)")
