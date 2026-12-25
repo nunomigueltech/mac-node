@@ -45,7 +45,6 @@ struct LiveSessionTests {
         #expect(status.app.pid == 4242)
         #expect(status.endReason == .idle)
         #expect(environment.liveCopies.startedCopies.first?.isStopped == true)
-        #expect(!LockAcquisition.isHeld(environment.locks.lock(for: .macDesktop)))
     }
 
     @Test func endsTheSessionWhenTheCopyExits() throws {
@@ -56,42 +55,6 @@ struct LiveSessionTests {
         _ = environment.makeKeeper(onSleep: { copies.startedCopies.first?.exit = "signal 9" }).run(id)
 
         #expect(try environment.store.readStoredStatus(id).endReason == .appExited)
-    }
-
-    // MARK: Taking turns with the desktop
-
-    private func turn(_ environment: SessionTestEnvironment) -> DesktopTurn {
-        DesktopTurn(paths: environment.paths, now: { sessionTestStart })
-    }
-
-    @Test func givesNoTurnWhileADesktopJobHasTheDesktop() throws {
-        let environment = try SessionTestEnvironment()
-        let holder = LockHolder(owner: .job(id: "20261214-080000-deadbe"), client: .ci, since: sessionTestStart)
-        let held = try environment.holdResource(.macDesktop, as: holder)
-        defer { held.release() }
-
-        #expect(throws: CommandLineError.self) { try turn(environment).take() }
-    }
-
-    @Test func givesNoTurnWhileAJobWaitsForTheDesktop() throws {
-        let environment = try SessionTestEnvironment()
-        let runner = try environment.addWaitingJob("20261214-080000-deadbe", waitingFor: ["mac-desktop"])
-        defer { runner.release() }
-
-        #expect(throws: CommandLineError.self) { try turn(environment).take() }
-        #expect(!LockAcquisition.isHeld(environment.locks.lock(for: .macDesktop)))
-    }
-
-    @Test func liveSessionsShareATurnThatKeepsDesktopJobsOut() throws {
-        let environment = try SessionTestEnvironment()
-        let first = try turn(environment).take()
-        let second = try turn(environment).take()
-        let lock = environment.locks.lock(for: .macDesktop)
-
-        #expect(try LockAcquisition.tryAcquire(lock, holder: nil) == nil)
-        first.release()
-        second.release()
-        #expect(!LockAcquisition.isHeld(lock))
     }
 
     // MARK: Proving that a build stays hidden

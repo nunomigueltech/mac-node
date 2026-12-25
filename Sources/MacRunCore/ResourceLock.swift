@@ -191,24 +191,6 @@ public enum LockAcquisition {
         return heldLock
     }
 
-    /// A shared lock that leaves no holder record, for a short turn that only an exclusive holder forbids.
-    /// Nil while someone holds the lock exclusively.
-    static func tryAcquireShared(_ lock: NamedLock) throws -> HeldLock? {
-        try FileManager.default.createDirectory(
-            at: lock.fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        let descriptor = open(lock.fileURL.path, O_RDONLY | O_CREAT | O_CLOEXEC, 0o644)
-        guard descriptor >= 0 else { throw posixError(opening: lock) }
-        guard flock(descriptor, LOCK_SH | LOCK_NB) == 0 else {
-            let failureCode = errno
-            close(descriptor)
-            if failureCode == EWOULDBLOCK { return nil }
-            throw posixError(code: failureCode, lock: lock)
-        }
-        return HeldLock(lock: lock, fileDescriptor: descriptor)
-    }
-
     /// Polls until one of `candidates` (tried in order) is acquired or `deadline` passes.
     /// A pass tries the candidates only when `isTurn` is true. While waiting, `onWaiting` gets the first
     /// candidate and its holder once per poll; an error either closure throws ends the wait.

@@ -137,19 +137,9 @@ struct SessionKeeper {
         return resource
     }
 
-    /// One pass of the wait in the line: checks that the session is still wanted, shows its place and sleeps one
-    /// loop interval.
+    /// One pass of the wait: ends it as `SessionLimits.decideWhileWaiting` says; otherwise shows the session's
+    /// place and sleeps one loop interval.
     private func waitOnePass(at place: WaitingPlace, for candidates: [NamedLock], _ session: RunningSession) throws {
-        try checkStillWanted(session, lockLabel: NamedLock.label(of: candidates), holder: place.firstCandidateHolder)
-        let message = place.waitingMessage(for: candidates)
-        if message != session.status.message {
-            try record(session, state: .waiting, message: message, waitingFor: candidates.map(\.name))
-        }
-        sleep(Self.loopIntervalSeconds)
-    }
-
-    /// Ends a wait as `SessionLimits.decideWhileWaiting` says.
-    private func checkStillWanted(_ session: RunningSession, lockLabel: String, holder: LockHolder?) throws {
         let decision = SessionLimits.decideWhileWaiting(
             now: now(),
             submittedAt: session.request.submittedAt,
@@ -157,38 +147,28 @@ struct SessionKeeper {
             isEndRequested: store.isEndRequested(session.id),
             isTerminationRequested: isTerminationRequested()
         )
+        let lockLabel = NamedLock.label(of: candidates)
         switch decision {
         case .keepRunning: break
         case .end: throw SessionKeeperError.endRequestedWhileWaiting
-        case .giveUp(.waitedTooLong): throw SessionKeeperError.gaveUpWaiting(lockLabel: lockLabel, holder: holder)
+        case .giveUp(.waitedTooLong):
+            throw SessionKeeperError.gaveUpWaiting(lockLabel: lockLabel, holder: place.firstCandidateHolder)
         case .giveUp(.nobodyPolled): throw SessionKeeperError.nobodyPolled(lockLabel: lockLabel)
         }
+        let message = place.waitingMessage(for: candidates)
+        if message != session.status.message {
+            try record(session, state: .waiting, message: message, waitingFor: candidates.map(\.name))
+        }
+        sleep(Self.loopIntervalSeconds)
     }
 
-    /// Starts the hidden copy during a turn on the desktop. While a desktop job or session has the desktop, the
-    /// session waits, without a place in the desktop's line: it must not hold up the tests.
     private func startLiveCopy(of session: RunningSession) throws {
-        let turn = try waitForDesktopTurn(session)
-        defer { turn.release() }
         try record(session, state: .starting, message: "Launching \(session.status.app.bundleID)")
         let copy = try liveCopies.start(
             session.status.app, files: store.files(for: session.id), fixture: session.request.fixture,
             log: { log($0, session) })
         session.liveCopy = copy
         session.status.app.pid = copy.processID
-    }
-
-    private func waitForDesktopTurn(_ session: RunningSession) throws -> HeldLock {
-        let desktopTurn = DesktopTurn(paths: paths, now: now)
-        while true {
-            do {
-                return try desktopTurn.take()
-            } catch CommandLineError.busy(let reason) {
-                try checkStillWanted(session, lockLabel: Resource.macDesktop.rawValue, holder: nil)
-                if reason != session.status.message { try record(session, state: .waiting, message: reason) }
-                sleep(Self.loopIntervalSeconds)
-            }
-        }
     }
 
     /// Creates the session's folder on the internal disk and, on macOS, runs the session from a copy of the app

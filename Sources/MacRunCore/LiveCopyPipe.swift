@@ -85,57 +85,11 @@ struct LiveCopyPipe {
     }
 }
 
-/// A live command or launch takes turns with the desktop's jobs and sessions: it holds a shared lock on the
-/// `mac-desktop` lock file for its own length, and starts none while one of them holds or waits for the desktop.
-struct DesktopTurn {
-    /// A status reader probes the lock with an exclusive lock for a moment.
-    private static let attempts = 10
-    private static let retrySeconds: TimeInterval = 0.05
-
-    /// The paths whose `mac-desktop` lock and waiting line count: the installed mac-run's, also for a development
-    /// build on a root of its own.
-    let paths: MacTestPaths
-    let now: @Sendable () -> Date
-
-    init(paths: MacTestPaths, now: @escaping @Sendable () -> Date) {
-        self.paths = paths.isDevelopmentRoot ? .production : paths
-        self.now = now
-    }
-
-    /// Throws `.busy` while the desktop is in use. The caller releases the returned lock.
-    func take() throws -> HeldLock {
-        let lock = LockTable(paths: paths).lock(for: .macDesktop)
-        guard let turn = try takeShared(lock) else {
-            throw makeBusyError(LockAcquisition.currentHolder(of: lock)?.summary)
-        }
-        if let waiter = try LockLine(paths: paths, now: now).readWaiters(for: [lock.name]).first {
-            turn.release()
-            throw makeBusyError(waiter.summary)
-        }
-        return turn
-    }
-
-    private func takeShared(_ lock: NamedLock) throws -> HeldLock? {
-        for attempt in 1...Self.attempts {
-            if let turn = try LockAcquisition.tryAcquireShared(lock) { return turn }
-            if attempt < Self.attempts { Thread.sleep(forTimeInterval: Self.retrySeconds) }
-        }
-        return nil
-    }
-
-    private func makeBusyError(_ user: String?) -> CommandLineError {
-        .busy(
-            "The Mac's desktop is in use\(user.map { " by \($0)" } ?? ""); live sessions take turns with desktop "
-                + "tests, so call again in a moment")
-    }
-}
-
 /// Runs a macOS session's commands on the hidden copy, as `XCTestCommandRunner` does through the XCTest driver.
 struct LiveCommandRunner: MacAppCommandRunning {
     private static let replyTimeoutSeconds: TimeInterval = 20
 
     let pipe: LiveCopyPipe
-    let turn: DesktopTurn
 
     func run(_ arguments: [String]) throws -> MacAppAnswer {
         guard case .targetBound(_, let action) = try MacUICommandLine.parse(arguments) else {
@@ -145,8 +99,6 @@ struct LiveCommandRunner: MacAppCommandRunning {
         var text: String?
         if case .type(let textFilePath) = action { text = try String(contentsOfFile: textFilePath, encoding: .utf8) }
 
-        let heldTurn = try turn.take()
-        defer { heldTurn.release() }
         let response = try pipe.exchange(
             .macui(arguments: arguments), text: text, timeoutSeconds: Self.replyTimeoutSeconds)
         guard response.exitCode == 0 else { throw Self.makeError(for: response) }

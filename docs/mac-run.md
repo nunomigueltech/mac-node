@@ -49,7 +49,7 @@ Tools on the Mac: Xcode 27.2, Homebrew rsync 3.5.2, and for UI sessions `macui` 
 | 64 | Usage error: unknown subcommand or option, missing option or value, option given twice (unless repeatable), wrong number of positional arguments, missing `--kind` for a test |
 | 65 | Invalid or unknown input: a bad value (unsafe characters, wrong enum, number out of range), an inconsistent option combination, an unknown job or workspace |
 | 70 | Internal failure (disk errors, the runner could not be started, ...) |
-| 75 | Busy: trying again later may work. `ui` while the session is still starting (after waiting 20 s), `ui` at once while the session waits in line for its resource, or while another action runs in the session (after waiting 10 s); `ui` in a live session while the desktop is in use; an AXe call that reports `busy`; `submit` and `session-start` while the Mac is draining; `gc` while another `gc` runs |
+| 75 | Busy: trying again later may work. `ui` while the session is still starting (after waiting 20 s), `ui` at once while the session waits in line for its resource, or while another action runs in the session (after waiting 10 s); an AXe call that reports `busy`; `submit` and `session-start` while the Mac is draining; `gc` while another `gc` runs |
 | 77 | Refused: `macui` refused to act because the target was not the app under test (wrong process, a point on another app's window, an element of another process) |
 
 `job --follow` is the exception: it exits with the job's exit code (see Outcomes). Exit code 4 is reserved for the client's own "Mac unreachable"; `mac-run` never uses it. The `ssh` client itself exits 255 when the connection fails.
@@ -325,7 +325,7 @@ Output:
 
 - `state`: `starting`, `waiting`, `active`, `ending` or `ended`. `message`: human-readable progress; for an ended session it says why.
 - `end_reason`: only when `ended`: `ended_by_client`, `idle`, `time_limit`, `start_failed`, `keeper_died` or `app_exited` (live only).
-- `waiting_for`: only while `waiting`: the names of the locks the session waits for (`["mac-desktop"]`, `["sim-slot-1", "sim-slot-2"]` or `["live-slot-1", "live-slot-2", "live-slot-3", "live-slot-4"]`). Absent while a live session waits for a turn on the desktop.
+- `waiting_for`: only while `waiting`: the names of the locks the session waits for (`["mac-desktop"]`, `["sim-slot-1", "sim-slot-2"]` or `["live-slot-1", "live-slot-2", "live-slot-3", "live-slot-4"]`).
 - `started_at`: the time the session was created while `starting` or `waiting`, then the time it became `active`. `ends_at`: `started_at` plus 20 minutes (live: 2 hours), only once active.
 - `driver`: macOS only: `xctest` or `macui`, as chosen at `session-start`. Absent for an iOS session.
 - `resource`: `mac-desktop`, `sim-slot-<n>` or `live-slot-<n>`, once taken. `app.pid`: `mac` and `live` only, while the app runs. `app.path` is a real path (symlinks resolved).
@@ -656,11 +656,10 @@ A live session (`--target live`) drives a hidden copy of the macOS Debug app of 
 - **Data.** The copy starts with `--fixture=<name>`, or with `--clean-store` without `--fixture`, so it never opens the owner's library.
 - **Proofs at start.** Each start first launches the copy once to prove that the harness keeps this build invisible: windows of unknown classes are refused, and the app's own window is on screen but transparent. Once for each harness build, another launch proves that the harness ends a copy that shows a window (a 40x40 window flashes once); the marker is `<root>/live/watchdog-proven-<sha256 of the harness>`. A failed proof is `start_failed` and no copy starts.
 - **Pipe.** A `ui` call writes one JSON line to a FIFO that is the copy's standard input and reads the reply from the file that is its standard output. A copy that does not answer in 20 s, or has exited, is 70.
-- **Turns with the desktop.** The launch (with its proofs) and each command that reaches the copy hold a shared lock on `mac-desktop.lock` for their own length only. None starts while a job or a session holds `mac-desktop` or waits for it: a starting session then has the state `waiting` (it keeps its slot, has no place in the desktop's line, and must be polled as usual), and a `ui` call exits 75. `wait-for` takes a turn for each poll.
 - **Keys.** `key` refuses `cmd` with `control` and `d` or `space` (77): they open a window of another process.
 - **Limits.** 15 minutes idle and 2 hours in total.
 - **End.** The keeper closes the pipe, which ends the copy (killed after 5 s), then does the usual teardown. When the copy ends by itself the session ends with `app_exited`. If the keeper dies the copy ends when its pipe closes, and the harness ends it after 2 hours and 5 minutes at the latest.
-- **Development builds.** A debug build of `mac-run` starts live sessions only with `MACNODE_DEV_ROOT` set to a folder under `~/mac-node-dev`, which then holds its whole root and stage; it still takes turns through the installed root's `mac-desktop` lock and line. Release builds ignore the variable.
+- **Development builds.** A debug build of `mac-run` starts live sessions only with `MACNODE_DEV_ROOT` set to a folder under `~/mac-node-dev`, which then holds its whole root and stage. Release builds ignore the variable.
 
 ### The XCTest driver
 
@@ -703,7 +702,7 @@ If the keeper dies without writing the end, every reader (`session`, `status`, `
 
 ### Locks
 
-A session holds one resource for its whole life: `mac-desktop` for `mac`, the first free of `sim-slot-1`, `sim-slot-2` for `ios`, the first free of `live-slot-1` to `live-slot-4` for `live` (which also takes short turns on `mac-desktop`: see [Live sessions](#live-sessions)). It waits for it in the same line as jobs, in the same order and with the same turn rule (see Resources and locking), so agent sessions and agent jobs are interleaved by time. The keeper records `waiting` with a message that names the place, for example `Waiting for mac-desktop: 2nd in line, behind ci job 20260131-140309-a1b2c3; held by agent session 20260131-141000-d4e5f6 since 14:02…`, and `waiting_for`. When it takes the resource it goes on as before: `starting` (`Launching <bundle id>`), then `active`.
+A session holds one resource for its whole life: `mac-desktop` for `mac`, the first free of `sim-slot-1`, `sim-slot-2` for `ios`, the first free of `live-slot-1` to `live-slot-4` for `live`. It waits for it in the same line as jobs, in the same order and with the same turn rule (see Resources and locking), so agent sessions and agent jobs are interleaved by time. The keeper records `waiting` with a message that names the place, for example `Waiting for mac-desktop: 2nd in line, behind ci job 20260131-140309-a1b2c3; held by agent session 20260131-141000-d4e5f6 since 14:02…`, and `waiting_for`. When it takes the resource it goes on as before: `starting` (`Launching <bundle id>`), then `active`.
 
 A session is in the line while its status is `waiting` and its keeper is alive (it holds `session.lock`): a session whose keeper died reads as `ended` with `keeper_died` and leaves the line at once. A client keeps the place by polling: every `session <id>` call and every `ui` call on a waiting session touches `activity` (a `ui` call then exits 75 with the place message, see `ui`). The keeper gives up the place with `start_failed` when nobody polled for 120 s or when 3600 s have passed since `submitted_at`; `session-end` and SIGTERM end a waiting session with `ended_by_client`. The keeper's one-second loop checks all of these.
 

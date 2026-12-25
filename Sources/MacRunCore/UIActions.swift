@@ -99,7 +99,7 @@ extension MacRun {
             return try perform(request, with: &driver, in: session)
         case .live:
             let commands = LiveCommandRunner(
-                pipe: LiveCopyPipe(files: session.files), turn: DesktopTurn(paths: paths, now: clock))
+                pipe: LiveCopyPipe(files: session.files))
             var driver = MacOSUIDriver(
                 appControl: appControl, files: session.files, commands: commands, status: session.status)
             return try perform(request, with: &driver, in: session)

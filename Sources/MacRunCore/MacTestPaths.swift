@@ -13,9 +13,6 @@ public struct MacTestPaths: Sendable {
     /// builder's home folder, in which `TestFileFolders` deletes what test processes leave.
     public let homeDirectory: URL
 
-    /// Set for the root of a development build, which keeps its records away from the installed mac-run's.
-    public private(set) var isDevelopmentRoot = false
-
     public static let production = MacTestPaths(
         root: URL(filePath: "/Volumes/Build/mac-test"),
         stageRoot: FileManager.default.homeDirectoryForCurrentUser
@@ -44,12 +41,10 @@ public struct MacTestPaths: Sendable {
             let root = URL(filePath: folder, directoryHint: .isDirectory).standardizedFileURL
             precondition(
                 root.path(percentEncoded: false).hasPrefix(allowed), "\(developmentRootVariable) must be a folder under \(allowed)")
-            var paths = MacTestPaths(
+            return MacTestPaths(
                 root: root.appending(path: "mac-test", directoryHint: .isDirectory),
                 stageRoot: root.appending(path: "stage", directoryHint: .isDirectory),
                 userTemporaryDirectory: production.userTemporaryDirectory, homeDirectory: home)
-            paths.isDevelopmentRoot = true
-            return paths
         }
     #endif
 
