@@ -70,7 +70,7 @@ Job runners and session keepers are started from the SSH session as their own se
 
 ### When a resource is busy
 
-- The three resources are `mac-desktop` (1), `sim-slot` (2: `sim-slot-1` and `sim-slot-2`) and `build` (1). They are kernel `flock` locks, which the kernel drops when their holder dies, so a crash leaves nothing stale. A job also holds its workspace lock, so two jobs never run in one workspace.
+- The four resources are `mac-desktop` (1), `sim-slot` (2: `sim-slot-1` and `sim-slot-2`), `build` (1) and `live-slot` (4: `live-slot-1` to `live-slot-4`). They are kernel `flock` locks, which the kernel drops when their holder dies, so a crash leaves nothing stale. A job also holds its workspace lock, so two jobs never run in one workspace.
 - A job never holds two of the three at once. A UI session holds `mac-desktop`, one `sim-slot` or one of four `live-slot`s for its whole life, so a job and a desktop session exclude each other.
 - A job that cannot get a lock stays in the state `waiting_for_lock`, with a message such as `Waiting for mac-desktop: 2nd in line, behind ci job <id>; held by agent job <id> since 14:02`, and polls for the lock. Waiting jobs take a lock in order of submission time, where a CI job counts as submitted 15 minutes earlier. A waiter whose turn has not come leaves a free lock alone, and a waiter that crashed, timed out or was cancelled leaves the line at once.
 - The wait limit is counted from submission (`--lock-wait-seconds`, default 3600). After that the job ends with outcome `lock_timeout`, and `mac-test` exits with 3. Retry later or do other work.
@@ -85,9 +85,9 @@ Job runners and session keepers are started from the SSH session as their own se
 3. The keeper takes `session.lock` and then its resource, without waiting. On macOS it stops any app left running from the stage, then copies the app into the session's folder on the internal disk, `~/Library/Caches/mac-node/stage/sessions/<session-id>/` (`macui` disclaims responsibility, so it lacks sshd's Full Disk Access, and anything it touches on `/Volumes/Build` raises a removable-volume prompt and blocks), then launches the copy with `macui launch` (not while a system dialog is on screen: the start fails and names it), hides the other apps on the desktop, brings the app to the front and waits until it has a window (after every later launch too), with its home directory redirected to `home-<n>/` in that folder; the app's output, screenshots and typed text are there too. On macOS with the XCTest driver (the default) it then copies the driver into `driver/` in that folder and starts it with `xcodebuild test-without-building`; it stops the driver again before it stops the app. On iOS it first checks the pinned AXe version, then checks out a copy of a golden simulator, installs the app and launches it.
 4. Each tool call (`tap`, `type_text`, `screenshot` and the others) runs `mac-run ui <action> --session <id>`. One action runs at a time per session. Each call counts as activity and returns a screenshot. On macOS the action goes through the session's driver: the XCTest driver by default (a UI test that the keeper runs for the length of the session; it needs no privacy grant) or `macui` (`--driver macui`, the fallback that needs its Accessibility and Screen Recording grants). Both refuse anything but the app under test's windows (exit 77). On iOS it goes through AXe and `simctl`, aimed at the session's own simulator copy.
 5. The session ends when the agent calls `ui_session_end`, after 2 minutes without activity (`idle`), or 20 minutes after it became active (`time_limit`). The keeper checks every second. It then stops the app, deletes the session's internal folder and the simulator copy (iOS), releases the lock and writes `ended` with its `end_reason`.
+6. If the keeper dies, readers report the session as `ended` with `keeper_died`, and `reap` records it, stops the macOS app and deletes the session's internal folder.
 
 A live session (`target` `live`, Carrel Writer only) drives a hidden copy of the macOS Debug app instead, without the desktop, so up to four run at once. `libInject.dylib`, installed beside `mac-run`, is loaded into the copy. It supports fewer actions and lasts longer (15 minutes idle, 2 hours in total). See [Live sessions](docs/mac-run.md#live-sessions).
-6. If the keeper dies, readers report the session as `ended` with `keeper_died`, and `reap` records it, stops the macOS app and deletes the session's internal folder.
 
 ### Scheduled work
 
@@ -313,6 +313,8 @@ Not fixed here; the owner should know:
 ## Development mode
 
 Until the forced command is installed, set `MAC_NODE_DEV_DISPATCH` on the VM to the path of a `mac-node-dispatch` binary relative to builder's home (for example `mac-node-dev/lead/.build/release/mac-node-dispatch`). The client then runs `scripts/dispatch-over-ssh.sh`, which passes the command to that binary over ssh as sshd would. `doctor` warns (`dev-mode`) while the variable is set. The root-owned helper `mac-dev` (`push`, `run`, `pull`) copies a development build to the Mac and runs commands there; it is temporary.
+
+A debug build of `mac-run` on the Mac can start [live sessions](docs/mac-run.md#live-sessions) without an install: set `MACNODE_DEV_ROOT` to a folder under `~/mac-node-dev`, which holds its jobs, sessions, locks and stage. With it set, only live sessions can be started.
 
 ### Installing the mac-dev helper
 
