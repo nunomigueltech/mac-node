@@ -93,7 +93,7 @@ struct DeadSessionSweeper {
         if stored.target == .mac { terminateLeftoverApp(of: stored, id: id) }
         deleteInternalFiles(of: id)
         try store.writeStatus(derived, for: id)
-        try? store.appendLog("[mac-run] Swept: \(SessionEndReason.keeperDied.message)", to: id)
+        try? store.appendLog("[mac-run] Swept: \(SessionEndReason.keeperDied.message())", to: id)
         return true
     }
 

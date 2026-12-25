@@ -88,6 +88,7 @@ struct ActiveSessionResolver {
 
     private func makeInactiveError(_ id: SessionID, _ status: SessionStatus) -> CommandLineError {
         if status.state == .ending { return .invalidInput("Session \(id) is ending") }
-        return .invalidInput("Session \(id) ended: \(status.endReason?.rawValue ?? "unknown reason")")
+        let explanation = status.endReason == .appExited ? " (\(status.message))" : ""
+        return .invalidInput("Session \(id) ended: \(status.endReason?.rawValue ?? "unknown reason")\(explanation)")
     }
 }

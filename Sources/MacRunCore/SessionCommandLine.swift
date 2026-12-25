@@ -7,6 +7,8 @@ struct SessionStartRequest: Equatable {
     let device: String?
     /// Nil for iOS; macOS defaults to the XCTest driver.
     let driver: SessionDriver?
+    /// Set for live sessions only; nil starts the app with an empty store.
+    var fixture: String? = nil
     let client: ClientKind
 }
 
@@ -17,7 +19,7 @@ struct SessionQuery: Equatable {
 
 extension CommandParser {
     static func parseSessionStart(_ tokens: ArraySlice<String>) throws -> Command {
-        let spec = OptionSpec(valued: ["--target", "--app-job", "--device", "--driver", "--client"])
+        let spec = OptionSpec(valued: ["--target", "--app-job", "--device", "--driver", "--fixture", "--client"])
         let arguments = try ParsedOptions(tokens, spec: spec, subcommand: "session-start", positionalCount: 0)
 
         let target = try arguments.requiredEnumCase(SessionTarget.self, "--target")
@@ -35,10 +37,20 @@ extension CommandParser {
         if requestedDriver != nil && target != .mac {
             throw CommandLineError.invalidInput("--driver only applies to --target mac; remove it for ios")
         }
+        let fixture = try arguments.value("--fixture")
+        if let fixture {
+            guard target == .live else {
+                throw CommandLineError.invalidInput("--fixture only applies to --target live; remove it")
+            }
+            guard fixture.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._-]*/) != nil else {
+                throw CommandLineError.invalidInput(
+                    "Invalid value \(fixture.debugDescription) for --fixture: use letters, digits, '.', '_' and '-'")
+            }
+        }
         return .sessionStart(
             SessionStartRequest(
                 target: target, appJob: appJob, device: device,
-                driver: target == .mac ? requestedDriver ?? .xctest : nil,
+                driver: target == .mac ? requestedDriver ?? .xctest : nil, fixture: fixture,
                 client: try arguments.enumCase(ClientKind.self, "--client") ?? .agent))
     }
 
@@ -68,10 +80,12 @@ extension CommandParser {
 
 extension Usage {
     static let sessionStart = """
-        usage: mac-run session-start --target mac|ios --app-job <job id> [--device <name>] [--driver xctest|macui] [--client agent|ci]
+        usage: mac-run session-start --target mac|ios|live --app-job <job id> [--device <name>] [--driver xctest|macui] [--fixture <name>] [--client agent|ci]
 
         The app job must have finished with outcome passed, or tests_failed for a unit, ui or all test job,
         on the platform of the target (macos for mac, ios-sim for ios). --device needs --target ios.
+        --target live starts a hidden copy of the macOS Debug app (Carrel Writer only), without the shared desktop;
+        --fixture names the prepared data it starts with, and without it the copy starts with an empty store.
         --driver needs --target mac: xctest (default) needs no privacy grants, macui needs its Accessibility and Screen Recording grants.
         Prints the session id at once; poll it with 'mac-run session <id>'. Default --client agent.
         """

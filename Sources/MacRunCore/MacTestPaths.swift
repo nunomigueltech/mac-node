@@ -13,12 +13,45 @@ public struct MacTestPaths: Sendable {
     /// builder's home folder, in which `TestFileFolders` deletes what test processes leave.
     public let homeDirectory: URL
 
+    /// Set for the root of a development build, which keeps its records away from the installed mac-run's.
+    public private(set) var isDevelopmentRoot = false
+
     public static let production = MacTestPaths(
         root: URL(filePath: "/Volumes/Build/mac-test"),
         stageRoot: FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/Caches/mac-node/stage", directoryHint: .isDirectory),
         userTemporaryDirectory: readUserTemporaryDirectory(),
         homeDirectory: FileManager.default.homeDirectoryForCurrentUser)
+
+    /// Names, in a development build, a folder under builder's `mac-node-dev` that holds the whole mac-test root and
+    /// stage, so that nothing it records is read by the installed mac-run.
+    static let developmentRootVariable = "MACNODE_DEV_ROOT"
+
+    /// The paths the running binary works on: the production ones, unless a development build is given its own root.
+    static var current: MacTestPaths {
+        #if DEBUG
+            if let folder = ProcessInfo.processInfo.environment[developmentRootVariable] {
+                return development(folder: folder)
+            }
+        #endif
+        return production
+    }
+
+    #if DEBUG
+        private static func development(folder: String) -> MacTestPaths {
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let allowed = home.appending(path: "mac-node-dev", directoryHint: .isDirectory).path(percentEncoded: false)
+            let root = URL(filePath: folder, directoryHint: .isDirectory).standardizedFileURL
+            precondition(
+                root.path(percentEncoded: false).hasPrefix(allowed), "\(developmentRootVariable) must be a folder under \(allowed)")
+            var paths = MacTestPaths(
+                root: root.appending(path: "mac-test", directoryHint: .isDirectory),
+                stageRoot: root.appending(path: "stage", directoryHint: .isDirectory),
+                userTemporaryDirectory: production.userTemporaryDirectory, homeDirectory: home)
+            paths.isDevelopmentRoot = true
+            return paths
+        }
+    #endif
 
     /// Not `FileManager.temporaryDirectory`, which `TMPDIR` overrides.
     private static func readUserTemporaryDirectory() -> URL {

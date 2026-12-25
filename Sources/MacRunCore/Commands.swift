@@ -439,7 +439,7 @@ struct MacRun {
 /// Entry point used by `main.swift`.
 public enum MacRunMain {
     public static func run(arguments: [String]) -> Int32 {
-        let paths = MacTestPaths.production
+        let paths = MacTestPaths.current
         let macRun = MacRun(paths: paths, clock: { Date() }, jobLaunching: .detachedProcess(paths: paths),
             sessionLaunching: .detachedProcess(paths: paths),
             executableDirectory: ExecutableLocation.currentExecutableDirectory,

@@ -9,6 +9,27 @@ enum SessionLimits {
     /// The longest a session waits for its resource, counted from its request: the jobs' default lock wait.
     static let lockWaitSeconds = TimeInterval(CommandParser.defaultLockWaitSeconds)
 
+    /// How long a session may be idle and may last at all.
+    struct Timeouts: Equatable {
+        let idleSeconds: TimeInterval
+        let durationSeconds: TimeInterval
+
+        static let standard = Timeouts(idleSeconds: SessionLimits.idleSeconds, durationSeconds: SessionLimits.durationSeconds)
+        /// A live session holds no shared desktop, so it may stay longer.
+        private static let live = Timeouts(idleSeconds: 15 * 60, durationSeconds: 2 * 60 * 60)
+
+        static func of(_ target: SessionTarget) -> Timeouts {
+            guard target == .live else { return standard }
+            #if DEBUG
+                // Lets a test on the Mac see the idle limit end a session.
+                if let text = ProcessInfo.processInfo.environment["MACNODE_DEV_LIVE_IDLE_SECONDS"], let seconds = Double(text) {
+                    return Timeouts(idleSeconds: seconds, durationSeconds: live.durationSeconds)
+                }
+            #endif
+            return live
+        }
+    }
+
     enum Decision: Equatable {
         case keepRunning
         case end(SessionEndReason)
@@ -28,11 +49,12 @@ enum SessionLimits {
         startedAt: Date,
         lastActivityAt: Date,
         isEndRequested: Bool,
-        isTerminationRequested: Bool
+        isTerminationRequested: Bool,
+        timeouts: Timeouts = .standard
     ) -> Decision {
         if isEndRequested || isTerminationRequested { return .end(.endedByClient) }
-        if now.timeIntervalSince(startedAt) >= durationSeconds { return .end(.timeLimit) }
-        if now.timeIntervalSince(lastActivityAt) >= idleSeconds { return .end(.idle) }
+        if now.timeIntervalSince(startedAt) >= timeouts.durationSeconds { return .end(.timeLimit) }
+        if now.timeIntervalSince(lastActivityAt) >= timeouts.idleSeconds { return .end(.idle) }
         return .keepRunning
     }
 

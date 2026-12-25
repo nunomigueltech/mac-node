@@ -35,6 +35,19 @@ struct TestFileFolders {
         }
     }
 
+    /// The same for the `tmp` folder of a live session's copy, which only the holder of its slot writes to.
+    func deleteOldEntries(liveBundleID: String, log: (String) -> Void) {
+        guard Self.isSafeBundleID(liveBundleID) else { return }
+        let path = "\(Self.containersPath)/\(liveBundleID)/Data/tmp"
+        guard FileManager.default.fileExists(atPath: paths.homeDirectory.appending(path: path).path(percentEncoded: false))
+        else { return }
+        do {
+            try deleteOldEntries(in: path, log: log)
+        } catch {
+            log("Could not clean ~/\(path): \(describeForUser(error))")
+        }
+    }
+
     /// The deletion is confined to the folder, so its trash is inside it: a trash in the home folder would be
     /// the user's own `~/.Trash`.
     private func deleteOldEntries(in path: String, log: (String) -> Void) throws {

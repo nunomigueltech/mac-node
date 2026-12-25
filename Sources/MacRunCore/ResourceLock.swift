@@ -5,8 +5,13 @@ public enum Resource: String, Sendable, CaseIterable {
     case macDesktop = "mac-desktop"
     case simSlot1 = "sim-slot-1"
     case simSlot2 = "sim-slot-2"
+    case liveSlot1 = "live-slot-1"
+    case liveSlot2 = "live-slot-2"
+    case liveSlot3 = "live-slot-3"
+    case liveSlot4 = "live-slot-4"
 
     public static let simSlots: [Resource] = [.simSlot1, .simSlot2]
+    public static let liveSlots: [Resource] = [.liveSlot1, .liveSlot2, .liveSlot3, .liveSlot4]
 }
 
 /// Who holds a lock: a job runner or a UI session keeper. The JSON carries `job_id` or `session_id`, never both.
@@ -184,6 +189,24 @@ public enum LockAcquisition {
             try write(holder, to: descriptor, lock: lock)
         }
         return heldLock
+    }
+
+    /// A shared lock that leaves no holder record, for a short turn that only an exclusive holder forbids.
+    /// Nil while someone holds the lock exclusively.
+    static func tryAcquireShared(_ lock: NamedLock) throws -> HeldLock? {
+        try FileManager.default.createDirectory(
+            at: lock.fileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let descriptor = open(lock.fileURL.path, O_RDONLY | O_CREAT | O_CLOEXEC, 0o644)
+        guard descriptor >= 0 else { throw posixError(opening: lock) }
+        guard flock(descriptor, LOCK_SH | LOCK_NB) == 0 else {
+            let failureCode = errno
+            close(descriptor)
+            if failureCode == EWOULDBLOCK { return nil }
+            throw posixError(code: failureCode, lock: lock)
+        }
+        return HeldLock(lock: lock, fileDescriptor: descriptor)
     }
 
     /// Polls until one of `candidates` (tried in order) is acquired or `deadline` passes.

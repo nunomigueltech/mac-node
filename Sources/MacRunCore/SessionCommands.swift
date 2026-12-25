@@ -9,10 +9,12 @@ extension MacRun {
     func startSession(_ start: SessionStartRequest) throws -> SessionStartOutput {
         try refuseWhileDraining()
         let app = try locateApp(of: start)
+        if start.target == .live { try requireLiveSupport(for: app) }
         try makeDeadSessionSweeper().sweepAll()
 
         let request = SessionRequest(
-            target: start.target, appJobID: start.appJob.rawValue, device: start.device, driver: start.driver, client: start.client,
+            target: start.target, appJobID: start.appJob.rawValue, device: start.device, driver: start.driver,
+            fixture: start.fixture, client: start.client,
             submittedAt: clock())
         let sessionApp = SessionApp(path: app.path, bundleID: app.bundleID, executableName: app.executableName)
         let id = try sessionStore.create(request, app: sessionApp, now: clock())
@@ -24,6 +26,26 @@ extension MacRun {
             throw CommandLineError.internalFailure("Could not start session \(id): \(describeForUser(error))")
         }
         return SessionStartOutput(sessionID: id.rawValue, state: .starting, target: start.target)
+    }
+
+    /// Until mac-node is installed, a record of a live session in the production folder stops every job.
+    static func requireDevelopmentRoot(_ paths: MacTestPaths) throws {
+        guard paths.root != MacTestPaths.production.root else {
+            throw CommandLineError.refused(
+                "A development build of mac-run starts live sessions only on a development root; set \(MacTestPaths.developmentRootVariable)")
+        }
+    }
+
+    /// Only an app that knows the fixture and clean store arguments may run as a hidden copy: without them it would
+    /// open the owner's library.
+    private func requireLiveSupport(for app: BuiltApp) throws {
+        #if DEBUG
+            try Self.requireDevelopmentRoot(paths)
+        #endif
+        guard app.bundleID == LiveCopy.supportedBundleID else {
+            throw CommandLineError.invalidInput(
+                "--target live supports only \(LiveCopy.supportedBundleID), and this job built \(app.bundleID)")
+        }
     }
 
     /// Checks that the job can provide an app for the target, then finds the app it built.
@@ -141,7 +163,10 @@ extension MacRun {
         let keeper = SessionKeeper(
             paths: paths, now: clock, sleep: { Thread.sleep(forTimeInterval: $0) },
             isTerminationRequested: { termination.wasRequested }, appControl: try makeAppControl(),
-            simulatorPool: simulatorPool)
+            simulatorPool: simulatorPool,
+            liveCopies: LiveCopyHost(
+                tools: tools, executableDirectory: try executableDirectory(),
+                provenDirectory: paths.root.appending(path: "live", directoryHint: .isDirectory)))
         return keeper.run(id)
     }
 

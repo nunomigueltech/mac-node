@@ -59,7 +59,13 @@ enum UIOperation: Equatable {
 
     /// Whether the app of a session on `target` can do this; the other actions work on one platform only.
     func isSupported(on target: SessionTarget) -> Bool {
-        switch self {
+        if target == .live {
+            return switch self {
+            case .screenshot, .tree, .tap, .type, .key, .waitFor, .menuSelect: true
+            default: false
+            }
+        }
+        return switch self {
         case .menuSelect, .windowResize, .drag: target == .mac
         case .swipe, .openURL, .setLocation, .push, .grant, .device, .appearance: target == .ios
         default: true

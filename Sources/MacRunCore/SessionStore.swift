@@ -127,7 +127,7 @@ struct SessionStore: Sendable {
         var diedStatus = storedStatus
         diedStatus.state = .ended
         diedStatus.endReason = .keeperDied
-        diedStatus.message = SessionEndReason.keeperDied.message
+        diedStatus.message = SessionEndReason.keeperDied.message()
         diedStatus.updatedAt = now
         return diedStatus
     }
@@ -188,6 +188,13 @@ struct SessionStore: Sendable {
         guard FileManager.default.fileExists(atPath: paths.sessionsDirectory.path) else { return [] }
         let entryNames = try FileManager.default.contentsOfDirectory(atPath: paths.sessionsDirectory.path)
         return entryNames.compactMap { SessionID(validating: $0) }.sorted()
+    }
+
+    /// The internal folders of the live sessions whose keeper is alive.
+    func listRunningLiveSessionDirectories() -> [URL] {
+        let ids = (try? listSessionIDs()) ?? []
+        return ids.filter { (try? readRequest($0))?.target == .live && isKeeperAlive($0) }
+            .map { files(for: $0).internalDirectory }
     }
 
     private func read<Value: Decodable>(_ type: Value.Type, from file: URL, of id: SessionID) throws -> Value {

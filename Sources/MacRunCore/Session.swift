@@ -42,10 +42,12 @@ struct SessionID: Hashable, Sendable, Codable, CustomStringConvertible, Comparab
 enum SessionTarget: String, Codable, Sendable, CaseIterable {
     case mac
     case ios
+    /// A hidden copy of a macOS app, which several sessions can run at once without the shared desktop.
+    case live
 
     var platform: Platform {
         switch self {
-        case .mac: .macos
+        case .mac, .live: .macos
         case .ios: .iosSimulator
         }
     }
@@ -66,13 +68,15 @@ enum SessionEndReason: String, Codable, Sendable {
     case timeLimit = "time_limit"
     case startFailed = "start_failed"
     case keeperDied = "keeper_died"
+    case appExited = "app_exited"
 
     /// The human-readable `message` recorded when a session ends for this reason.
-    var message: String {
+    func message(under timeouts: SessionLimits.Timeouts = .standard) -> String {
         switch self {
         case .endedByClient: "Ended by the client"
-        case .idle: "No activity for \(Int(SessionLimits.idleSeconds)) s"
-        case .timeLimit: "Reached the \(Int(SessionLimits.durationSeconds / 60)) minute limit"
+        case .idle: "No activity for \(Int(timeouts.idleSeconds)) s"
+        case .timeLimit: "Reached the \(Int(timeouts.durationSeconds / 60)) minute limit"
+        case .appExited: "The hidden copy of the app exited; start a new session"
         case .startFailed: "The session could not start"
         case .keeperDied: "Session keeper exited without finishing"
         }
@@ -93,6 +97,8 @@ struct SessionRequest: Codable, Sendable, Equatable {
     var device: String?
     /// Set for macOS sessions only.
     var driver: SessionDriver?
+    /// The prepared data a live session's app starts with; without one it starts with an empty store.
+    var fixture: String? = nil
     var client: ClientKind
     var submittedAt: Date
 
@@ -101,6 +107,7 @@ struct SessionRequest: Codable, Sendable, Equatable {
         case appJobID = "app_job_id"
         case device
         case driver
+        case fixture
         case client
         case submittedAt = "submitted_at"
     }

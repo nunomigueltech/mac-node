@@ -253,7 +253,8 @@ extension JobExecution {
     /// Stops what a run left in the stage, refuses to start under a system dialog and hides the other apps.
     /// Returns the window counts read before the apps were hidden.
     private func prepareDesktopForUITests(stoppingInside stageRoot: URL) throws -> [String: Int] {
-        desktop.stopLeftoversInStage(root: stageRoot, log: log)
+        desktop.stopLeftoversInStage(
+            root: stageRoot, keeping: SessionStore(paths: paths).listRunningLiveSessionDirectories(), log: log)
         try desktop.requireNoSystemDialog()
         let windowCounts = desktop.readWindowCounts()
         desktop.hideOtherApps(except: nil, log: log)

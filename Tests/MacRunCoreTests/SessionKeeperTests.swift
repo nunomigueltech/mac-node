@@ -217,7 +217,8 @@ struct SessionKeeperTests {
                 return clock.now
             },
             sleep: { clock.advance(by: $0) }, isTerminationRequested: { true },
-            appControl: environment.appControl, simulatorPool: environment.pool, actionLockWaitSeconds: 0.2)
+            appControl: environment.appControl, simulatorPool: environment.pool,
+            liveCopies: environment.liveCopies, actionLockWaitSeconds: 0.2)
 
         _ = keeper.run(id)
 
