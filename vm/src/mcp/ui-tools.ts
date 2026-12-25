@@ -14,11 +14,13 @@ import {
 import { respondTo, toolSuccess } from "./results.ts";
 
 const sessionRules =
-  "The session ends after 2 minutes without a call and always after 20 minutes, so always call ui_session_end when you are done. Interactive sessions never count as passing tests: use mac_test for that. A call on a session that still waits in line fails with mac_busy naming its place, and keeps the place.";
+  "The session ends after 2 minutes without a call and always after 20 minutes (a live session: 15 minutes and 2 hours), so always call ui_session_end when you are done. Interactive sessions never count as passing tests: use mac_test for that. A call on a session that still waits in line fails with mac_busy naming its place, and keeps the place.";
 const screenshotNote = "Returns a fresh screenshot of the app.";
 const coordinateNote = "x and y are pixels of the latest screenshot.";
 const iosOnly = "iOS simulator sessions only.";
 const macOnly = "macOS sessions only.";
+const liveSessionNotes =
+  "Target live is a hidden copy of the macOS Debug app (Carrel Writer only) that does not use the Mac desktop, so up to 4 run at once, also while others use the desktop. Use it to look at your work or try an interaction without waiting in the desktop's line; use target mac for anything it cannot do. It starts with an empty store, or with the prepared data named by fixture. It supports only screenshot, ui_tree, tap, click, type_text, press_key (not cmd-control-d or cmd-control-space), wait_for and menu_select: no app_launch, app_reset, app_terminate, drag, scroll, window_resize, logs or iOS tools; to start the app again, end the session and start a new one. While a desktop test or session uses or waits for the desktop, a start waits and a call fails with mac_busy: call again shortly. It ends with app_exited when the copy quits.";
 
 const keyNames = [
   "return", "escape", "tab", "space", "delete", "forward-delete", "up", "down", "left", "right", "home", "end",
@@ -83,16 +85,18 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
   server.registerTool(
     "ui_session_start",
     {
-      description: `Starts an interactive UI session: launches the app built by an earlier passing mac_build or mac_test job (app_job_id) on the Mac desktop (target mac) or on its own iOS simulator copy (target ios), and returns session_id with a first screenshot. If another job or session holds the Mac's desktop or simulator slots, the session waits in line (the same line as jobs, with a CI head start of 15 minutes) and the state is waiting: mac-test wait-session keeps the place and exits 0 when the session is active; then call screenshot. Run the \`mac-test wait-session\` command the returned message gives you. Without mac-test, any call with the session_id within 120 s also keeps the place. If the state is still starting, call screenshot shortly. ${sessionRules}`,
+      description: `Starts an interactive UI session: launches the app built by an earlier passing mac_build or mac_test job (app_job_id) on the Mac desktop (target mac), as a hidden copy (target live) or on its own iOS simulator copy (target ios), and returns session_id with a first screenshot. If another job or session holds the Mac's desktop or simulator slots, the session waits in line (the same line as jobs, with a CI head start of 15 minutes) and the state is waiting: mac-test wait-session keeps the place and exits 0 when the session is active; then call screenshot. Run the \`mac-test wait-session\` command the returned message gives you. Without mac-test, any call with the session_id within 120 s also keeps the place. If the state is still starting, call screenshot shortly. ${liveSessionNotes} ${sessionRules}`,
       inputSchema: z.object({
-        target: z.enum(["mac", "ios"]).describe("mac: the app runs on the Mac desktop. ios: it runs in an iOS simulator."),
-        app_job_id: z.string().describe("The job_id of a finished mac_build or mac_test job for the same platform (macos for mac, ios-sim for ios)."),
+        target: z.enum(["mac", "live", "ios"]).describe("mac: the app runs on the Mac desktop. live: a hidden copy of a macOS app, off the desktop. ios: it runs in an iOS simulator."),
+        app_job_id: z.string().describe("The job_id of a finished mac_build or mac_test job for the same platform (macos for mac and live, ios-sim for ios)."),
         device: z.string().optional().describe(`${iosOnly} Simulator model, e.g. "iPhone 17"; omit for the default.`),
         driver: z.enum(["xctest", "macui"]).optional().describe(`${macOnly} xctest (default) needs no privacy grants; macui needs macui's Accessibility and Screen Recording grants.`),
+        fixture: z.string().optional().describe("live sessions only. Name of the app's prepared data to start with; omit for an empty store."),
       }),
     },
     respondTo(
-      ({ target, app_job_id: appJobId, device, driver }) => startSession(node, { target, appJobId, device, driver }),
+      ({ target, app_job_id: appJobId, device, driver, fixture }) =>
+        startSession(node, { target, appJobId, device, driver, fixture }),
       presentUiResult,
     ),
   );
