@@ -26,13 +26,7 @@ struct TestFileFolders {
         } catch {
             log("Could not clean ~/\(Self.daemonContainersPath): \(describeForUser(error))")
         }
-        for path in folderPaths {
-            do {
-                try deleteOldEntries(in: path, log: log)
-            } catch {
-                log("Could not clean ~/\(path): \(describeForUser(error))")
-            }
-        }
+        deleteOldEntries(inEach: folderPaths, log: log)
     }
 
     /// The same for the `tmp` folder of a live session's copy, which only the holder of its slot writes to.
@@ -41,10 +35,16 @@ struct TestFileFolders {
         let path = "\(Self.containersPath)/\(liveBundleID)/Data/tmp"
         guard FileManager.default.fileExists(atPath: paths.homeDirectory.appending(path: path).path(percentEncoded: false))
         else { return }
-        do {
-            try deleteOldEntries(in: path, log: log)
-        } catch {
-            log("Could not clean ~/\(path): \(describeForUser(error))")
+        deleteOldEntries(inEach: [path], log: log)
+    }
+
+    private func deleteOldEntries(inEach folderPaths: [String], log: (String) -> Void) {
+        for path in folderPaths {
+            do {
+                try deleteOldEntries(in: path, log: log)
+            } catch {
+                log("Could not clean ~/\(path): \(describeForUser(error))")
+            }
         }
     }
 

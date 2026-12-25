@@ -40,7 +40,10 @@ struct XCTestCommandRunner: MacAppCommandRunning {
     func run(_ arguments: [String]) throws -> MacAppAnswer {
         let response = try client.run(.macui(arguments: arguments))
         guard response.exitCode == 0 else { throw makeError(for: response) }
-        if let outputPath = Self.capturePath(of: arguments) { try writePNG(of: response, to: outputPath) }
+        if let outputPath = Self.capturePath(of: arguments), try !response.writePNG(to: outputPath) {
+            throw CommandLineError.internalFailure(
+                "The XCTest driver's capture has no PNG. " + XCTestDriverClient.fallbackAdvice)
+        }
         return MacAppAnswer(window: response.window, tree: response.tree)
     }
 
@@ -61,7 +64,7 @@ struct XCTestCommandRunner: MacAppCommandRunning {
         for response: DriverResponse, advice: String? = XCTestDriverClient.fallbackAdvice
     ) -> CommandLineError {
         let message = response.message ?? ""
-        if [65, 77].contains(response.exitCode) {
+        if CommandLineError.makeCallerError(exitCode: response.exitCode, message: message) != nil {
             return appControl.makeError(forMacUIExitStatus: response.exitCode, message: message)
         }
         let sentences = [message, advice ?? ""].filter { !$0.isEmpty }
@@ -73,12 +76,58 @@ struct XCTestCommandRunner: MacAppCommandRunning {
         guard case .targetBound(_, .capture(let outputPath))? = try? MacUICommandLine.parse(arguments) else { return nil }
         return outputPath
     }
+}
 
-    private func writePNG(of response: DriverResponse, to outputPath: String) throws {
-        guard let png = response.pngBase64.flatMap({ Data(base64Encoded: $0) }) else {
-            throw CommandLineError.internalFailure(
-                "The XCTest driver's capture has no PNG. " + XCTestDriverClient.fallbackAdvice)
+/// Runs a macOS session's commands on the hidden copy, as `XCTestCommandRunner` does through the XCTest driver.
+struct LiveCommandRunner: MacAppCommandRunning {
+    private static let replyTimeoutSeconds: TimeInterval = 20
+
+    let pipe: LiveCopyPipe
+
+    func run(_ arguments: [String]) throws -> MacAppAnswer {
+        guard case .targetBound(_, let action) = try MacUICommandLine.parse(arguments) else {
+            preconditionFailure("\(arguments) is not a command on the app")
         }
-        try png.write(to: URL(filePath: outputPath), options: .atomic)
+        // The copy is sandboxed and cannot read the session's folder, so the text travels in the request.
+        var text: String?
+        if case .type(let textFilePath) = action { text = try String(contentsOfFile: textFilePath, encoding: .utf8) }
+
+        let response = try pipe.exchange(
+            .macui(arguments: arguments), text: text, timeoutSeconds: Self.replyTimeoutSeconds)
+        guard response.exitCode == 0 else { throw Self.makeError(for: response) }
+        if case .capture(let outputPath) = action, try !response.writePNG(to: outputPath) {
+            throw CommandLineError.internalFailure("The hidden copy's capture has no picture")
+        }
+        return MacAppAnswer(window: response.window, tree: response.tree)
+    }
+
+    func drag(_ drag: DriverDrag) throws {
+        preconditionFailure("drag is refused for live sessions before the driver")
+    }
+
+    private static func makeError(for response: DriverResponse) -> CommandLineError {
+        let message = response.message ?? "The hidden copy failed with exit code \(response.exitCode)"
+        return CommandLineError.makeCallerError(exitCode: response.exitCode, message: message)
+            ?? .internalFailure(message)
+    }
+}
+
+extension CommandLineError {
+    /// The error for the exit codes that blame the call, 65 (invalid input) and 77 (refused), or nil for any other.
+    static func makeCallerError(exitCode: Int32, message: String) -> CommandLineError? {
+        switch exitCode {
+        case 65: .invalidInput(message)
+        case 77: .refused(message)
+        default: nil
+        }
+    }
+}
+
+extension DriverResponse {
+    /// Writes the reply's picture to `path`. Returns false when it has none.
+    fileprivate func writePNG(to path: String) throws -> Bool {
+        guard let png = pngBase64.flatMap({ Data(base64Encoded: $0) }) else { return false }
+        try png.write(to: URL(filePath: path), options: .atomic)
+        return true
     }
 }

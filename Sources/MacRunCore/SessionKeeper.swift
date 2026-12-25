@@ -163,7 +163,6 @@ struct SessionKeeper {
     }
 
     private func startLiveCopy(of session: RunningSession) throws {
-        try record(session, state: .starting, message: "Launching \(session.status.app.bundleID)")
         let copy = try liveCopies.start(
             session.status.app, files: store.files(for: session.id), fixture: session.request.fixture,
             log: { log($0, session) })

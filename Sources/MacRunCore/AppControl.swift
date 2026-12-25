@@ -153,9 +153,8 @@ struct AppControl {
     /// A missing permission (69) carries macui's first line, which names it, and the owner step to fix it.
     func makeError(forMacUIExitStatus exitStatus: Int32, message: String) -> CommandLineError {
         let detail = message.isEmpty ? "no message" : message
+        if let error = CommandLineError.makeCallerError(exitCode: exitStatus, message: detail) { return error }
         switch exitStatus {
-        case 65: return .invalidInput(detail)
-        case 77: return .refused(detail)
         case 69:
             let firstLine = detail.split(whereSeparator: \.isNewline).first.map(String.init) ?? detail
             return .internalFailure("\(firstLine); " + MacUIGrants.ownerStep(macui: macUIPath))

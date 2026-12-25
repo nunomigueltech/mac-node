@@ -35,6 +35,17 @@ struct LiveCopy {
         "\(appBundleID).\(slot.rawValue.replacingOccurrences(of: "-slot", with: ""))"
     }
 
+    /// Why an app with these entitlements could open the owner's real library as a copy, or nil when it cannot.
+    static func findEntitlementsProblem(_ entitlements: [String: Any]) -> String? {
+        guard entitlements["com.apple.security.app-sandbox"] as? Bool == true else {
+            return "is not sandboxed; a live session needs a signed, sandboxed Debug app"
+        }
+        guard entitlements["com.apple.security.application-groups"] == nil else {
+            return "has app groups, which a hidden copy would share with the installed app"
+        }
+        return nil
+    }
+
     /// The preference pair goes first: after a "--" argument the app opens no window. The app always gets a prepared
     /// data set or an empty store, never the owner's library.
     static func launchArguments(fixture: String?) -> [String] {
@@ -93,8 +104,10 @@ struct LiveCopyHost: LiveCopyHosting {
         let appURL = URL(filePath: app.path)
         let entitlements = appURL.deletingLastPathComponent().appending(path: "entitlements.plist")
         try sign(["-d", "--entitlements", entitlements.path, "--xml", app.path])
-        guard (try? Data(contentsOf: entitlements))?.isEmpty == false else {
-            throw CommandLineError.invalidInput("\(app.path) has no entitlements; a live session needs a signed Debug app")
+        let signed = (try? Data(contentsOf: entitlements))
+            .flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) } as? [String: Any]
+        if let problem = LiveCopy.findEntitlementsProblem(signed ?? [:]) {
+            throw CommandLineError.invalidInput("\(app.path) \(problem)")
         }
         try editInfoPlist(of: appURL, bundleID: bundleID)
         try sign(["--force", "--sign", "-", "--entitlements", entitlements.path, app.path])
@@ -198,6 +211,12 @@ struct LiveCopyHost: LiveCopyHosting {
         let writer = open(fifo.path, O_WRONLY | O_CLOEXEC)
         guard reader >= 0, writer >= 0 else {
             throw CommandLineError.internalFailure("Cannot open the pipe \(fifo.path): \(String(cString: strerror(errno)))")
+        }
+
+        // What the app answers and logs holds its text, so only this user may read it.
+        for file in [replies, errors] {
+            guard FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600])
+            else { throw CommandLineError.internalFailure("Cannot create \(file.path)") }
         }
 
         let limitSeconds = Int(SessionLimits.Timeouts.of(.live).durationSeconds + Self.harnessLimitMarginSeconds)

@@ -111,6 +111,36 @@ struct LiveSessionTests {
         #expect(throws: CommandLineError.self) { try MacRun.requireDevelopmentRoot(.production) }
     }
 
+    @Test func aDevelopmentRootRefusesWhatWouldTouchProductionsSimulatorsAndCaches() throws {
+        let root = try makeTemporaryDirectory()
+        let paths = MacTestPaths(
+            root: root, stageRoot: root, userTemporaryDirectory: root, homeDirectory: root, isDevelopmentRoot: true)
+
+        for arguments in [["reap"], ["sims-setup"], ["gc", "--nightly", "--dry-run"]] {
+            #expect(MacRunMain.run(arguments: arguments, paths: paths) == 77, "\(arguments)")
+        }
+    }
+
+    @Test func followsLinksBeforeItChecksTheDevelopmentRootsPlace() throws {
+        let folder = try makeTemporaryDirectory()
+        let outside = try makeTemporaryDirectory()
+        let link = folder.appending(path: "link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+
+        #expect(
+            MacTestPaths.resolvingLinks(link.appending(path: "new")).path
+                == MacTestPaths.resolvingLinks(outside).appending(path: "new").path)
+    }
+
+    @Test func refusesACopyThatCouldOpenTheOwnersLibrary() {
+        let sandboxed: [String: Any] = ["com.apple.security.app-sandbox": true]
+        let grouped = sandboxed.merging(["com.apple.security.application-groups": ["group"]]) { first, _ in first }
+
+        #expect(LiveCopy.findEntitlementsProblem(sandboxed) == nil)
+        #expect(LiveCopy.findEntitlementsProblem([:]) != nil)
+        #expect(LiveCopy.findEntitlementsProblem(grouped) != nil)
+    }
+
     @Test func refusesTheActionsALiveSessionCannotDo() {
         #expect(UIOperation.tree(maxDepth: nil).isSupported(on: .live))
         #expect(!UIOperation.reset.isSupported(on: .live))
