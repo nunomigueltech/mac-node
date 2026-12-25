@@ -45,6 +45,9 @@ final class Server {
     /// Reads one request line at a time from the pipe; the next one is read when this one is answered. The end of
     /// the pipe, which the session keeper holds open, ends the copy.
     nonisolated func start() {
+        // Without this, App Nap stretches the timers of a background app, and typed text arrives very slowly.
+        _ = ProcessInfo.processInfo.beginActivity(
+            options: .userInitiatedAllowingIdleSystemSleep, reason: "A live session drives this copy")
         Thread.detachNewThread {
             let done = DispatchSemaphore(value: 0)
             while let line = readLine() {

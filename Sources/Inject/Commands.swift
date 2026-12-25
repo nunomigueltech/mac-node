@@ -143,13 +143,18 @@ enum Commands {
 
     // MARK: keys
 
+    private static let keysPerTurn = 20
+
     private static func type(_ text: String, _ done: @escaping () -> Void) {
         var characters = Array(text)
         func next() {
             if characters.isEmpty { return done() }
-            let character = characters.removeFirst()
-            let code: UInt16 = character == "\n" ? 36 : character == "\t" ? 48 : 0
-            server.key(character == "\n" ? "\r" : String(character), code: code, modifiers: [])
+            // Several keys for each turn of the run loop: the app then lays out and counts once for all of them.
+            for character in characters.prefix(keysPerTurn) {
+                let code: UInt16 = character == "\n" ? 36 : character == "\t" ? 48 : 0
+                server.key(character == "\n" ? "\r" : String(character), code: code, modifiers: [])
+            }
+            characters.removeFirst(min(keysPerTurn, characters.count))
             server.after(0.005, next)
         }
         next()
