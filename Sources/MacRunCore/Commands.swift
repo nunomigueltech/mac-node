@@ -100,7 +100,7 @@ struct MacRun {
         guard paths.isDevelopmentRoot else { return }
         let isRefused =
             switch command {
-            case .submit, .reap, .simsSetup, .gc: true
+            case .submit, .runJob, .reap, .simsSetup, .gc: true
             case .sessionStart(let request): request.target != .live
             default: false
             }

@@ -191,8 +191,10 @@ func blockExits() {
 }
 
 /// These change what the owner of the desktop sees: other apps hidden or shown, a Space of its own, a Dock tile.
+/// `_setNeedsZoom:` is the green button's action, which enters full screen.
 let desktopChangingActions = [
-    "hideOtherApplications:", "unhideAllApplications:", "toggleFullScreen:", "miniaturize:", "performMiniaturize:",
+    "hideOtherApplications:", "unhideAllApplications:", "miniaturizeAll:", "toggleFullScreen:", "miniaturize:",
+    "performMiniaturize:", "_setNeedsZoom:",
 ]
 
 /// Replaces them for every way to them: menu, key equivalent and window button.

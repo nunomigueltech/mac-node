@@ -153,18 +153,26 @@ static void at_end(void) { stats("end"); }
 
 // A crash of a hidden copy may put a "quit unexpectedly" dialog on the shared desktop, so it ends as an exit instead.
 static void end_without_crash_report(int signal_number) {
-    static const char line[] = "GUARD FIRED crash signal\n";
+    // Only async-signal-safe calls: the number goes into the line by hand.
+    char line[] = "GUARD FIRED crash signal=00\n";
+    line[sizeof line - 4] = '0' + signal_number / 10;
+    line[sizeof line - 3] = '0' + signal_number % 10;
     write(2, line, sizeof line - 1);
     _exit(91);
 }
 
+/// The stack of the handlers is its own, so the main thread's stack overflow is caught too. Called on that thread.
 static void handle_crash_signals(void) {
-    const int crash_signals[] = {SIGTRAP, SIGILL, SIGABRT, SIGSEGV, SIGBUS};
-    for (size_t i = 0; i < sizeof crash_signals / sizeof crash_signals[0]; i++) {
-        if (signal(crash_signals[i], end_without_crash_report) == SIG_ERR) {
-            say("FIRED no-crash-handler signal=%d", crash_signals[i]);
-            _exit(95);
-        }
+    static char handler_stack[SIGSTKSZ];
+    stack_t stack = {.ss_sp = handler_stack, .ss_size = sizeof handler_stack};
+    struct sigaction action = {.sa_handler = end_without_crash_report, .sa_flags = SA_ONSTACK};
+    sigemptyset(&action.sa_mask);
+    int failed = sigaltstack(&stack, 0);
+    const int crash_signals[] = {SIGTRAP, SIGILL, SIGABRT, SIGSEGV, SIGBUS, SIGFPE, SIGSYS};
+    for (size_t i = 0; i < sizeof crash_signals / sizeof crash_signals[0]; i++) failed |= sigaction(crash_signals[i], &action, 0);
+    if (failed) {
+        say("FIRED no-crash-handler");
+        _exit(95);
     }
 }
 

@@ -659,9 +659,9 @@ A live session (`--target live`) drives a hidden copy of the macOS Debug app of 
 - **Keys.** `key` refuses `cmd` with `control` and `d` or `space` (77): they open a window of another process.
 - **End.** The keeper closes the pipe, which ends the copy (killed after 5 s), then does the usual teardown. When the copy ends by itself the session ends with `app_exited`. If the keeper dies the copy ends when its pipe closes, and the harness ends it after 2 hours and 5 minutes at the latest.
 - **Not available.** Full screen, minimize, Hide Others and Show All would change the shared desktop: choosing one by `menu` or a click on its menu item is 77, and by key or window button it does nothing and the harness logs it.
-- **Crashes.** A copy that crashes ends with exit 91, so that macOS shows no crash dialog on the desktop. The app's own message is in the session's log.
+- **Crashes.** A copy that crashes ends with exit 91, so that macOS shows no crash dialog on the desktop. The app's own message is in the session's log. A stack overflow on another thread than the main one, and a kill by the kernel, are not covered: macOS can still report them.
 - **Signing.** The app must be sandboxed and have no app groups, or the start fails: a copy must not be able to open the owner's library.
-- **Development builds.** A debug build of `mac-run` starts live sessions only with `MACNODE_DEV_ROOT` set to a folder under `~/mac-node-dev`, which then holds its whole root and stage. With it set, `mac-run` refuses (77) `submit`, `reap`, `sims-setup`, `gc` and a session start for another target, because simulators and caches are still production's. Release builds ignore the variable.
+- **Development builds.** A debug build of `mac-run` starts live sessions only with `MACNODE_DEV_ROOT` set to a folder under `~/mac-node-dev`, which then holds its whole root and stage. With it set, `mac-run` refuses (77) `submit`, `run-job`, `reap`, `sims-setup`, `gc` and a session start for another target, because simulators and caches are still production's. Release builds ignore the variable.
 - **Rollback.** An older `mac-run` cannot read a live session's record, and one such record stops every job. Remove the folders of the sessions whose `request.json` has `"target":"live"` before you install an older `mac-run`.
 
 ### The XCTest driver
