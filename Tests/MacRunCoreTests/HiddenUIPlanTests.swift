@@ -1,0 +1,144 @@
+import Foundation
+import LiveCopyCore
+import Testing
+
+@testable import MacRunCore
+
+struct HiddenUIPlanTests {
+    private let tests = [
+        HiddenTest(target: "AppUITests", name: "AlphaUITests/testOpens"),
+        HiddenTest(target: "AppUITests", name: "AlphaUITests/testScrollingPerformance"),
+        HiddenTest(target: "AppUITests", name: "BetaUITests/testTicks"),
+    ]
+
+    @Test(arguments: ["App UI Tests", "UICore"])
+    func refusesATargetThatCannotBeAModule(target: String) {
+        #expect(throws: CommandLineError.self) { try HiddenUIPlan.packageManifest(testTargets: [target]) }
+    }
+
+    @Test func readsEscapedAndQuotedPathsOfAFileList() {
+        let list = "/a/My\\ App/One.swift\n'/a/Two.swift'\n"
+
+        #expect(HiddenUIPlan.sourceFiles(fromFileList: list) == ["/a/My App/One.swift", "/a/Two.swift"])
+    }
+
+    @Test func listsOnlyTheTestsOfTheUITargets() {
+        let listing = "AppUITests.AlphaUITests/testOpens\nOtherTests.OtherTests/testX\nBuilding for debugging...\n"
+
+        #expect(HiddenUIPlan.listedTests(in: listing, targets: ["AppUITests"]) == [tests[0]])
+    }
+
+    @Test func selectsEveryTestButThePerformanceOnes() throws {
+        let selected = try HiddenUIPlan.selectTests(tests, only: [], includePerformance: false)
+
+        #expect(selected == [tests[0], tests[2]])
+    }
+
+    @Test(arguments: ["AppUITests/BetaUITests", "AppUITests/BetaUITests/testTicks()"])
+    func selectsAClassOrAMethod(selector: String) throws {
+        #expect(try HiddenUIPlan.selectTests(tests, only: [selector], includePerformance: false) == [tests[2]])
+    }
+
+    @Test func refusesASelectorThatSelectsNothing() {
+        #expect(throws: CommandLineError.self) {
+            try HiddenUIPlan.selectTests(tests, only: ["AppUITests/BetaUITests", "AppUITests/Typo"], includePerformance: false)
+        }
+    }
+
+    @Test func countsIncompleteTestsApartFromPassedOnes() throws {
+        let results = [
+            HiddenTestResult(test: tests[0], report: HiddenTestReport(outcome: .passed)),
+            HiddenTestResult(test: tests[1], report: HiddenTestReport(outcome: .incomplete, reason: "no audit")),
+            HiddenTestResult(
+                test: tests[2], report: HiddenTestReport(outcome: .failed, failures: [.init(message: "no button")])),
+        ]
+
+        let summary = try HiddenUIPlan.summarize(results, selected: tests, screenshots: [])
+
+        #expect(summary.counts == TestCounts(total: 3, passed: 1, failed: 1, skipped: 0, expectedFailures: 0, incomplete: 1))
+        #expect(summary.incomplete == [IncompleteTest(test: tests[1].name, target: "AppUITests", reason: "no audit")])
+        #expect(summary.failures.map(\.test) == [tests[2].name])
+    }
+
+    @Test func isAnErrorWhenASelectedTestHasNoResult() {
+        let results = [HiddenTestResult(test: tests[0], report: HiddenTestReport(outcome: .passed))]
+
+        #expect(throws: CommandLineError.self) { try HiddenUIPlan.summarize(results, selected: tests, screenshots: []) }
+    }
+
+    @Test(arguments: [HiddenTestReport.Outcome.incomplete, .skipped])
+    func failsAnIncompleteOrSkippedReportOfAProcessThatFailed(outcome: HiddenTestReport.Outcome) {
+        let judged = HiddenUIPlan.judge(HiddenTestReport(outcome: outcome), exit: "exit 1", limitSeconds: 5)
+
+        #expect(judged.outcome == .failed)
+    }
+
+    @Test(arguments: [
+        ("GUARD FIRED visible-window alpha=1.000", true), ("GUARD FIRED frontmost", true),
+        ("GUARD FIRED window-list-unreadable", true), ("GUARD FIRED crash signal=11", false), ("END parent gone", false),
+    ])
+    func readsFromTheGuardsLogWhetherACopyWasVisible(line: String, wasVisible: Bool) {
+        #expect(HiddenUIPlan.showsVisibleCopy(harnessLog: "start\n\(line)\n") == wasVisible)
+    }
+
+    @Test func keepsATestsOwnYesAndDropsThePreferenceWithItsValue() throws {
+        let arguments = try CopyLaunch.arguments(forTestLaunch: [
+            "-ApplePersistenceIgnoreState", "YES", "--clean-store", "-Verbose", "YES",
+        ])
+
+        #expect(arguments == CopyLaunch.arguments(fixture: nil) + ["-Verbose", "YES"])
+    }
+
+    @Test(arguments: [(String?.none, true), ("signal 11", true), ("exit 1", true), ("exit 0", false)])
+    func failsATestWhoseProcessDidNotEndWellEvenWithAPassingReport(exit: String?, isOverruled: Bool) {
+        let report = HiddenTestReport(outcome: .passed)
+
+        let judged = HiddenUIPlan.judge(report, exit: exit, limitSeconds: 5)
+
+        #expect((judged.outcome == .failed) == isOverruled)
+    }
+
+    @Test func failsATestThatLeftNoReport() {
+        #expect(HiddenUIPlan.judge(nil, exit: "exit 0", limitSeconds: 5).outcome == .failed)
+    }
+
+    @Test func saysToUseTheUIKindForWhatTheHarnessRefuses() {
+        let report = HiddenTestReport(
+            outcome: .failed, failures: [.init(message: "A drag would move the window; a live session cannot")])
+
+        let judged = HiddenUIPlan.judge(report, exit: "exit 1", limitSeconds: 5)
+
+        #expect(judged.failures.first?.message.hasSuffix(HiddenTestReport.useKindUI) == true)
+    }
+
+    @Test func wordsWhatTheHarnessSaysForATestResult() {
+        let refusal = "The app asked something in a dialog that a live session cannot show. "
+            + "The app may show no further dialog: start a new session"
+        let report = HiddenTestReport(outcome: .failed, failures: [.init(message: refusal)])
+
+        let judged = HiddenUIPlan.judge(report, exit: "exit 1", limitSeconds: 5)
+
+        #expect(judged.failures.map(\.message) == [
+            "The app asked something in a dialog that a hidden copy cannot show. "
+                + "Not supported in a hidden copy. Run this test with kind ui.",
+        ])
+    }
+
+    @Test func namesTheClientsFileInACopiedSource() {
+        let copied = HiddenUIPlan.keepingLocation(of: "let one = 1\n", at: "/src/A \"B\".swift")
+
+        #expect(copied == "#sourceLocation(file: \"/src/A \\\"B\\\".swift\", line: 1)\nlet one = 1\n")
+    }
+
+    @Test func refusesALaunchThatCouldOpenARealLibrary() {
+        #expect(throws: LiveCopyError.self) { try CopyLaunch.arguments(forTestLaunch: ["-AppleLanguages", "(de)"]) }
+    }
+
+    @Test func startsACopyWithTheTestsOwnArgumentsAfterThePreparedData() throws {
+        let arguments = try CopyLaunch.arguments(forTestLaunch: [
+            "-ApplePersistenceIgnoreState", "YES", "--fixture=plan", "--wide",
+        ])
+
+        #expect(arguments == CopyLaunch.arguments(fixture: "plan") + ["--wide"])
+    }
+}

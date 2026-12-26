@@ -1186,6 +1186,8 @@ struct StatusCommandTests {
         #expect(resources.map { $0["name"] as? String } == [
             "build", "mac-desktop", "sim-slot-1", "sim-slot-2", "live-slot-1", "live-slot-2", "live-slot-3", "live-slot-4",
             "package-slot-1", "package-slot-2",
+            "uitest-slot-1", "uitest-slot-2", "uitest-slot-3", "uitest-slot-4",
+            "shared-slot-1", "shared-slot-2", "shared-slot-3", "shared-slot-4",
         ])
         let buildHolder = try #require(resources[0]["holder"] as? [String: Any])
         #expect(buildHolder["job_id"] as? String == "job-1")

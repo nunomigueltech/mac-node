@@ -3,10 +3,13 @@ import Foundation
 public struct TestTargetInfo: Equatable, Sendable {
     public let name: String
     public let isUITest: Bool
+    /// The app a UI test target tests, relative to the products folder.
+    public let appPath: String?
 
-    public init(name: String, isUITest: Bool) {
+    public init(name: String, isUITest: Bool, appPath: String? = nil) {
         self.name = name
         self.isUITest = isUITest
+        self.appPath = appPath
     }
 }
 
@@ -125,7 +128,7 @@ public enum TestPlanning {
 
     /// `only` non-empty overrides the kind. `kind` must not be `.package`.
     public static func onlyTesting(kind: TestKind, targets: [TestTargetInfo], only: [String]) throws -> [String] {
-        precondition(kind != .package, "package tests run through swift test, not xcodebuild")
+        precondition(kind != .package && kind != .hiddenUI, "these kinds do not run their tests through xcodebuild")
         if !only.isEmpty {
             return only
         }
@@ -134,7 +137,7 @@ public enum TestPlanning {
             switch kind {
             case .unit: !target.isUITest
             case .ui: target.isUITest
-            case .all, .package: true
+            case .all, .package, .hiddenUI: true
             }
         }
         guard !selectedTargets.isEmpty else {
@@ -147,13 +150,16 @@ public enum TestPlanning {
     /// those selected by `onlyTesting` (all when it is empty), without those named by `skipTesting`. A selector
     /// names a target, a class or a test, with or without the test's parentheses.
     public static func expectedTestCount(among enumerated: [String], onlyTesting: [String], skipTesting: [String]) -> Int {
-        func isSelected(_ identifier: String, by selector: String) -> Bool {
-            identifier == selector || identifier == "\(selector)()" || identifier.hasPrefix("\(selector)/")
-        }
         return enumerated.filter { identifier in
             let isIncluded = onlyTesting.isEmpty || onlyTesting.contains { isSelected(identifier, by: $0) }
             return isIncluded && !skipTesting.contains { isSelected(identifier, by: $0) }
         }.count
+    }
+
+    /// Whether `selector`, which names a target, a class or a test, with or without the test's parentheses, selects
+    /// the test `identifier`.
+    static func isSelected(_ identifier: String, by selector: String) -> Bool {
+        identifier == selector || identifier == "\(selector)()" || identifier.hasPrefix("\(selector)/")
     }
 
     /// UI tests drive one shared desktop, so they must not run in parallel on macOS. On iOS every run is serial,
@@ -226,7 +232,8 @@ public enum TestPlanning {
 
     private static func makeTargetInfo(from target: [String: Any]) -> TestTargetInfo? {
         guard let name = target["BlueprintName"] as? String else { return nil }
-        return TestTargetInfo(name: name, isUITest: target["IsUITestBundle"] as? Bool ?? false)
+        let appPath = (target["UITargetAppPath"] as? String)?.replacingOccurrences(of: testRootMarker, with: "")
+        return TestTargetInfo(name: name, isUITest: target["IsUITestBundle"] as? Bool ?? false, appPath: appPath)
     }
 
     private static func uniqueTargetsSortedByName(_ targets: [TestTargetInfo]) -> [TestTargetInfo] {

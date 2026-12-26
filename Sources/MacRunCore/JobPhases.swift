@@ -236,7 +236,7 @@ extension JobExecution {
     /// Returns the window counts read before the apps were hidden.
     private func prepareDesktopForUITests(stoppingInside stageRoot: URL) throws -> [String: Int] {
         desktop.stopLeftoversInStage(
-            root: stageRoot, keeping: SessionStore(paths: paths).listRunningLiveSessionDirectories(), log: log)
+            root: stageRoot, keeping: StageFolders.listFoldersInUseOffTheDesktop(paths: paths), log: log)
         try desktop.requireNoSystemDialog()
         let windowCounts = desktop.readWindowCounts()
         desktop.hideOtherApps(except: nil, log: log)
@@ -316,7 +316,7 @@ extension JobExecution {
     }
 
     /// Builds under the build lock, which is released before the test resource is taken.
-    private func buildForTesting(_ project: XcodeProject) throws -> URL {
+    func buildForTesting(_ project: XcodeProject) throws -> URL {
         return try holdingBuildLock {
             try setState(.building, "Building \(project.context.scheme) for testing")
 
@@ -420,7 +420,7 @@ extension JobExecution {
         return summary
     }
 
-    private func makeFailurePreviews(for screenshots: [String]) -> [String]? {
+    func makeFailurePreviews(for screenshots: [String]) -> [String]? {
         let previews = attempt("create failure previews") {
             FailurePreviews.make(forAttachments: screenshots, in: resultsDirectory, onSkippedAttachment: log)
         }

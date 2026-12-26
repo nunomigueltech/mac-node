@@ -16,6 +16,16 @@ public struct KeyChord: Equatable, Sendable {
     private let key: String
     private let modifiers: Set<Modifier>
 
+    /// Whether the chord opens a window of another process: Look Up and the character viewer.
+    public var opensSystemWindow: Bool {
+        modifiers.isSuperset(of: [.cmd, .control]) && ["d", " "].contains(key)
+    }
+
+    /// Whether the chord is ⌘?, which opens the search of the Help menu.
+    public var opensHelpSearch: Bool {
+        modifiers.isSuperset(of: [.cmd, .shift]) && key == "/"
+    }
+
     public init(key: String, modifiers: Set<Modifier>) {
         let base = Self.unshifted[key] ?? key.lowercased()
         self.key = base

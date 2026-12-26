@@ -11,10 +11,35 @@ public enum Resource: String, Sendable, CaseIterable {
     case liveSlot4 = "live-slot-4"
     case packageSlot1 = "package-slot-1"
     case packageSlot2 = "package-slot-2"
+    case uiCopySlot1 = "uitest-slot-1"
+    case uiCopySlot2 = "uitest-slot-2"
+    case uiCopySlot3 = "uitest-slot-3"
+    case uiCopySlot4 = "uitest-slot-4"
+    case sharedSlot1 = "shared-slot-1"
+    case sharedSlot2 = "shared-slot-2"
+    case sharedSlot3 = "shared-slot-3"
+    case sharedSlot4 = "shared-slot-4"
 
     public static let simSlots: [Resource] = [.simSlot1, .simSlot2]
     public static let packageSlots: [Resource] = [.packageSlot1, .packageSlot2]
+    public static let uiCopySlots: [Resource] = [.uiCopySlot1, .uiCopySlot2, .uiCopySlot3, .uiCopySlot4]
     public static let liveSlots: [Resource] = [.liveSlot1, .liveSlot2, .liveSlot3, .liveSlot4]
+    /// Hidden copy slots that live sessions and UI tests take once their own are full, live sessions first.
+    public static let sharedSlots: [Resource] = [.sharedSlot1, .sharedSlot2, .sharedSlot3, .sharedSlot4]
+}
+
+/// What runs a hidden copy of the app.
+enum CopyUse: String {
+    case live
+    case uiTest = "uitest"
+
+    /// The slots a copy of this use may take, its own ones first.
+    var slots: [Resource] {
+        switch self {
+        case .live: Resource.liveSlots + Resource.sharedSlots
+        case .uiTest: Resource.uiCopySlots + Resource.sharedSlots
+        }
+    }
 }
 
 /// Who holds a lock: a job runner or a UI session keeper. The JSON carries `job_id` or `session_id`, never both.
@@ -138,7 +163,7 @@ public enum LockError: Error, Equatable {
 }
 
 public struct LockTable: Sendable {
-    private let paths: MacTestPaths
+    let paths: MacTestPaths
 
     public init(paths: MacTestPaths) {
         self.paths = paths
@@ -149,6 +174,11 @@ public struct LockTable: Sendable {
             name: resource.rawValue,
             fileURL: paths.locksDirectory.appending(path: "\(resource.rawValue).lock")
         )
+    }
+
+    /// Held by a `hidden-ui` job that has tests to run and no copy slot, so that jobs with several give one up.
+    public var copySlotWanted: NamedLock {
+        NamedLock(name: "uitest-slot-wanted", fileURL: paths.locksDirectory.appending(path: "uitest-slot-wanted.lock"))
     }
 
     public func workspaceLock(workspaceID: String) -> NamedLock {

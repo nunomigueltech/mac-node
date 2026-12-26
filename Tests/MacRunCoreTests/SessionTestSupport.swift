@@ -1,4 +1,5 @@
 import Foundation
+import LiveCopyCore
 import Testing
 import UICore
 import XCDriverCore
@@ -562,6 +563,8 @@ final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
         prepared.bundleID = bundleID
         return prepared
     }
+
+    func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws {}
 
     func start(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> any LiveCopyProcess {
         let copy = Copy()

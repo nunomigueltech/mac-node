@@ -98,15 +98,18 @@ struct MacRun {
     /// run tests or delete there is refused.
     private func refuseOnDevelopmentRoot(_ command: Command) throws {
         guard paths.isDevelopmentRoot else { return }
+        // A hidden-ui job uses no simulator and no desktop, and keeps what it builds and stages in the root.
         let isRefused =
             switch command {
-            case .submit, .runJob, .reap, .simsSetup, .gc: true
+            case .submit(_, let request): request.kind != .hiddenUI
+            case .runJob(let id): try jobStore.readRequest(id).kind != .hiddenUI
+            case .reap, .simsSetup, .gc: true
             case .sessionStart(let request): request.target != .live
             default: false
             }
         guard isRefused else { return }
         throw CommandLineError.refused(
-            "A development root allows only live sessions; unset \(MacTestPaths.developmentRootVariable)")
+            "A development root allows only live sessions and hidden-ui jobs; unset \(MacTestPaths.developmentRootVariable)")
     }
 
     private func execute(_ command: Command) throws -> CommandResult {

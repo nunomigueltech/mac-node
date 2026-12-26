@@ -68,6 +68,11 @@ final class TestMemoryGuard: @unchecked Sendable {
         queue.sync { toolProcess = desktop.readProcesses().first { $0.pid == processID } }
     }
 
+    /// The breach so far, for work that no single tool run covers.
+    func findBreach() -> MemoryBreach? {
+        queue.sync { breach }
+    }
+
     /// Ends the watch and returns the breach, if there was one.
     func stop() -> MemoryBreach? {
         timer?.cancel()

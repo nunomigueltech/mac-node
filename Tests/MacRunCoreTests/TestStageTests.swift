@@ -42,6 +42,14 @@ private func stage(_ id: String, gigabytes: Int, ageRank: Int) -> StageSnapshot 
         #expect(plan == .proceed(evicting: ["a", "b"]))
     }
 
+    @Test func countsWhatStaysOfItsOwnStageTowardsTheCap() {
+        let plan = TestStagePlanner.plan(
+            productBytes: 8 * gigabyte, currentStageBytes: 0, keptStageBytes: 8 * gigabyte, freeBytes: 100 * gigabyte,
+            otherStages: [stage("a", gigabytes: 5, ageRank: 1)])
+
+        #expect(plan == .proceed(evicting: ["a"]))
+    }
+
     @Test func evictsUntilTheTotalCapHolds() {
         let others = [stage("old", gigabytes: 10, ageRank: 1), stage("new", gigabytes: 8, ageRank: 2)]
 

@@ -190,7 +190,7 @@ enum JobRunnerError: Error, CustomStringConvertible {
         case .invalidWorkspaceID(let value):
             "Request names workspace \"\(value)\", which is not a valid workspace id"
         case .missingTestKind:
-            "A test job needs a kind (package, unit, ui or all)"
+            "A test job needs a kind (package, unit, ui, hidden-ui or all)"
         case .toolFailed(let command, let exitStatus, let standardError):
             "\(command) failed with exit status \(exitStatus): \(standardError)"
         }
@@ -355,6 +355,8 @@ final class JobExecution {
             return try runBuild(of: resolveXcodeProject(in: projectDirectory))
         case (.test, .package?):
             return try runPackageTests(in: projectDirectory)
+        case (.test, .hiddenUI?):
+            return try runHiddenUITests(of: resolveXcodeProject(in: projectDirectory))
         case (.test, let kind?):
             return try runXcodeTests(of: resolveXcodeProject(in: projectDirectory), kind: kind)
         case (.test, nil):

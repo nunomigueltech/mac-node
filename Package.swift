@@ -10,9 +10,11 @@ let package = Package(
         .library(name: "Inject", type: .dynamic, targets: ["Inject"]),
     ],
     targets: [
-        .target(name: "MacRunCore", dependencies: ["UICore", "XCDriverCore"]),
+        .target(name: "MacRunCore", dependencies: ["LiveCopyCore", "UICore", "XCDriverCore"]),
+        // What mac-run and the hidden-UI test layer both need to start and drive a hidden copy.
+        .target(name: "LiveCopyCore", dependencies: ["XCDriverCore"]),
         .executableTarget(name: "mac-run", dependencies: ["MacRunCore"]),
-        .testTarget(name: "MacRunCoreTests", dependencies: ["MacRunCore"]),
+        .testTarget(name: "MacRunCoreTests", dependencies: ["MacRunCore", "LiveCopyCore"]),
         .target(name: "DispatchCore", dependencies: ["MacRunCore"]),
         .executableTarget(name: "mac-node-dispatch", dependencies: ["DispatchCore"]),
         .testTarget(name: "DispatchCoreTests", dependencies: ["DispatchCore"]),
@@ -24,6 +26,11 @@ let package = Package(
         .target(name: "InjectBoot"),
         // The proof matches the module name in the app's window class names, so it must stay "Inject".
         .target(name: "Inject", dependencies: ["InjectBoot", "UICore", "XCDriverCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        // XCUITest's names over a hidden copy. A `hidden-ui` job compiles it from source with the client's UI tests; it is
+        // a test target here only so that `swift test` compiles it too.
+        .testTarget(
+            name: "HiddenUILayer", dependencies: ["LiveCopyCore", "UICore", "XCDriverCore"], path: "HiddenUILayer",
+            swiftSettings: [.swiftLanguageMode(.v5)]),
     ],
     swiftLanguageModes: [.v6]
 )

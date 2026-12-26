@@ -19,12 +19,14 @@ enum Commands {
             done()
             return
         }
-        blockedDialogs = []
         func answer(_ response: DriverResponse) {
             VirtualMouse.modifiers = []
             var response = response
-            // At the start no request has asked the app anything, so a blocked dialog fails nothing.
-            if request.command != .hello, response.exitCode == 0, let title = blockedDialogs.first {
+            // At the start no request has asked the app anything, so a dialog blocked until then fails nothing.
+            if request.command == .hello { blockedDialogs = [] }
+            // A dialog stays unreported until an answer that succeeded otherwise can name it.
+            if response.exitCode == 0, let title = blockedDialogs.first {
+                blockedDialogs = []
                 let named = title.isEmpty ? "" : ": \(title.debugDescription)"
                 response = DriverResponse(
                     id: request.id,
@@ -68,6 +70,9 @@ enum Commands {
             case .click(let target, let button, let count, let modifiers):
                 try click(target, button: button, count: count, modifiers: modifiers)
                 answerWhenQuiet(ok)
+            case .clickElement(let element, let button):
+                try press(element, button: button)
+                answerWhenQuiet(ok)
             case .hover(let target):
                 try hover(target)
                 answerWhenQuiet(ok)
@@ -82,8 +87,11 @@ enum Commands {
                     guard let png = Picture.png() else { throw MacUIError.invalidInput("The app has no window to draw") }
                     answer(DriverResponse(id: request.id, window: canvasFrame, pngBase64: png.base64EncodedString()))
                 case .tree(let maxDepth):
-                    let tree = Elements.read().roots.map { $0.truncated(toDepth: maxDepth) }
-                    answer(DriverResponse(id: request.id, window: canvasFrame, tree: tree))
+                    let elements = Elements.read()
+                    var response = DriverResponse(
+                        id: request.id, window: canvasFrame, tree: elements.roots.map { $0.truncated(toDepth: maxDepth) })
+                    response.facts = elements.facts()
+                    answer(response)
                 case .press(let query):
                     try press(query)
                     answerWhenQuiet(ok)
@@ -91,6 +99,7 @@ enum Commands {
                     try press(at: screenPoint(of: windowPoint))
                     answerWhenQuiet(ok)
                 case .type:
+                    guard capturedMenu == nil else { throw makeOpenMenuError("text") }
                     type(request.text ?? "") { answerWhenQuiet(ok) }
                 case .key(let key, let modifiers):
                     try send(key, modifiers)
@@ -162,15 +171,35 @@ enum Commands {
         guard frame.width > 0, frame.height > 0 else {
             throw MacUIError.invalidInput("The element with \(query.description) has no place on screen")
         }
-        let centre = NSPoint(x: frame.midX, y: frame.midY)
-        guard VirtualMouse.topWindow(at: centre) === element.window else {
+        let point = Elements.pointerTarget(of: element.object, in: frame)
+        guard VirtualMouse.topWindow(at: point) === element.window else {
             throw MacUIError.invalidInput("The element with \(query.description) is covered by another window or is off screen")
         }
-        return centre
+        return point
     }
 
     static func press(_ query: ElementQuery, button: MouseButton = .left, count: Int = 1) throws {
-        let (element, node, isStandIn) = try findElement(query)
+        try press(findElement(query), query, button: button, count: count)
+    }
+
+    static func press(_ listed: ElementReference, button: MouseButton) throws {
+        let elements = Elements.read()
+        let nodes = elements.roots.flatMap { $0.flattened() }
+        let index = listed.index
+        guard nodes.indices.contains(index), ElementReference(index: index, node: nodes[index]) == listed else {
+            throw MacUIError.invalidInput("The element moved or left since the tree was read")
+        }
+        let element = elements.elements[index]
+        let name = ElementQuery.identifier(nodes[index].identifier ?? nodes[index].label ?? nodes[index].role)
+        let isStandIn = elements.standInSegments.contains(ObjectIdentifier(element.object))
+        try press((element, nodes[index], isStandIn), name, button: button, count: 1)
+    }
+
+    private static func press(
+        _ found: (element: Elements.Element, node: AccessibilityNode, isStandIn: Bool), _ query: ElementQuery,
+        button: MouseButton, count: Int
+    ) throws {
+        let (element, node, isStandIn) = found
         if let item = element.object as? NSMenuItem {
             guard let menu = item.menu, item.isEnabled, item.submenu == nil, let index = menu.items.firstIndex(of: item) else {
                 throw MacUIError.invalidInput("Menu item \(query.description) is disabled or has a submenu")
@@ -282,41 +311,43 @@ enum Commands {
     }
 
     private static func send(_ key: Key, _ modifiers: [Modifier]) throws {
-        try checkStaysInApp(key, modifiers)
+        // While a menu is open it gets the keys, not the window behind it; a shortcut still goes to the app.
+        if let menu = capturedMenu, !modifiers.contains(.cmd) { return try press(key, inOpen: menu) }
         var flags = flags(of: modifiers)
         if ["up", "down", "left", "right"].contains(key.name) { flags.formUnion([.numericPad, .function]) }
         let plain = namedKeyCharacters[key.name] ?? key.name
-        let characters = flags.contains(.shift) ? KeyChord.shiftedPunctuation[plain] ?? plain.uppercased() : plain
+        // A menu matches its key equivalent against the unshifted letter and the shift flag.
+        let isShiftedText = flags.contains(.shift) && !flags.contains(.command)
+        // A keyboard types a character of its own for Shift-Tab, and only that one moves the focus back.
+        let isBackTab = key.name == "tab" && flags.contains(.shift)
+        let characters = isBackTab ? "\u{19}"
+            : isShiftedText ? KeyChord.shiftedPunctuation[plain] ?? plain.uppercased() : plain
         if flags.contains(.command) || flags.contains(.control) {
             // A real key equivalent validates the menu first; a background app's menus can be stale.
             for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] { server.refresh(menu) }
-            try checkRunsNoService(characters, flags)
         }
-        server.key(characters, code: key.macKeyCode, modifiers: flags)
+        let events = server.makeKeyEvents(characters, code: key.macKeyCode, modifiers: flags)
+        // The keyboard layout gives a shortcut's event its characters, which need not be the ones named here.
+        if let event = events.first { try checkStaysInApp(event.charactersIgnoringModifiers ?? "", flags) }
+        events.forEach(server.post)
     }
 
-    /// Look Up and the character viewer are windows of another process, which would be visible on the desktop;
-    /// ⌘? opens the search of the Help menu, which would put a menu on screen.
-    private static func checkStaysInApp(_ key: Key, _ modifiers: [Modifier]) throws {
-        let isSystemChord = modifiers.contains(.cmd) && modifiers.contains(.control) && ["d", "space"].contains(key.name)
-        guard !isSystemChord else {
-            throw MacUIError.refused("control-cmd-\(key.name) opens a system window; it is not allowed in a live session")
-        }
-        let isHelpSearchChord = modifiers.contains(.cmd) && modifiers.contains(.shift) && key.name == "slash"
-        guard !isHelpSearchChord else {
-            throw MacUIError.refused("shift-cmd-slash opens the Help menu; it is not allowed in a live session")
-        }
-    }
-
-    /// A service is another process, and its key equivalent would run it without its menu item being chosen.
-    private static func checkRunsNoService(_ characters: String, _ flags: NSEvent.ModifierFlags) throws {
-        guard let servicesMenu = NSApp.servicesMenu else { return }
-        server.refresh(servicesMenu)
+    /// Refuses what would put a window of another process, or a menu, on the desktop.
+    private static func checkStaysInApp(_ characters: String, _ flags: NSEvent.ModifierFlags) throws {
         func chord(_ key: String, _ flags: NSEvent.ModifierFlags) -> KeyChord {
             let held = Modifier.allCases.filter { flags.rawValue & UInt($0.eventFlagMask) != 0 }
             return KeyChord(key: key, modifiers: Set(held))
         }
         let typed = chord(characters, flags)
+        guard !typed.opensSystemWindow else {
+            throw MacUIError.refused("This shortcut opens a system window; it is not allowed in a live session")
+        }
+        guard !typed.opensHelpSearch else {
+            throw MacUIError.refused("shift-cmd-slash opens the Help menu; it is not allowed in a live session")
+        }
+        // A service is another process, and its key equivalent would run it without its menu item being chosen.
+        guard flags.contains(.command) || flags.contains(.control), let servicesMenu = NSApp.servicesMenu else { return }
+        server.refresh(servicesMenu)
         func items(of menu: NSMenu) -> [NSMenuItem] {
             menu.items.flatMap { [$0] + ($0.submenu.map(items) ?? []) }
         }
@@ -327,6 +358,35 @@ enum Commands {
     }
 
     // MARK: menus
+
+    /// What the open menu does with a key: the arrows move its highlight over the enabled items, Return chooses the
+    /// highlighted one and Escape closes it. AppKit starts in a menu with a checked item at that item or not, by the
+    /// kind of control, so the arrows are refused there.
+    private static func press(_ key: Key, inOpen menu: NSMenu) throws {
+        switch key.name {
+        case "escape": capturedMenu = nil
+        case "up", "down":
+            guard !menu.items.contains(where: { $0.state == .on }) else { throw makeOpenMenuError(key.name) }
+            let choosable = menu.items.indices.filter {
+                let item = menu.items[$0]
+                return item.isEnabled && !item.isHidden && !item.isSeparatorItem
+            }
+            let next = key.name == "down"
+                ? choosable.first { $0 > highlightedMenuIndex ?? -1 } ?? choosable.last
+                : choosable.last { $0 < highlightedMenuIndex ?? menu.items.count } ?? choosable.first
+            highlightedMenuIndex = next
+        case "return":
+            guard let index = highlightedMenuIndex, menu.items[index].submenu == nil else { throw makeOpenMenuError(key.name) }
+            try checkStaysHidden(menu.items[index])
+            capturedMenu = nil
+            menu.performActionForItem(at: index)
+        default: throw makeOpenMenuError(key.name)
+        }
+    }
+
+    private static func makeOpenMenuError(_ input: String) -> MacUIError {
+        .invalidInput("A menu is open, and a live session cannot give it \(input): click one of its items, or press escape")
+    }
 
     /// Told by action and by the system's Services menu, never by title, which is translated.
     static func isAvailable(_ item: NSMenuItem) -> Bool {
@@ -358,7 +418,9 @@ enum Commands {
     static func findMenu(_ path: some Sequence<String>) throws -> NSMenu {
         guard var menu = NSApp.mainMenu else { throw MacUIError.invalidInput("The app has no menu bar") }
         for title in path {
-            guard let submenu = try findItem(title, in: menu).item.submenu else {
+            // A menu may hold a plain or hidden item of the same title before the submenu.
+            let namesake = menu.items.first { !$0.isHidden && ($0.title == title || $0.submenu?.title == title) && $0.hasSubmenu }
+            guard let submenu = try namesake?.submenu ?? findItem(title, in: menu).item.submenu else {
                 throw MacUIError.invalidInput("\(title) has no submenu")
             }
             server.refresh(submenu)

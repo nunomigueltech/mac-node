@@ -1,4 +1,5 @@
 import Foundation
+import LiveCopyCore
 import Testing
 
 @testable import MacRunCore
