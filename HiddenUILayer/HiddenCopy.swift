@@ -274,7 +274,10 @@ final class HiddenCopy {
         // "+" is Shift with the "=" key.
         let name = character == "+" ? "equal" : keyNamesByCharacter[character] ?? character
         let modifiers = character == "+" ? modifiers.union(.shift) : modifiers
-        if modifiers.contains(.function) { return HiddenTestRun.failUnsupported("the Function key", file: file, line: line) }
+        let holdsFunction = modifiers.contains(.function)
+        if holdsFunction, name != "f" || modifiers != .function {
+            return HiddenTestRun.failUnsupported("the Function key, except in fn-F", file: file, line: line)
+        }
         // The menu bar's menu is open only here, so Escape closes it without reaching the app.
         if openBarMenu != nil {
             if name == "escape" { return openBarMenu = nil }
@@ -283,7 +286,8 @@ final class HiddenCopy {
             }
         }
         openBarMenu = nil
-        let press = macui("key", ["--key", name] + modifiers.names.flatMap { ["--modifier", $0] })
+        let held = modifiers.names + (holdsFunction ? ["fn"] : [])
+        let press = macui("key", ["--key", name] + held.flatMap { ["--modifier", $0] })
         if Self.isQuitShortcut(name, modifiers) { return quit(press, file: file, line: line) }
         act(press, file: file, line: line)
     }

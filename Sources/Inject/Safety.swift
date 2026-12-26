@@ -162,6 +162,7 @@ func blockExits() {
     blockOtherProcesses()
     blockDesktopChanges()
     blockSharedSpelling()
+    imitateFullScreen()
 }
 
 /// An alert's modal loop runs, so that the app gets the answer given to it. Any other stays blocked and reported.
@@ -210,7 +211,7 @@ private func blockSharedSpelling() {
 }
 
 /// Replaces the method and checks that a message to the class now reaches the block.
-private func replaceAndProve(_ cls: AnyClass, _ name: String, _ block: Any) -> Bool {
+func replaceAndProve(_ cls: AnyClass, _ name: String, _ block: Any) -> Bool {
     guard let ours = replace(cls, name, block) else { return false }
     return class_getInstanceMethod(cls, NSSelectorFromString(name)).map(method_getImplementation) == ours
 }
@@ -284,7 +285,7 @@ private func blockOtherProcesses() {
 /// These change what the owner of the desktop sees: other apps hidden or shown, a Space of its own, a Dock tile.
 /// `_setNeedsZoom:` is the green button's action, which enters full screen.
 let desktopChangingActions = [
-    "hideOtherApplications:", "unhideAllApplications:", "miniaturizeAll:", "toggleFullScreen:", "miniaturize:",
+    "hideOtherApplications:", "unhideAllApplications:", "miniaturizeAll:", "miniaturize:",
     "performMiniaturize:", "_setNeedsZoom:",
 ]
 

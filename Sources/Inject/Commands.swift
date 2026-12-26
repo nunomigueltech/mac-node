@@ -79,7 +79,10 @@ enum Commands {
                 answerWhenQuiet(ok)
             case .menuList(let path):
                 answer(DriverResponse(id: request.id, window: canvasFrame, menu: try listMenu(path)))
-            case .macui(let arguments):
+            case .macui(var arguments):
+                // fn is no `Modifier`: a system shortcut would slip past the checks that compare modifier sets.
+                let holdsFunction = arguments.suffix(2) == ["--modifier", "fn"]
+                if holdsFunction { arguments.removeLast(2) }
                 guard case .targetBound(_, let action) = try MacUICommandLine.parse(arguments) else {
                     throw MacUIError.invalidInput("\(arguments.first ?? "") is not supported in a live session")
                 }
@@ -103,7 +106,10 @@ enum Commands {
                     guard capturedMenu == nil else { throw makeOpenMenuError("text") }
                     type(request.text ?? "") { answerWhenQuiet(ok) }
                 case .key(let key, let modifiers):
-                    try send(key, modifiers)
+                    guard !holdsFunction || key.name == "f" && modifiers.isEmpty else {
+                        throw MacUIError.invalidInput("Of the fn shortcuts, only fn-F works in a live session")
+                    }
+                    try send(key, modifiers, holdsFunction: holdsFunction)
                     answerWhenQuiet(ok)
                 case .menu(let items):
                     try choose(items)
@@ -352,10 +358,11 @@ enum Commands {
         }
     }
 
-    private static func send(_ key: Key, _ modifiers: [Modifier]) throws {
+    private static func send(_ key: Key, _ modifiers: [Modifier], holdsFunction: Bool) throws {
         // While a menu is open it gets the keys, not the window behind it; a shortcut still goes to the app.
         if let menu = capturedMenu, !modifiers.contains(.cmd) { return try press(key, inOpen: menu) }
         var flags = flags(of: modifiers)
+        if holdsFunction { flags.insert(.function) }
         if ["up", "down", "left", "right"].contains(key.name) { flags.formUnion([.numericPad, .function]) }
         let plain = namedKeyCharacters[key.name] ?? key.name
         // A menu matches its key equivalent against the unshifted letter and the shift flag.
@@ -364,7 +371,7 @@ enum Commands {
         let isBackTab = key.name == "tab" && flags.contains(.shift)
         let characters = isBackTab ? "\u{19}"
             : isShiftedText ? KeyChord.shiftedPunctuation[plain] ?? plain.uppercased() : plain
-        if flags.contains(.command) || flags.contains(.control) {
+        if flags.contains(.command) || flags.contains(.control) || holdsFunction {
             // A real key equivalent validates the menu first; a background app's menus can be stale.
             for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] { server.refresh(menu) }
         }

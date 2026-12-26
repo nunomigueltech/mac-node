@@ -72,7 +72,9 @@ struct Elements {
         guard frame.width > 0, frame.height > 0, VirtualMouse.topWindow(at: centre) === window else { return false }
         let containers = Self.ancestors(of: element.object)
         // A point outside a container is scrolled or cut out of it.
-        let isCutOff = containers.contains { container in
+        // A popover's accessibility parents go on into the window behind it, which does not cut it off.
+        let popover = containers.firstIndex { Server.shared.string("accessibilityRole", $0) == "AXPopover" }
+        let isCutOff = containers.prefix(through: popover ?? containers.count - 1).contains { container in
             let frame = Server.shared.frame(of: container)
             return !frame.isEmpty && !frame.contains(centre)
         }
