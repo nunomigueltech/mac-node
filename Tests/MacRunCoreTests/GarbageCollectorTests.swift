@@ -487,19 +487,19 @@ private func skippedPaths(_ report: GarbageCollectionReport) -> [String] {
         #expect(!LockAcquisition.isHeld(workspaceLock))
     }
 
-    @Test func holdsTheBuildLockWhileWipingPackages() throws {
+    @Test func holdsTheBuildAndPackageSlotLocksWhileWipingPackages() throws {
         let fixture = try CollectorFixture()
         defer { fixture.remove() }
         try fixture.write("cache", to: "packages/xcode/a.bin")
-        let buildLock = fixture.locks.lock(for: .build)
+        let cacheLocks = ([Resource.build] + Resource.packageSlots).map { fixture.locks.lock(for: $0) }
         let observedHeld = ObservedValues<Bool>()
         var collector = fixture.makeCollector()
-        collector.beforeDeletion = { _ in observedHeld.record(LockAcquisition.isHeld(buildLock)) }
+        collector.beforeDeletion = { _ in observedHeld.record(cacheLocks.allSatisfy(LockAcquisition.isHeld)) }
 
         _ = try collector.run(schedule: .weekly, isDryRun: false, goneWorkspaces: [])
 
         #expect(observedHeld.values == [true, true])
-        #expect(!LockAcquisition.isHeld(buildLock))
+        #expect(!cacheLocks.contains(where: LockAcquisition.isHeld))
     }
 
     @Test func refusesToRunWhileAnotherGcHoldsTheGcLock() throws {
@@ -541,11 +541,12 @@ private func skippedPaths(_ report: GarbageCollectionReport) -> [String] {
         #expect(deletedPaths(report) == ["packages/xcode", "packages/swiftpm"])
     }
 
-    @Test func skipsThePackageWipeWhenTheBuildLockIsHeld() throws {
+    @Test(arguments: [Resource.build, .packageSlot1, .packageSlot2])
+    func skipsThePackageWipeWhileACacheLockIsHeld(resource: Resource) throws {
         let fixture = try CollectorFixture()
         defer { fixture.remove() }
         try fixture.write("a", to: "packages/xcode/a.bin")
-        let heldLock = try fixture.hold(fixture.locks.lock(for: .build))
+        let heldLock = try fixture.hold(fixture.locks.lock(for: resource))
         defer { heldLock.release() }
 
         let report = try fixture.makeCollector().run(schedule: .weekly, isDryRun: false, goneWorkspaces: [])

@@ -21,7 +21,6 @@ private struct TestDestination {
     var simulatorCopy: PooledSimulator?
 }
 
-private let xunitFileNames = ["xunit.xml", "xunit-swift-testing.xml"]
 private let xctestrunClockSkewAllowanceSeconds: TimeInterval = 2
 
 // MARK: - Clean
@@ -101,7 +100,7 @@ extension JobExecution {
 extension JobExecution {
     /// Runs `body` while holding the build lock, with the build temp folder, which is emptied before the lock is
     /// released.
-    private func holdingBuildLock<Result>(_ body: () throws -> Result) throws -> Result {
+    func holdingBuildLock<Result>(_ body: () throws -> Result) throws -> Result {
         let buildLock = try acquireLock([locks.lock(for: .build)])
         defer { buildLock.release() }
         claimTemporaryFolder(.build)
@@ -134,38 +133,6 @@ extension JobExecution {
             } ?? []
         let message = buildErrors.isEmpty ? "Build failed" : "Build failed: \(buildErrors.count) error(s)"
         return JobVerdict(outcome: .buildFailed, message: message, summary: ResultSummary(buildErrors: buildErrors))
-    }
-}
-
-// MARK: - Package tests
-
-extension JobExecution {
-    func runPackageTests(in packageDirectory: URL) throws -> JobVerdict {
-        try ProjectDetection.requirePackageManifest(in: packageDirectory)
-        return try holdingBuildLock {
-            try setState(.testing, "Running package tests")
-
-            let xunitOutput = resultsDirectory.appending(path: "xunit.xml")
-            let arguments = XcodebuildInvocation.swiftTest(
-                packageDirectory: packageDirectory,
-                scratchDirectory: layout.derivedDataDirectory.appending(path: "SwiftPM", directoryHint: .isDirectory),
-                cacheDirectory: paths.swiftPMCacheDirectory,
-                xunitOutput: xunitOutput,
-                includePerformance: request.includePerformance
-            )
-            let exitStatus = try runLogged(XcodebuildInvocation.xcrunPath, arguments, in: packageDirectory)
-
-            let documents = try xunitFileNames
-                .map { resultsDirectory.appending(path: $0) }
-                .filter { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
-                .map { try Data(contentsOf: $0) }
-            guard !documents.isEmpty else {
-                return JobVerdict(outcome: .buildFailed, message: "swift test produced no results; the package did not build")
-            }
-            let xunit = try ResultParsing.xunitSummary(from: documents)
-            let summary = ResultSummary(counts: xunit.counts, failures: xunit.failures)
-            return makeTestVerdict(exitStatus: exitStatus, summary: summary)
-        }
     }
 }
 

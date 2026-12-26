@@ -37,6 +37,9 @@ struct DriverCommandRunner {
                     try runner.drag(drag, in: app)
                     return DriverResponse(id: request.id)
                 }
+            case .click: throw unservedCommand("click")
+            case .hover: throw unservedCommand("hover")
+            case .menuList: throw unservedCommand("menu-list")
             }
         } catch {
             return DriverResponse(id: request.id, error: error)
@@ -370,6 +373,15 @@ struct DriverCommandRunner {
         case "page-down": XCUIKeyboardKey.pageDown.rawValue
         case "equal": "="
         case "minus": "-"
+        case "comma": ","
+        case "period": "."
+        case "slash": "/"
+        case "left-bracket": "["
+        case "right-bracket": "]"
+        case "semicolon": ";"
+        case "quote": "'"
+        case "backslash": "\\"
+        case "grave": "`"
         default: name
         }
     }

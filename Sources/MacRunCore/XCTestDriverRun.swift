@@ -148,6 +148,7 @@ extension AppControl {
             do {
                 let status = try tools.runAppendingOutput(
                     XcodebuildInvocation.xcodebuildPath, arguments, currentDirectory: nil, logFile: logFile,
+                    timeoutSeconds: nil,
                     additionalEnvironment: TemporaryFolder.desktop.environment,
                     onLaunch: { run.recordLaunch(processID: $0) })
                 run.recordExit(summary: "xcodebuild exited with status \(status)")

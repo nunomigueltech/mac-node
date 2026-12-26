@@ -76,6 +76,7 @@ private final class ScriptedUITools: ToolRunning, @unchecked Sendable {
 
     func runAppendingOutput(
         _ executablePath: String, _ arguments: [String], currentDirectory: URL?, logFile: URL,
+        timeoutSeconds: TimeInterval?,
         additionalEnvironment: [String: String], onLaunch: (@Sendable (Int32) -> Void)?
     ) throws -> Int32 {
         0
@@ -275,6 +276,19 @@ extension DriverResponse {
     fileprivate init(copying answer: DriverResponse, id: String) {
         self = answer
         self.id = id
+    }
+}
+
+struct LiveOnlyActionTests {
+    @Test(arguments: [SessionTarget.mac, .ios])
+    func namesLiveSessionsWhenAnotherTargetIsAskedForThem(target: SessionTarget) throws {
+        let scenario = try UIScenario(target: target)
+
+        #expect(scenario.uiFailure("hover", ["--id", "save"])?.description == "hover is for live sessions only")
+        #expect(scenario.uiFailure("menu-list")?.description == "menu-list is for live sessions only")
+        #expect(
+            scenario.uiFailure("tap", ["--id", "save", "--button", "right"])?.description
+                == "tap --button right, --count 2 and --modifier are for live sessions only")
     }
 }
 

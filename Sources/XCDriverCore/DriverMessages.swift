@@ -15,11 +15,41 @@ public enum DriverWire {
 
 /// What the driver is asked: to answer `hello`, to run one command of macui's own argument list, the command's
 /// name first, then the target options and the command's options, as `macui` takes them, or to drag, which `macui`
-/// cannot do.
+/// cannot do. The harness of a live session alone also clicks with another button, twice or with modifier keys, hovers and
+/// lists menus.
 public enum DriverCommand: Equatable, Codable, Sendable {
     case hello
     case macui(arguments: [String])
     case drag(drag: DriverDrag)
+    case click(at: DragEndpoint, button: MouseButton, count: Int, modifiers: [Modifier])
+    case hover(at: DragEndpoint)
+    /// The items of the menu bar's menu named by `path`; with an empty path, of the open menu, or the bar's titles.
+    case menuList(path: [String])
+}
+
+public enum MouseButton: String, CaseIterable, Codable, Sendable {
+    case left, right
+}
+
+/// One item of a menu, as `menuList` answers it.
+public struct MenuEntry: Equatable, Codable, Sendable {
+    public var title: String
+    public var enabled: Bool
+    public var checked: Bool
+    /// The keys as the menu shows them, for example "⇧⌘F".
+    public var shortcut: String?
+    public var hasSubmenu: Bool
+    /// False for an item that a live session refuses to choose.
+    public var available: Bool
+
+    public init(title: String, enabled: Bool, checked: Bool, shortcut: String?, hasSubmenu: Bool, available: Bool) {
+        self.title = title
+        self.enabled = enabled
+        self.checked = checked
+        self.shortcut = shortcut
+        self.hasSubmenu = hasSubmenu
+        self.available = available
+    }
 }
 
 /// One end of a drag: an element, which the driver resolves to its center, or a point in window points.
@@ -112,10 +142,11 @@ public struct DriverResponse: Equatable, Codable, Sendable {
     public var window: Frame?
     public var tree: [AccessibilityNode]?
     public var pngBase64: String?
+    public var menu: [MenuEntry]?
 
     public init(
         id: String, exitCode: Int32 = 0, message: String? = nil, window: Frame? = nil,
-        tree: [AccessibilityNode]? = nil, pngBase64: String? = nil
+        tree: [AccessibilityNode]? = nil, pngBase64: String? = nil, menu: [MenuEntry]? = nil
     ) {
         self.id = id
         self.exitCode = exitCode
@@ -123,6 +154,7 @@ public struct DriverResponse: Equatable, Codable, Sendable {
         self.window = window
         self.tree = tree
         self.pngBase64 = pngBase64
+        self.menu = menu
     }
 
     /// The response for an error thrown while serving request `id`.

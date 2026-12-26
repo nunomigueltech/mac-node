@@ -47,6 +47,8 @@ final class FakeDesktop: @unchecked Sendable {
     private var windowlessAnswers = 0
     private var processes: [RunningProcess] = []
     private var unquittablePIDs: Set<Int32> = []
+    private var launchArguments: [Int32: [String]] = [:]
+    private var quitObserver: (@Sendable (Int32) -> Void)?
     private let eventLog: EventLog
 
     init(apps: [DesktopApp] = [], eventLog: EventLog) {
@@ -62,6 +64,9 @@ final class FakeDesktop: @unchecked Sendable {
             unquittablePIDs = pids
         }
     }
+    func setLaunchArguments(_ arguments: [Int32: [String]]) { stateLock.withLock { launchArguments = arguments } }
+    /// `observer` runs when a process is asked to quit, before it leaves.
+    func setQuitObserver(_ observer: @escaping @Sendable (Int32) -> Void) { stateLock.withLock { quitObserver = observer } }
     func setSystemDialogs(_ newDialogs: [Frame]) { stateLock.withLock { dialogs = newDialogs } }
     /// The next `count` checks for a window on screen answer no.
     func setWindowlessAnswers(_ count: Int) { stateLock.withLock { windowlessAnswers = count } }
@@ -103,8 +108,10 @@ final class FakeDesktop: @unchecked Sendable {
             activateApp: { self.eventLog.append("activate \($0)") },
             pause: { _ in self.eventLog.append("pause") },
             readProcesses: { self.stateLock.withLock { self.processes } },
+            readLaunchArguments: { pid in self.stateLock.withLock { self.launchArguments[pid] ?? [] } },
             requestQuit: { pid in
                 self.eventLog.append("quit \(pid)")
+                self.stateLock.withLock { self.quitObserver }?(pid)
                 self.stateLock.withLock {
                     if !self.unquittablePIDs.contains(pid) { self.processes.removeAll { $0.pid == pid } }
                 }
@@ -257,6 +264,7 @@ final class FakeSessionTools: ToolRunning, @unchecked Sendable {
     /// Only the driver's `xcodebuild` is started this way; it reports no pid, so nothing can signal it.
     func runAppendingOutput(
         _ executablePath: String, _ arguments: [String], currentDirectory: URL?, logFile: URL,
+        timeoutSeconds: TimeInterval?,
         additionalEnvironment: [String: String], onLaunch: (@Sendable (Int32) -> Void)?
     ) throws -> Int32 {
         guard URL(filePath: executablePath).lastPathComponent == "xcodebuild" else {

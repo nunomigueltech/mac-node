@@ -387,6 +387,7 @@ private final class FakeGoldenSimctl: ToolRunning, @unchecked Sendable {
 
     func runAppendingOutput(
         _ executablePath: String, _ arguments: [String], currentDirectory: URL?, logFile: URL,
+        timeoutSeconds: TimeInterval?,
         additionalEnvironment: [String: String], onLaunch: (@Sendable (Int32) -> Void)?
     ) throws -> Int32 {
         Issue.record("sims-setup must not run xcodebuild")
@@ -1046,6 +1047,7 @@ struct StatusCommandTests {
         let resources = try #require(output["resources"] as? [[String: Any]])
         #expect(resources.map { $0["name"] as? String } == [
             "build", "mac-desktop", "sim-slot-1", "sim-slot-2", "live-slot-1", "live-slot-2", "live-slot-3", "live-slot-4",
+            "package-slot-1", "package-slot-2",
         ])
         let buildHolder = try #require(resources[0]["holder"] as? [String: Any])
         #expect(buildHolder["job_id"] as? String == "job-1")

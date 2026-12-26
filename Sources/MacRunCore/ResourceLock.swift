@@ -9,8 +9,11 @@ public enum Resource: String, Sendable, CaseIterable {
     case liveSlot2 = "live-slot-2"
     case liveSlot3 = "live-slot-3"
     case liveSlot4 = "live-slot-4"
+    case packageSlot1 = "package-slot-1"
+    case packageSlot2 = "package-slot-2"
 
     public static let simSlots: [Resource] = [.simSlot1, .simSlot2]
+    public static let packageSlots: [Resource] = [.packageSlot1, .packageSlot2]
     public static let liveSlots: [Resource] = [.liveSlot1, .liveSlot2, .liveSlot3, .liveSlot4]
 }
 

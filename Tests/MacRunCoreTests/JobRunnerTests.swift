@@ -14,6 +14,7 @@ private struct ToolCall {
     let executable: String
     let arguments: [String]
     let environment: [String: String]
+    var timeoutSeconds: TimeInterval?
 }
 
 /// Answers every tool call the runner makes with a plausible success unless the test overrides it.
@@ -35,6 +36,7 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
     private var testRunCount = 0
     private var enumeratedTests: [String]?
     private var numberOfTestRunThatThrows: Int?
+    private var isPackageTestRunTimingOut = false
 
     init(schemes: [String], simulatorDataDirectory: URL, appendBehavior: @escaping AppendBehavior) {
         self.schemes = schemes
@@ -80,6 +82,11 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
         stateLock.withLock { failingSimctl = (subcommand, beforeFailing) }
     }
 
+    /// Makes `swift test` run past its time limit.
+    func makePackageTestRunTimeOut() {
+        stateLock.withLock { isPackageTestRunTimingOut = true }
+    }
+
     var calls: [ToolCall] { stateLock.withLock { recordedCalls } }
 
     func calls(startingWith firstArgument: String) -> [ToolCall] {
@@ -119,15 +126,20 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
         _ arguments: [String],
         currentDirectory: URL?,
         logFile: URL,
+        timeoutSeconds: TimeInterval?,
         additionalEnvironment: [String: String],
         onLaunch: (@Sendable (Int32) -> Void)?
     ) throws -> Int32 {
-        record(executablePath, arguments, environment: additionalEnvironment)
+        record(executablePath, arguments, environment: additionalEnvironment, timeoutSeconds: timeoutSeconds)
         if arguments.first == "test-without-building" {
             for line in takeOutputOfNextTestRun() { try LogFile.appendLine(line, to: logFile) }
             if isTestRunThatThrows() { throw ProcessRunnerError.timedOut(executablePath: executablePath, arguments: arguments, seconds: 1) }
         }
-        return appendBehavior(arguments)
+        let exitStatus = appendBehavior(arguments)
+        if isPackageTestRun(arguments) && stateLock.withLock({ isPackageTestRunTimingOut }) {
+            throw ProcessRunnerError.timedOut(executablePath: executablePath, arguments: arguments, seconds: timeoutSeconds ?? 0)
+        }
+        return exitStatus
     }
 
     private func isTestRunThatThrows() -> Bool {
@@ -141,9 +153,13 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
         stateLock.withLock { outputOfNextTestRuns.isEmpty ? [] : outputOfNextTestRuns.removeFirst() }
     }
 
-    private func record(_ executable: String, _ arguments: [String], environment: [String: String]) {
+    private func record(
+        _ executable: String, _ arguments: [String], environment: [String: String], timeoutSeconds: TimeInterval? = nil
+    ) {
         stateLock.withLock {
-            recordedCalls.append(ToolCall(executable: executable, arguments: arguments, environment: environment))
+            recordedCalls.append(
+                ToolCall(
+                    executable: executable, arguments: arguments, environment: environment, timeoutSeconds: timeoutSeconds))
         }
     }
 
@@ -388,6 +404,16 @@ private let failingXunit = """
     </testsuite></testsuites>
     """
 
+private let passingXunit = """
+    <testsuites><testsuite name="x"><testcase classname="Pkg.Tests" name="testA"/></testsuite></testsuites>
+    """
+
+private let emptyXunit = """
+    <testsuites><testsuite name="x" tests="0"></testsuite></testsuites>
+    """
+
+private func isPackageTestRun(_ arguments: [String]) -> Bool { arguments.starts(with: ["swift", "test"]) }
+
 private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first == "build-for-testing" }
 
 @Suite struct JobRunnerTests {
@@ -483,36 +509,6 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         #expect(try harness.status(of: id).outcome == .buildFailed)
         let buildErrors = try harness.summary(of: id).buildErrors
         #expect(buildErrors == [BuildIssue(message: "boom", file: "/a/B.swift", line: 3)])
-    }
-
-    @Test func packageTestsWithoutXunitFilesCountAsBuildFailure() throws {
-        let harness = try Harness()
-        defer { try? FileManager.default.removeItem(at: harness.root) }
-        try harness.addPackageManifest()
-        let id = try harness.submit(action: .test, kind: .package)
-
-        #expect(harness.runner.run(id) == 2)
-
-        #expect(try harness.status(of: id).outcome == .buildFailed)
-    }
-
-    @Test func packageTestsWithFailingXunitReportTestsFailed() throws {
-        let harness = try Harness(appendBehavior: { arguments, _ in
-            try? Data(failingXunit.utf8).write(to: URL(filePath: argument(after: "--xunit-output", in: arguments)))
-            return 1
-        })
-        defer { try? FileManager.default.removeItem(at: harness.root) }
-        try harness.addPackageManifest()
-        let id = try harness.submit(action: .test, kind: .package)
-
-        #expect(harness.runner.run(id) == 1)
-
-        let status = try harness.status(of: id)
-        #expect(status.outcome == .testsFailed)
-        #expect(status.message == "Tests failed: 1 of 2")
-        let summary = try harness.summary(of: id)
-        #expect(summary.counts?.total == 2)
-        #expect(summary.failures.map(\.message) == ["boom"])
     }
 
     @Test func lockTimeoutReportsTheHolderAndLogsTheWaitingMessage() throws {
@@ -1266,16 +1262,6 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
         #expect(testRunCalls(harness).map(\.environment) == [[:], [:]])
     }
 
-    @Test func aPackageRunUsesTheBuildFolder() throws {
-        let harness = try makeHarness()
-        defer { try? FileManager.default.removeItem(at: harness.root) }
-        try harness.addPackageManifest()
-
-        _ = harness.runner.run(try harness.submit(action: .test, kind: .package))
-
-        #expect(harness.tools.calls(startingWith: "swift").map(\.environment) == [buildEnvironment])
-    }
-
     @Test func theFolderIsEmptiedBeforeAndAfterTheTests() throws {
         let observations = Observations()
         let harness = try makeHarness(duringTestRun: { paths in
@@ -1330,6 +1316,235 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
         let testRun = try String(contentsOf: stage.appending(path: "Fixture_macosx27.2-arm64.xctestrun"), encoding: .utf8)
         #expect(testRun.contains("<key>DIRHELPER_USER_DIR_SUFFIX</key>"))
         #expect(testRun.contains("<string>mn-d</string>"))
+    }
+}
+
+// MARK: - Package tests
+
+@Suite struct PackageTestJobTests {
+    private func makePackageHarness(
+        duringTestRun: DeferredAction = DeferredAction(), testExitStatus: Int32 = 0, xunit: String? = nil,
+        buildExitStatus: Int32 = 0
+    ) throws -> Harness {
+        let harness = try Harness(appendBehavior: { arguments, _ in
+            guard isPackageTestRun(arguments) else { return buildExitStatus }
+            if let xunit {
+                try? Data(xunit.utf8).write(to: URL(filePath: argument(after: "--xunit-output", in: arguments)))
+            }
+            duringTestRun.run()
+            return testExitStatus
+        })
+        try harness.addPackageManifest()
+        return harness
+    }
+
+    @Test func aPackageJobWhoseTestsPassIsPassed() throws {
+        let harness = try makePackageHarness(xunit: passingXunit)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, kind: .package)
+
+        #expect(harness.runner.run(id) == 0)
+
+        let status = try harness.status(of: id)
+        #expect(status.outcome == .passed)
+        #expect(status.message == "Tests passed: 1")
+    }
+
+    @Test func packageTestsThatRanNoTestsAreAnErrorNotAPass() throws {
+        let harness = try makePackageHarness(xunit: emptyXunit)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, kind: .package)
+
+        #expect(harness.runner.run(id) == 70)
+
+        #expect(try harness.status(of: id).message == "swift test ran no tests")
+    }
+
+    @Test func packageTestsThatExitWithAFailureAndCountNoTestsAreFailed() throws {
+        let harness = try makePackageHarness(testExitStatus: 1, xunit: emptyXunit)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, kind: .package)
+
+        #expect(harness.runner.run(id) == 1)
+
+        #expect(try harness.status(of: id).outcome == .testsFailed)
+    }
+
+    @Test func packageTestsTakeTheSecondSlotWhenTheFirstIsTaken() throws {
+        let harness = try makePackageHarness(xunit: passingXunit)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let holder = LockHolder(jobID: "20250101-000000-aaaaaa", client: .ci, since: Date())
+        let firstSlot = try #require(
+            try LockAcquisition.tryAcquire(harness.locks.lock(for: .packageSlot1), holder: holder))
+        defer { firstSlot.release() }
+        let id = try harness.submit(action: .test, kind: .package) { $0.lockWaitSeconds = 1 }
+
+        #expect(harness.runner.run(id) == 0)
+
+        #expect(try harness.log(of: id).contains("[mac-run] Took package-slot-2 at "))
+    }
+
+    @Test(arguments: [(Resource.packageSlot1, "mn-p"), (.packageSlot2, "mn-q")])
+    func aPackageTestRunUsesTheFolderOfItsSlot(freeSlot: Resource, folderName: String) throws {
+        let harness = try makePackageHarness(xunit: passingXunit)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let takenSlot = try #require(Resource.packageSlots.first { $0 != freeSlot })
+        let holder = LockHolder(jobID: "20250101-000000-aaaaaa", client: .ci, since: Date())
+        let heldLock = try #require(try LockAcquisition.tryAcquire(harness.locks.lock(for: takenSlot), holder: holder))
+        defer { heldLock.release() }
+
+        _ = harness.runner.run(try harness.submit(action: .test, kind: .package) { $0.lockWaitSeconds = 1 })
+
+        #expect(harness.tools.calls(startingWith: "swift").map { $0.environment["DIRHELPER_USER_DIR_SUFFIX"] }
+            == ["mn-b", folderName])
+    }
+
+    @Test func thePackageTestFolderIsEmptiedBeforeAndAfterTheRun() throws {
+        let duringTestRun = DeferredAction()
+        let harness = try makePackageHarness(duringTestRun: duringTestRun, xunit: passingXunit)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let folder = harness.paths.userTemporaryDirectory.appending(path: "mn-p")
+        try FileManager.default.createDirectory(at: folder.appending(path: "leftover"), withIntermediateDirectories: true)
+        let observations = Observations()
+        duringTestRun.action = {
+            observations.note("left over: \(FileManager.default.fileExists(atPath: folder.appending(path: "leftover").path))")
+            try? Data().write(to: folder.appending(path: "written-by-tests"))
+        }
+
+        _ = harness.runner.run(try harness.submit(action: .test, kind: .package))
+
+        #expect(observations.facts == ["left over: false"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [".trash"])
+    }
+
+    @Test func packageThatDoesNotBuildIsABuildFailureAndNoTestRuns() throws {
+        let harness = try makePackageHarness(buildExitStatus: 1)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, kind: .package)
+
+        #expect(harness.runner.run(id) == 2)
+
+        #expect(try harness.status(of: id).outcome == .buildFailed)
+        #expect(harness.tools.calls(startingWith: "swift").map { $0.arguments[1] } == ["build"])
+    }
+
+    @Test func packageTestsWithoutXunitFilesAreAnErrorNotAPass() throws {
+        let harness = try makePackageHarness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, kind: .package)
+
+        #expect(harness.runner.run(id) == 70)
+
+        #expect(try harness.status(of: id).message == "swift test produced no results")
+    }
+
+    @Test func packageTestsWithFailingXunitReportTestsFailed() throws {
+        let harness = try makePackageHarness(testExitStatus: 1, xunit: failingXunit)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, kind: .package)
+
+        #expect(harness.runner.run(id) == 1)
+
+        let status = try harness.status(of: id)
+        #expect(status.outcome == .testsFailed)
+        #expect(status.message == "Tests failed: 1 of 2")
+        let summary = try harness.summary(of: id)
+        #expect(summary.counts?.total == 2)
+        #expect(summary.failures.map(\.message) == ["boom"])
+    }
+
+    @Test func packageTestsCompileUnderTheBuildLockAndRunUnderAPackageSlot() throws {
+        let observations = Observations()
+        let harness = try Harness(appendBehavior: { arguments, paths in
+            let isHeld = { (resource: Resource) in LockAcquisition.isHeld(paths.locks.lock(for: resource)) }
+            observations.note("\(arguments[1]): build \(isHeld(.build)), slot \(isHeld(.packageSlot1))")
+            return 0
+        })
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        try harness.addPackageManifest()
+
+        _ = harness.runner.run(try harness.submit(action: .test, kind: .package))
+
+        #expect(observations.facts == ["build: build true, slot false", "test: build false, slot true"])
+    }
+
+    @Test func packageTestsWaitWhenBothPackageSlotsAreTaken() throws {
+        let harness = try makePackageHarness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let holder = LockHolder(jobID: "20250101-000000-aaaaaa", client: .ci, since: Date())
+        let slots = try Resource.packageSlots.map {
+            try #require(try LockAcquisition.tryAcquire(harness.locks.lock(for: $0), holder: holder))
+        }
+        defer { slots.forEach { $0.release() } }
+        let id = try harness.submit(action: .test, kind: .package) { $0.lockWaitSeconds = 1 }
+
+        #expect(harness.runner.run(id) == 3)
+
+        #expect(try harness.status(of: id).message.hasPrefix("Gave up after 1 s waiting for package-slot-1"))
+        #expect(harness.tools.calls(startingWith: "swift").map { $0.arguments[1] } == ["build"])
+    }
+
+    @Test func packageTestsPastTheTimeLimitCountAsFailed() throws {
+        let harness = try makePackageHarness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        harness.tools.makePackageTestRunTimeOut()
+        let id = try harness.submit(action: .test, kind: .package)
+
+        #expect(harness.runner.run(id) == 1)
+
+        #expect(try harness.status(of: id).message == "Package tests were stopped after 10 minutes")
+        #expect(harness.tools.calls(startingWith: "swift").map(\.timeoutSeconds) == [nil, 600])
+    }
+
+    @Test func aCancelWinsOverThePackageTestTimeLimit() throws {
+        let duringTestRun = DeferredAction()
+        let harness = try makePackageHarness(duringTestRun: duringTestRun)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        harness.tools.makePackageTestRunTimeOut()
+        let id = try harness.submit(action: .test, kind: .package)
+        duringTestRun.action = { try? harness.store.requestCancel(id) }
+
+        _ = harness.runner.run(id)
+
+        #expect(try harness.status(of: id).outcome == .cancelled)
+    }
+
+    enum PackageRunEnding { case passed, failed, cancelled, timedOut }
+
+    @Test(arguments: [PackageRunEnding.passed, .failed, .cancelled, .timedOut])
+    func leftoverPackageTestsAreStoppedBeforeCompilingAndAfterTheRun(ending: PackageRunEnding) throws {
+        let duringTestRun = DeferredAction()
+        let harness = try makePackageHarness(
+            duringTestRun: duringTestRun, testExitStatus: ending == .failed ? 1 : 0, xunit: failingXunit)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        if ending == .timedOut { harness.tools.makePackageTestRunTimeOut() }
+        let bundle = harness.layout.derivedDataDirectory.appending(path: "SwiftPM/Tests.xctest").path(percentEncoded: false)
+        let leftover = { (pid: Int32) in
+            harness.desktop.setProcesses([RunningProcess(name: "xctest", pid: pid, executablePath: "/usr/bin/xctest")])
+            harness.desktop.setLaunchArguments([pid: ["xctest", bundle]])
+        }
+        leftover(501)
+        let id = try harness.submit(action: .test, kind: .package)
+        let fileOfTheRun = harness.paths.userTemporaryDirectory.appending(path: "mn-p/written-by-tests")
+        let observations = Observations()
+        harness.desktop.setQuitObserver { [locks = harness.locks] pid in
+            guard pid == 502 else { return }
+            let isSlotHeld = LockAcquisition.isHeld(locks.lock(for: .packageSlot1))
+            observations.note("slot held \(isSlotHeld), file \(FileManager.default.fileExists(atPath: fileOfTheRun.path))")
+        }
+        duringTestRun.action = {
+            try? FileManager.default.createDirectory(
+                at: fileOfTheRun.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data().write(to: fileOfTheRun)
+            leftover(502)
+            if ending == .cancelled { try? harness.store.requestCancel(id) }
+        }
+
+        _ = harness.runner.run(id)
+
+        let stopsAndRuns = harness.events.events.filter { $0.hasPrefix("quit") || $0 == "xcodebuild swift" }
+        #expect(stopsAndRuns == ["quit 501", "xcodebuild swift", "xcodebuild swift", "quit 502"])
+        #expect(observations.facts == ["slot held true, file true"])
     }
 }
 
