@@ -118,19 +118,29 @@ public enum XcodebuildInvocation {
         ]
     }
 
+    public static func swiftBuildTests(packageDirectory: URL, scratchDirectory: URL, cacheDirectory: URL) -> [String] {
+        ["swift", "build", "--build-tests"]
+            + swiftPMLocations(packageDirectory: packageDirectory, scratchDirectory: scratchDirectory, cacheDirectory: cacheDirectory)
+    }
+
+    /// Runs what `swiftBuildTests` built with the same folders, without compiling.
     public static func swiftTest(
         packageDirectory: URL, scratchDirectory: URL, cacheDirectory: URL,
         xunitOutput: URL, includePerformance: Bool
     ) -> [String] {
-        let base = [
-            "swift", "test",
+        let base =
+            ["swift", "test", "--skip-build"]
+            + swiftPMLocations(packageDirectory: packageDirectory, scratchDirectory: scratchDirectory, cacheDirectory: cacheDirectory)
+            + ["--parallel", "--xunit-output", xunitOutput.path(percentEncoded: false)]
+        return base + (includePerformance ? [] : ["--skip", "Performance"])
+    }
+
+    private static func swiftPMLocations(packageDirectory: URL, scratchDirectory: URL, cacheDirectory: URL) -> [String] {
+        [
             "--package-path", packageDirectory.path(percentEncoded: false),
             "--scratch-path", scratchDirectory.path(percentEncoded: false),
             "--cache-path", cacheDirectory.path(percentEncoded: false),
-            "--parallel",
-            "--xunit-output", xunitOutput.path(percentEncoded: false),
         ]
-        return base + (includePerformance ? [] : ["--skip", "Performance"])
     }
 
     private static func buildArguments(

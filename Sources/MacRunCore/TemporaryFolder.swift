@@ -13,6 +13,10 @@ enum TemporaryFolder: String {
     case build = "mn-b"
     /// For macOS test runs and XCTest driver sessions, which hold `mac-desktop`.
     case desktop = "mn-d"
+    /// For the package test run that holds `package-slot-1`.
+    case packageSlot1 = "mn-p"
+    /// For the package test run that holds `package-slot-2`.
+    case packageSlot2 = "mn-q"
 
     static let suffixVariable = "DIRHELPER_USER_DIR_SUFFIX"
 

@@ -179,6 +179,52 @@ import UICore
         #expect(DesktopPreparation.launchPath(fromProcessArguments: arguments) == launchPath)
     }
 
+    @Test func readsTheArgumentsAndNotTheEnvironmentFromProcessArguments() {
+        let argumentCount: [UInt8] = [2, 0, 0, 0]
+        let pathAndPadding = Array("/usr/bin/xctest".utf8) + [0, 0, 0]
+        let arguments = Array("xctest".utf8) + [0] + Array("/scratch/A.xctest".utf8) + [0]
+        let environment = Array("HOME=/Users/builder".utf8) + [0]
+
+        #expect(
+            DesktopPreparation.launchArguments(
+                fromProcessArguments: argumentCount + pathAndPadding + arguments + environment)
+                == ["xctest", "/scratch/A.xctest"])
+    }
+
+    @Test func stopsOnlyTheProcessesStartedWithAPathInsideTheFolder() {
+        let events = EventLog()
+        let desktop = FakeDesktop(eventLog: events)
+        desktop.setProcesses(
+            [
+                RunningProcess(name: "xctest", pid: 1, executablePath: "/usr/bin/xctest"),
+                RunningProcess(name: "xctest", pid: 2, executablePath: "/usr/bin/xctest"),
+                RunningProcess(name: "sleep", pid: 3, executablePath: "/bin/sleep"),
+            ], unquittablePIDs: [1])
+        desktop.setLaunchArguments([
+            1: ["xctest", "/ws/a/SwiftPM/Tests.xctest"],
+            2: ["xctest", "/ws/a/SwiftPM-other/Tests.xctest"],
+            3: ["sleep", "240"],
+        ])
+
+        desktop.preparation.stopProcesses(launchedWith: URL(filePath: "/ws/a/SwiftPM"), log: { _ in })
+
+        #expect(events.events.filter { $0 != "pause" } == ["quit 1", "force 1"])
+    }
+
+    @Test func doesNotForceAProcessThatNoLongerMatchesAfterTheWait() {
+        let events = EventLog()
+        let desktop = FakeDesktop(eventLog: events)
+        desktop.setProcesses([RunningProcess(name: "xctest", pid: 1, executablePath: "/usr/bin/xctest")])
+        desktop.setLaunchArguments([1: ["xctest", "/ws/a/SwiftPM/Tests.xctest"]])
+        var preparation = desktop.preparation
+        // Another process takes the id while the first one is given time to quit.
+        preparation.requestQuit = { pid in desktop.setLaunchArguments([pid: ["unrelated"]]) }
+
+        preparation.stopProcesses(launchedWith: URL(filePath: "/ws/a/SwiftPM"), log: { _ in })
+
+        #expect(!events.events.contains("force 1"))
+    }
+
     @Test func readsNoLaunchPathFromEmptyProcessArguments() {
         #expect(DesktopPreparation.launchPath(fromProcessArguments: [1, 0, 0, 0, 0]) == nil)
     }

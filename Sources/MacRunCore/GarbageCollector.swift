@@ -154,7 +154,7 @@ public struct GarbageCollector: Sendable {
             now: now(), schedule: schedule, freeBytes: freeBytes, goneWorkspaceIDs: goneWorkspaceIDs,
             workspaces: try readWorkspaces(deletion: deletion, liveSessionAppPaths: readLiveSessionAppPaths(sessions)),
             packageFolders: try schedule == .weekly ? readPackageFolders(deletion: deletion) : [],
-            isBuildLockHeld: LockAcquisition.isHeldWithoutCreatingFile(LockTable(paths: paths).lock(for: .build)),
+            isPackageCacheInUse: packageCacheLocks().contains(where: LockAcquisition.isHeldWithoutCreatingFile),
             records: try readJobRecords(deletion: deletion) + readSessionRecords(sessions, deletion: deletion),
             stages: try StageFolders.read(paths: paths),
             sessionStages: try readSessionStages(sessions, stageDeletion: stageDeletion))
@@ -275,7 +275,8 @@ public struct GarbageCollector: Sendable {
         }
     }
 
-    /// Holds the workspace's job lock (or the build lock for the package wipe) for the whole deletion. A stage
+    /// Holds the workspace's job lock (or the build and package slot locks for the package wipe) for the whole
+    /// deletion. A stage
     /// action deletes in the stage root; everything else deletes in the mac-test root.
     private func performDeletion(
         _ action: PlannedAction, macTestDeletion: ConfinedDeletion, stageDeletion: ConfinedDeletion?
@@ -284,14 +285,14 @@ public struct GarbageCollector: Sendable {
             guard let deletion = action.root == .stage ? stageDeletion : macTestDeletion else {
                 return action.skipped(because: "could not delete: the stage root does not exist")
             }
-            var heldLock: HeldLock?
-            if let lock = lockToHold(for: action) {
+            var heldLocks: [HeldLock] = []
+            defer { heldLocks.forEach { $0.release() } }
+            for lock in locksToHold(for: action) {
                 guard let acquired = try LockAcquisition.tryAcquire(lock, holder: nil) else {
                     return action.skipped(because: "\(lock.name) is in use")
                 }
-                heldLock = acquired
+                heldLocks.append(acquired)
             }
-            defer { heldLock?.release() }
 
             beforeDeletion(action)
             try moveToTrash(action, using: deletion)
@@ -301,18 +302,23 @@ public struct GarbageCollector: Sendable {
         }
     }
 
-    private func lockToHold(for action: PlannedAction) -> NamedLock? {
+    private func locksToHold(for action: PlannedAction) -> [NamedLock] {
         switch action.rule {
         case .goneWorkspace, .staleWorkspace, .oldResults, .ciDerivedData, .lowDiskDerivedData:
             let workspaceID = action.path.split(separator: "/")[1]
-            return LockTable(paths: paths).workspaceLock(workspaceID: String(workspaceID))
+            return [LockTable(paths: paths).workspaceLock(workspaceID: String(workspaceID))]
         case .packagesWipe:
-            return LockTable(paths: paths).lock(for: .build)
+            return packageCacheLocks()
         case .stageOfRemovedWorkspace, .staleStage:
-            return LockTable(paths: paths).workspaceLock(workspaceID: action.path)
+            return [LockTable(paths: paths).workspaceLock(workspaceID: action.path)]
         case .oldRecords, .sessionStageOfEndedSession:
-            return nil
+            return []
         }
+    }
+
+    /// The locks under which a tool reads or writes the package caches.
+    private func packageCacheLocks() -> [NamedLock] {
+        ([Resource.build] + Resource.packageSlots).map { LockTable(paths: paths).lock(for: $0) }
     }
 
     private func moveToTrash(_ action: PlannedAction, using deletion: ConfinedDeletion) throws {

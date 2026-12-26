@@ -145,7 +145,8 @@ struct GarbageCollectionSnapshot {
     let workspaces: [WorkspaceSnapshot]
     /// Only taken for the weekly schedule.
     let packageFolders: [PackageFolderSnapshot]
-    let isBuildLockHeld: Bool
+    /// Whether the build lock or a package slot is held.
+    let isPackageCacheInUse: Bool
     let records: [RecordSnapshot]
     let stages: [StageSnapshot]
     let sessionStages: [SessionStageSnapshot]
@@ -239,8 +240,8 @@ struct GarbageCollectionPlanner {
 
     private mutating func planPackagesWipe() {
         for folder in snapshot.packageFolders {
-            if snapshot.isBuildLockHeld {
-                skip(.packagesWipe, folder.path, bytes: folder.bytes, "the build lock is held")
+            if snapshot.isPackageCacheInUse {
+                skip(.packagesWipe, folder.path, bytes: folder.bytes, "a build or a package test run is using the caches")
             } else {
                 delete(.packagesWipe, folder.path, bytes: folder.bytes, "weekly wipe of the package cache contents")
             }

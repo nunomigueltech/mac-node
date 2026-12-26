@@ -12,7 +12,7 @@ The Mac mini builds, tests and runs Apple apps for you; the VM cannot. You reach
 The Mac has one desktop, shared by every macOS UI test, every interactive session, every agent and CI. A full UI suite run while you are still changing code takes that desktop from everyone and tells you little.
 
 1. While you build, run only the tests for the part you just finished:
-   - `mac_test` with `kind: package` for Swift package code (`swift test`, macOS only). It uses the build slot, not the desktop. Run package tests on the VM instead when the repo supports it.
+   - `mac_test` with `kind: package` for Swift package code (`swift test`, macOS only). It compiles in the build slot and runs the tests in a package slot, not on the desktop. Run package tests on the VM instead when the repo supports it.
    - `mac_test` with `kind: ui` and `only` naming the UI tests for the screen or feature you changed, on macOS, and on `ios-sim` when the change touches iOS. iOS tests use a simulator slot, not the desktop.
    - `mac_test` with `kind: unit` and `only`, when the app has a unit test target.
 2. Do not run a whole `ui` kind while you are still changing code.
