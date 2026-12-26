@@ -155,9 +155,9 @@ extension Commands {
             // Asked from the innermost view out until one takes the drag, as AppKit does.
             for view in destinations(at: info.draggingLocation, in: window, for: pasteboard) {
                 let wanted = view === destination ? view.draggingUpdated(info) : view.draggingEntered(info)
-                // Only held keys limit the answer: SwiftUI's `.onDrag` offers a copy alone and its targets answer
-                // with a move, which the real app carries out.
-                operation = askedByKeys.isEmpty ? wanted : wanted.intersection(mask)
+                // Only keys that narrow the offer limit the answer: SwiftUI's `.onDrag` offers a copy alone and its
+                // targets answer with a move, which the real app carries out. Option does not narrow that offer.
+                operation = mask == offered ? wanted : wanted.intersection(mask)
                 if !operation.isEmpty {
                     next = view
                     break
