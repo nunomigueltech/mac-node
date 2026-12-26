@@ -91,10 +91,11 @@ struct DesktopPreparation: Sendable {
     /// `quitGraceSeconds`, then forces the rest. Never fails.
     func stopProcesses(inside directory: URL, keeping keptDirectories: [URL] = [], log: (String) -> Void) {
         let resolved = { (url: URL) in url.resolvingSymlinksInPath().path(percentEncoded: false) }
-        let kept = keptDirectories.flatMap { Self.chooseProcessesToStop(from: readProcesses(), insideDirectory: resolved($0)) }
-        let leftRunning = Self.chooseProcessesToStop(from: readProcesses(), insideDirectory: resolved(directory))
-            .filter { process in !kept.contains { $0.pid == process.pid } }
-        quitThenForce(leftRunning, from: directory, log: log)
+        quitThenForce(from: directory, log: log) {
+            let kept = keptDirectories.flatMap { Self.chooseProcessesToStop(from: readProcesses(), insideDirectory: resolved($0)) }
+            return Self.chooseProcessesToStop(from: readProcesses(), insideDirectory: resolved(directory))
+                .filter { process in !kept.contains { $0.pid == process.pid } }
+        }
     }
 
     /// Stops every process with a path inside `directory` in its launch arguments, such as a test process that
@@ -102,14 +103,17 @@ struct DesktopPreparation: Sendable {
     func stopProcesses(launchedWith directory: URL, log: (String) -> Void) {
         let path = directory.path(percentEncoded: false)
         let directoryPrefix = path.hasSuffix("/") ? path : path + "/"
-        let leftRunning = readProcesses().filter { process in
-            readLaunchArguments(process.pid).contains { $0.contains(directoryPrefix) }
+        quitThenForce(from: directory, log: log) {
+            readProcesses().filter { process in
+                readLaunchArguments(process.pid).contains { $0.contains(directoryPrefix) }
+            }
         }
-        quitThenForce(leftRunning, from: directory, log: log)
     }
 
-    /// Asks each to quit, waits up to `quitGraceSeconds`, then forces the rest.
-    private func quitThenForce(_ leftRunning: [RunningProcess], from directory: URL, log: (String) -> Void) {
+    /// Asks each process `findProcesses` returns to quit, waits up to `quitGraceSeconds`, then forces those it
+    /// still returns, so that a process that has since taken the id of one of them is left alone.
+    private func quitThenForce(from directory: URL, log: (String) -> Void, findProcesses: () -> [RunningProcess]) {
+        let leftRunning = findProcesses()
         guard !leftRunning.isEmpty else { return }
         leftRunning.forEach { requestQuit($0.pid) }
         var waitedSeconds: TimeInterval = 0
@@ -117,8 +121,9 @@ struct DesktopPreparation: Sendable {
             pause(Self.quitPollSeconds)
             waitedSeconds += Self.quitPollSeconds
         }
+        let stillMatching = Set(findProcesses().map(\.pid))
         for process in leftRunning {
-            if isProcessRunning(process.pid) { forceQuit(process.pid) }
+            if isProcessRunning(process.pid) && stillMatching.contains(process.pid) { forceQuit(process.pid) }
             log("Stopped \(process.name) (pid \(process.pid)), still running from \(directory.lastPathComponent)")
         }
     }

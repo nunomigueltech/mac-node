@@ -37,12 +37,12 @@ private func makeWorkspace(
 private func makeSnapshot(
     schedule: GarbageCollectionSchedule = .regular, freeBytes: Int = plentyOfFreeBytes,
     goneWorkspaceIDs: [String] = [], workspaces: [WorkspaceSnapshot] = [],
-    packageFolders: [PackageFolderSnapshot] = [], isBuildLockHeld: Bool = false, records: [RecordSnapshot] = [],
+    packageFolders: [PackageFolderSnapshot] = [], isPackageCacheInUse: Bool = false, records: [RecordSnapshot] = [],
     stages: [StageSnapshot] = [], sessionStages: [SessionStageSnapshot] = []
 ) -> GarbageCollectionSnapshot {
     GarbageCollectionSnapshot(
         now: now, schedule: schedule, freeBytes: freeBytes, goneWorkspaceIDs: goneWorkspaceIDs,
-        workspaces: workspaces, packageFolders: packageFolders, isBuildLockHeld: isBuildLockHeld, records: records,
+        workspaces: workspaces, packageFolders: packageFolders, isPackageCacheInUse: isPackageCacheInUse, records: records,
         stages: stages, sessionStages: sessionStages)
 }
 
@@ -279,8 +279,8 @@ private extension GarbageCollectionPlan {
         #expect(result.estimatedFreeBytesAfter == plentyOfFreeBytes + 500)
     }
 
-    @Test func weeklySkipsThePackagesWhenTheBuildLockIsHeld() {
-        let result = plan(makeSnapshot(schedule: .weekly, packageFolders: packageFolders, isBuildLockHeld: true))
+    @Test func weeklySkipsThePackagesWhileTheirCachesAreInUse() {
+        let result = plan(makeSnapshot(schedule: .weekly, packageFolders: packageFolders, isPackageCacheInUse: true))
 
         #expect(result.paths(.delete).isEmpty)
         #expect(result.paths(.skip, rule: .packagesWipe) == ["packages/xcode", "packages/swiftpm"])

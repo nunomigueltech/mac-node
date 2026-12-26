@@ -21,9 +21,7 @@ private struct TestDestination {
     var simulatorCopy: PooledSimulator?
 }
 
-private let xunitFileNames = ["xunit.xml", "xunit-swift-testing.xml"]
 private let xctestrunClockSkewAllowanceSeconds: TimeInterval = 2
-private let packageTestTimeoutSeconds: TimeInterval = 600
 
 // MARK: - Clean
 
@@ -102,7 +100,7 @@ extension JobExecution {
 extension JobExecution {
     /// Runs `body` while holding the build lock, with the build temp folder, which is emptied before the lock is
     /// released.
-    private func holdingBuildLock<Result>(_ body: () throws -> Result) throws -> Result {
+    func holdingBuildLock<Result>(_ body: () throws -> Result) throws -> Result {
         let buildLock = try acquireLock([locks.lock(for: .build)])
         defer { buildLock.release() }
         claimTemporaryFolder(.build)
@@ -135,80 +133,6 @@ extension JobExecution {
             } ?? []
         let message = buildErrors.isEmpty ? "Build failed" : "Build failed: \(buildErrors.count) error(s)"
         return JobVerdict(outcome: .buildFailed, message: message, summary: ResultSummary(buildErrors: buildErrors))
-    }
-}
-
-// MARK: - Package tests
-
-extension JobExecution {
-    /// Compiles under the build lock and runs the tests under a package slot, so that other jobs can build
-    /// meanwhile.
-    func runPackageTests(in packageDirectory: URL) throws -> JobVerdict {
-        try ProjectDetection.requirePackageManifest(in: packageDirectory)
-        let scratchDirectory = layout.derivedDataDirectory.appending(path: "SwiftPM", directoryHint: .isDirectory)
-        stopLeftoverPackageTests(in: scratchDirectory)
-        try buildPackageTests(in: packageDirectory, scratchDirectory: scratchDirectory)
-        return try holdingPackageSlot {
-            defer { stopLeftoverPackageTests(in: scratchDirectory) }
-            return try runBuiltPackageTests(in: packageDirectory, scratchDirectory: scratchDirectory)
-        }
-    }
-
-    /// `swift test` leaves its test processes running when it is killed. The job holds the workspace lock, so
-    /// whatever runs from its scratch folder is left over.
-    private func stopLeftoverPackageTests(in scratchDirectory: URL) {
-        desktop.stopProcesses(launchedWith: scratchDirectory, log: log)
-    }
-
-    private func buildPackageTests(in packageDirectory: URL, scratchDirectory: URL) throws {
-        try holdingBuildLock {
-            try setState(.building, "Building package tests")
-
-            let arguments = XcodebuildInvocation.swiftBuildTests(
-                packageDirectory: packageDirectory, scratchDirectory: scratchDirectory,
-                cacheDirectory: paths.swiftPMCacheDirectory)
-            guard try runLogged(XcodebuildInvocation.xcrunPath, arguments, in: packageDirectory) == 0 else {
-                throw JobVerdict(outcome: .buildFailed, message: "The package did not build")
-            }
-        }
-    }
-
-    private func holdingPackageSlot<Result>(_ body: () throws -> Result) throws -> Result {
-        let slot = try acquireLock(Resource.packageSlots.map { locks.lock(for: $0) })
-        defer { slot.release() }
-        return try body()
-    }
-
-    private func runBuiltPackageTests(in packageDirectory: URL, scratchDirectory: URL) throws -> JobVerdict {
-        try setState(.testing, "Running package tests")
-
-        let arguments = XcodebuildInvocation.swiftTest(
-            packageDirectory: packageDirectory,
-            scratchDirectory: scratchDirectory,
-            cacheDirectory: paths.swiftPMCacheDirectory,
-            xunitOutput: resultsDirectory.appending(path: "xunit.xml"),
-            includePerformance: request.includePerformance
-        )
-        let exitStatus: Int32
-        do {
-            exitStatus = try runLogged(
-                XcodebuildInvocation.xcrunPath, arguments, in: packageDirectory,
-                timeoutSeconds: packageTestTimeoutSeconds)
-        } catch ProcessRunnerError.timedOut {
-            let minutes = Int(packageTestTimeoutSeconds / 60)
-            return JobVerdict(outcome: .testsFailed, message: "Package tests were stopped after \(minutes) minutes")
-        }
-
-        let documents = try xunitFileNames
-            .map { resultsDirectory.appending(path: $0) }
-            .filter { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
-            .map { try Data(contentsOf: $0) }
-        guard !documents.isEmpty else {
-            return JobVerdict(outcome: .error, message: "swift test produced no results")
-        }
-        let xunit = try ResultParsing.xunitSummary(from: documents)
-        let summary = ResultSummary(counts: xunit.counts, failures: xunit.failures)
-        return makeTestVerdict(exitStatus: exitStatus, summary: summary)
     }
 }
 
