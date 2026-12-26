@@ -214,6 +214,9 @@ export type UiAction =
 export interface UiResult {
   session_id: string;
   action: UiAction;
+  /** A live app started again: whether it has the data it had before. */
+  data?: "kept" | "new";
+  note?: string;
   screenshot?: Screenshot;
   [resultField: string]: unknown;
 }
