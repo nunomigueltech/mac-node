@@ -32,6 +32,8 @@ A UI test that runs longer than its time limit (300 s by default) fails by name;
 4. `mac_job` shows one job's state and, with `include_log: true`, the new log lines. Use it when you want the log, not to wait.
 5. `mac_cancel` stops a job you no longer need. `mac_status` shows who holds the Mac's resources and how long the queue is.
 
+A test process that holds more than 4 GB of memory is stopped and the job ends `tests_failed`, with a message naming the process and, if known, the test. It is your test or app that did it: find the runaway allocation or hang before you run it again.
+
 A job waits up to 60 minutes for the Mac's resources; the Mac is shared with CI and other agents. A CI job counts as submitted 15 minutes earlier than it was.
 
 ## When the Mac is busy, wait for it yourself
@@ -54,7 +56,7 @@ When the Mac is draining, a new job or session fails with exit 75. Wait several 
 
 ## A step for the owner at the Mac is not a failure
 
-If a macOS UI tool or run fails saying `macui` lacks Accessibility or Screen Recording, or that a system dialog is on the desktop and someone at the Mac must answer it, the fix is a step only the owner can do at the Mac. It is not a bug and not a test failure.
+If a macOS UI tool or run fails saying `macui` lacks Accessibility or Screen Recording, or that a system dialog is on the desktop and someone at the Mac must answer it, or that the out-of-memory window is open and the owner must close it, the fix is a step only the owner can do at the Mac. It is not a bug and not a test failure.
 
 A macOS session uses the XCTest driver by default, which needs no grants. Only a session started with `driver` `macui` needs `macui`'s Accessibility and Screen Recording grants, which the owner gives again after every mac-node upgrade; macOS's screen-capture alert for `macui` returns about monthly. If a session start or action fails with the XCTest-driver message, call `ui_session_end` and start a new session with `driver` `macui`.
 

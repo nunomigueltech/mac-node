@@ -105,6 +105,8 @@ public struct WorkspaceLayout: Sendable {
     public var sourceDirectory: URL { directory.appending(path: "src", directoryHint: .isDirectory) }
     public var derivedDataDirectory: URL { directory.appending(path: "DerivedData", directoryHint: .isDirectory) }
     public var resultsDirectory: URL { directory.appending(path: "results", directoryHint: .isDirectory) }
+    /// SwiftPM's `--scratch-path` for package jobs, under `derivedDataDirectory`.
+    var packageScratchDirectory: URL { derivedDataDirectory.appending(path: "SwiftPM", directoryHint: .isDirectory) }
     public var metaFile: URL { directory.appending(path: "meta.json") }
 
     public func resultsDirectory(for job: JobID) -> URL {

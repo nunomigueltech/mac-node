@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 import UICore
@@ -93,7 +94,7 @@ import UICore
 
     @Test func failsNamingTheSystemDialogAndWhoMustAnswerIt() {
         let desktop = FakeDesktop(eventLog: EventLog())
-        desktop.setSystemDialogs([Frame(x: 100, y: 200, width: 400, height: 300)])
+        desktop.setSystemDialogs([makePrivacyDialog()])
 
         #expect(throws: CommandLineError.internalFailure(
             "A system dialog (UserNotificationCenter) is on builder's desktop at 100,200 400x300; someone at the Mac must answer it (for macui's screen-capture alert: Allow). Nothing was clicked.")) { try desktop.preparation.requireNoSystemDialog() }
@@ -101,6 +102,73 @@ import UICore
 
     @Test func passesWhenNoSystemDialogIsOnScreen() throws {
         try FakeDesktop(eventLog: EventLog()).preparation.requireNoSystemDialog()
+    }
+
+    @Test func matchesTheOutOfMemoryWindowAndNoOtherLoginwindowWindow() {
+        let window = { (owner: String, layer: Int, width: Int, height: Int) -> [String: Any] in
+            [
+                kCGWindowOwnerName as String: owner, kCGWindowLayer as String: layer,
+                kCGWindowBounds as String: CGRect(x: 299, y: 408, width: width, height: height).dictionaryRepresentation,
+            ]
+        }
+
+        let dialogs = DesktopPreparation.chooseSystemDialogs(from: [
+            window("loginwindow", 8, 500, 500), window("loginwindow", 8, 64, 64), window("Finder", 8, 392, 458),
+            window("loginwindow", 8, 392, 458), window("loginwindow", 0, 390, 460),
+        ])
+
+        #expect(dialogs.map(\.frame) == [
+            Frame(x: 299, y: 408, width: 392, height: 458), Frame(x: 299, y: 408, width: 390, height: 460),
+        ])
+    }
+
+    @Test func failsNamingTheOutOfMemoryWindowAndThatTheOwnerMustCloseIt() {
+        let desktop = FakeDesktop(eventLog: EventLog())
+        desktop.setSystemDialogs([SystemDialog(ownerName: "loginwindow", frame: Frame(x: 299, y: 408, width: 392, height: 458))])
+
+        #expect(throws: CommandLineError.internalFailure(
+            "A loginwindow dialog, normally the out-of-memory window \"Force Quit Applications\", is on builder's desktop at 299,408 392x458; the owner must close it at the Mac. Nothing was clicked.")) {
+            try desktop.preparation.requireNoSystemDialog()
+        }
+    }
+
+    // MARK: stopping processes
+
+    private let hung = RunningProcess(name: "helper", pid: 86249, executablePath: "/scratch/helper", startedAt: 1)
+
+    private func stop(_ desktop: DesktopPreparation) -> [String] {
+        var logged: [String] = []
+        desktop.stopProcesses(inside: URL(filePath: "/scratch")) { logged.append($0) }
+        return logged
+    }
+
+    @Test func killsAProcessThatDoesNotQuitAndSaysItStopped() {
+        let events = EventLog()
+        let desktop = FakeDesktop(eventLog: events)
+        desktop.setProcesses([hung], unquittablePIDs: [86249])
+
+        #expect(stop(desktop.preparation) == ["Stopped helper (pid 86249), still running from scratch"])
+        #expect(events.events.contains("force 86249"))
+    }
+
+    @Test func saysWhenAProcessCouldNotBeStopped() {
+        let desktop = FakeDesktop(eventLog: EventLog())
+        desktop.setProcesses([hung], unquittablePIDs: [86249])
+        desktop.setUnkillablePIDs([86249])
+
+        #expect(stop(desktop.preparation) == ["Could not stop helper (pid 86249), still running from scratch"])
+    }
+
+    @Test func leavesAProcessThatTookTheIdOfOneAskedToQuit() {
+        let events = EventLog()
+        let desktop = FakeDesktop(eventLog: events)
+        desktop.setProcesses([hung], unquittablePIDs: [86249])
+        let later = RunningProcess(name: "helper", pid: 86249, executablePath: "/scratch/helper", startedAt: 2)
+        desktop.setQuitObserver { [desktop] _ in desktop.setProcesses([later], unquittablePIDs: [86249]) }
+
+        _ = stop(desktop.preparation)
+
+        #expect(!events.events.contains("force 86249"))
     }
 
     // MARK: doctor
@@ -113,7 +181,7 @@ import UICore
     }
 
     @Test func doctorWarnsAboutVisibleAppsAndAboutASystemDialogSeparately() {
-        let dialog = Frame(x: 0, y: 0, width: 10, height: 10)
+        let dialog = SystemDialog(ownerName: "UserNotificationCenter", frame: Frame(x: 0, y: 0, width: 10, height: 10))
 
         let problems = DoctorEvaluation.evaluateDesktop(apps: [terminal, settings], systemDialogs: [dialog])
 

@@ -634,7 +634,7 @@ struct MacUIActionTests {
     @Test(arguments: [["launch"], ["reset"]])
     func relaunchFailsWithoutLaunchingWhileASystemDialogIsOnScreen(action: [String]) throws {
         let scenario = try UIScenario(target: .mac)
-        scenario.environment.desktop.setSystemDialogs([Frame(x: 100, y: 200, width: 400, height: 300)])
+        scenario.environment.desktop.setSystemDialogs([makePrivacyDialog()])
 
         let error = scenario.uiFailure(action[0], Array(action.dropFirst()))
 

@@ -77,6 +77,7 @@ Job runners and session keepers are started from the SSH session as their own se
 - A UI session waits for its resource in the same line as the jobs (in the same order), in the state `waiting`, with a message naming its place. The session keeps its place while a client polls it (`mac_wait` does that, and so does any `ui` or `session` call), and gives it up with `start_failed` after 120 s without a poll or 3600 s in total. The idle and 20-minute limits start when it gets the resource.
 - While the Mac is draining (`mac-test drain`), `submit` and `session-start` exit 75. Jobs and sessions that already exist keep running.
 - Job outcomes and `mac-test` exit codes: `passed` 0, `tests_failed` 1, `build_failed` 2, `lock_timeout` 3, `cancelled` 5, `error` 70. Exit 4 is the client's own "Mac unreachable", and 6 its "job still running" (`mac-test wait --timeout`).
+- A test process that holds more than 4 GB of memory is stopped and its job ends `tests_failed`; `reap` stops test processes that a killed job left behind ([Memory limit](docs/mac-run.md#memory-limit)). UI jobs and macOS sessions fail at once while macOS's out-of-memory window is open, until the owner closes it.
 
 ### A UI session
 

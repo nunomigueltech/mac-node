@@ -8,8 +8,7 @@ extension JobExecution {
     /// meanwhile.
     func runPackageTests(in packageDirectory: URL) throws -> JobVerdict {
         try ProjectDetection.requirePackageManifest(in: packageDirectory)
-        let scratchDirectory = layout.derivedDataDirectory.appending(path: "SwiftPM", directoryHint: .isDirectory)
-        stopLeftoverPackageTests(in: scratchDirectory)
+        let scratchDirectory = layout.packageScratchDirectory
         try buildPackageTests(in: packageDirectory, scratchDirectory: scratchDirectory)
 
         let slot = try acquireLock(Resource.packageSlots.map { locks.lock(for: $0) })
@@ -17,14 +16,14 @@ extension JobExecution {
         claimTemporaryFolder(slot.lock == locks.lock(for: .packageSlot1) ? .packageSlot1 : .packageSlot2)
         defer { releaseTemporaryFolder() }
         // Runs before the folder is emptied and the slot is released.
-        defer { stopLeftoverPackageTests(in: scratchDirectory) }
+        defer { stopLeftoverPackageTests() }
         return try runBuiltPackageTests(in: packageDirectory, scratchDirectory: scratchDirectory)
     }
 
     /// `swift test` leaves its test processes running when it is killed. The job holds the workspace lock, so
     /// whatever runs from its scratch folder is left over.
-    private func stopLeftoverPackageTests(in scratchDirectory: URL) {
-        desktop.stopProcesses(launchedWith: scratchDirectory, log: log)
+    func stopLeftoverPackageTests() {
+        desktop.stopProcesses(launchedWith: layout.packageScratchDirectory, log: log)
     }
 
     private func buildPackageTests(in packageDirectory: URL, scratchDirectory: URL) throws {
@@ -54,7 +53,8 @@ extension JobExecution {
         do {
             exitStatus = try runLogged(
                 XcodebuildInvocation.xcrunPath, arguments, in: packageDirectory,
-                timeoutSeconds: packageTestTimeoutSeconds)
+                timeoutSeconds: packageTestTimeoutSeconds,
+                memoryGuard: makeTestMemoryGuard(watching: [scratchDirectory]))
         } catch ProcessRunnerError.timedOut {
             let minutes = Int(packageTestTimeoutSeconds / 60)
             return JobVerdict(outcome: .testsFailed, message: "Package tests were stopped after \(minutes) minutes")
@@ -74,5 +74,43 @@ extension JobExecution {
             return JobVerdict(outcome: .error, message: "swift test ran no tests", summary: summary)
         }
         return makeTestVerdict(exitStatus: exitStatus, summary: summary)
+    }
+}
+
+// MARK: - Orphans
+
+extension MacRun {
+    /// Stops the package test processes of each workspace that no job holds: what a job left whose runner was
+    /// killed or died.
+    func stopOrphanedPackageTests() {
+        let workspacesPrefix = paths.workspacesDirectory.path(percentEncoded: false)
+        let arguments = desktop.readProcesses().flatMap { desktop.readLaunchArguments($0.pid) }
+        let namedWorkspaces = Set(arguments.compactMap { argument -> String? in
+            guard let prefix = argument.range(of: workspacesPrefix) else { return nil }
+            return String(argument[prefix.upperBound...].prefix { $0 != "/" })
+        })
+        for workspaceID in namedWorkspaces.sorted().compactMap({ WorkspaceID(validating: $0) }) {
+            stopOrphanedPackageTests(inWorkspace: workspaceID)
+        }
+    }
+
+    /// Leaves a held workspace alone, and holds its lock while its processes are stopped. A failure is reported
+    /// on standard error.
+    func stopOrphanedPackageTests(inWorkspace workspaceID: WorkspaceID) {
+        do {
+            let layout = workspaceStore.layout(for: workspaceID)
+            var workspaceLock: HeldLock?
+            // Taking the lock of a deleted workspace would create its folder again, and no job can hold it.
+            if FileManager.default.fileExists(atPath: layout.directory.path(percentEncoded: false)) {
+                let lock = LockTable(paths: paths).workspaceLock(workspaceID: workspaceID.rawValue)
+                workspaceLock = try LockAcquisition.tryAcquire(lock, holder: nil)
+                if workspaceLock == nil { return }
+            }
+            defer { workspaceLock?.release() }
+            desktop.stopProcesses(launchedWith: layout.packageScratchDirectory) { reportOnStandardError("mac-run: \($0)") }
+        } catch {
+            reportOnStandardError(
+                "mac-run: cannot stop leftover package tests of \(workspaceID.rawValue): \(describeForUser(error))")
+        }
     }
 }
