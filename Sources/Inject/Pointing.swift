@@ -39,7 +39,7 @@ extension Commands {
         view?.mouseMoved(with: VirtualMouse.event(.mouseMoved, point, window))
     }
 
-    private static func screenPoint(of windowPoint: Point) -> NSPoint {
+    static func screenPoint(of windowPoint: Point) -> NSPoint {
         let canvas = Picture.canvas
         return NSPoint(x: canvas.minX + windowPoint.x, y: canvas.maxY - windowPoint.y)
     }
@@ -48,14 +48,7 @@ extension Commands {
 
     /// With a path, that menu of the menu bar; else the open menu, or the bar's titles when none is open.
     static func listMenu(_ path: [String]) throws -> [MenuEntry] {
-        var menu = path.isEmpty ? capturedMenu ?? NSApp.mainMenu : NSApp.mainMenu
-        for title in path {
-            let item = try findItem(title, in: menu).item
-            guard let submenu = item.submenu else { throw MacUIError.invalidInput("\(title) has no submenu") }
-            server.refresh(submenu)
-            menu = submenu
-        }
-        guard let menu else { throw MacUIError.invalidInput("The app has no menu bar") }
+        let menu = try path.isEmpty ? capturedMenu ?? findMenu(path) : findMenu(path)
         if menu !== NSApp.mainMenu { server.refresh(menu) }
         return menu.items.filter { !$0.isSeparatorItem && !$0.isHidden }.map { item in
             MenuEntry(
@@ -71,10 +64,12 @@ extension Commands {
         "\u{F72C}": "⇞", "\u{F72D}": "⇟",
     ]
 
-    private static func shortcut(of item: NSMenuItem) -> String? {
-        let key = item.keyEquivalent
-        guard !key.isEmpty else { return nil }
-        let modifiers = item.keyEquivalentModifierMask
+    static func shortcut(of item: NSMenuItem) -> String? {
+        item.keyEquivalent.isEmpty ? nil : shortcut(key: item.keyEquivalent, modifiers: item.keyEquivalentModifierMask)
+    }
+
+    /// The keys as a menu shows them, for example "⇧⌘F".
+    static func shortcut(key: String, modifiers: NSEvent.ModifierFlags) -> String {
         // An upper-case key equivalent means shift, without the mask saying so.
         let isShifted = modifiers.contains(.shift) || key != key.lowercased()
         let symbols = (modifiers.contains(.control) ? "⌃" : "") + (modifiers.contains(.option) ? "⌥" : "")

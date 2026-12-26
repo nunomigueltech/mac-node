@@ -19,7 +19,16 @@ enum Commands {
             done()
             return
         }
+        blockedDialogs = []
         func answer(_ response: DriverResponse) {
+            var response = response
+            // At the start no request has asked the app anything, so a blocked dialog fails nothing.
+            if request.command != .hello, response.exitCode == 0, let title = blockedDialogs.first {
+                let named = title.isEmpty ? "" : ": \(title.debugDescription)"
+                response = DriverResponse(
+                    id: request.id,
+                    error: MacUIError.invalidInput("The app asked something in a dialog that a live session cannot show\(named)"))
+            }
             server.reply(response)
             done()
         }
@@ -74,8 +83,7 @@ enum Commands {
                     try press(query)
                     answerWhenQuiet(ok)
                 case .click(let windowPoint):
-                    let canvas = Picture.canvas
-                    try press(at: NSPoint(x: canvas.minX + windowPoint.x, y: canvas.maxY - windowPoint.y))
+                    try press(at: screenPoint(of: windowPoint))
                     answerWhenQuiet(ok)
                 case .type:
                     type(request.text ?? "") { answerWhenQuiet(ok) }
@@ -116,7 +124,17 @@ enum Commands {
     static func findElement(_ query: ElementQuery) throws -> (element: Elements.Element, node: AccessibilityNode, isStandIn: Bool) {
         let elements = Elements.read()
         let nodes = elements.roots.flatMap { $0.flattened() }
-        let index = try query.indexOfSingleMatch(in: nodes)
+        // An open menu lies over the windows, so its items are meant first; it is the last root.
+        let menuNodes = capturedMenu == nil ? [] : elements.roots.last?.flattened() ?? []
+        let isInMenu = menuNodes.contains { node in
+            switch query {
+            case .identifier(let identifier): node.identifier == identifier
+            case .label(let label): node.label == label
+            }
+        }
+        let index = try isInMenu
+            ? nodes.count - menuNodes.count + query.indexOfSingleMatch(in: menuNodes)
+            : query.indexOfSingleMatch(in: nodes)
         let element = elements.elements[index]
         return (element, nodes[index], elements.standInSegments.contains(ObjectIdentifier(element.object)))
     }
@@ -252,6 +270,7 @@ enum Commands {
         if flags.contains(.command) || flags.contains(.control) {
             // A real key equivalent validates the menu first; a background app's menus can be stale.
             for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] { server.refresh(menu) }
+            try checkRunsNoService(characters, flags)
         }
         server.key(characters, code: key.macKeyCode, modifiers: flags)
     }
@@ -264,11 +283,26 @@ enum Commands {
         }
     }
 
+    /// A service is another process, and its key equivalent would run it without its menu item being chosen.
+    private static func checkRunsNoService(_ characters: String, _ flags: NSEvent.ModifierFlags) throws {
+        guard let servicesMenu = NSApp.servicesMenu else { return }
+        server.refresh(servicesMenu)
+        let chord = shortcut(key: characters, modifiers: flags)
+        func items(of menu: NSMenu) -> [NSMenuItem] {
+            menu.items.flatMap { [$0] + ($0.submenu.map(items) ?? []) }
+        }
+        if let item = items(of: servicesMenu).first(where: { shortcut(of: $0) == chord }) { try checkStaysHidden(item) }
+    }
+
     // MARK: menus
 
     /// Told by action and by the system's Services menu, never by title, which is translated.
     static func isAvailable(_ item: NSMenuItem) -> Bool {
-        if let servicesMenu = NSApp.servicesMenu, item.menu === servicesMenu { return false }
+        var menu = item.menu
+        while let here = menu {
+            if here === NSApp.servicesMenu { return false }
+            menu = here.supermenu
+        }
         guard let action = item.action.map(NSStringFromSelector) else { return true }
         return !desktopChangingActions.contains(action) && !otherProcessActions.contains(action)
     }
@@ -280,8 +314,7 @@ enum Commands {
         throw MacUIError.refused("\(item.title.debugDescription) is not available in a live session")
     }
 
-    static func findItem(_ title: String, in menu: NSMenu?) throws -> (item: NSMenuItem, index: Int) {
-        guard let menu else { throw MacUIError.invalidInput("The app has no menu bar") }
+    static func findItem(_ title: String, in menu: NSMenu) throws -> (item: NSMenuItem, index: Int) {
         guard let index = menu.items.firstIndex(where: { $0.title == title || $0.submenu?.title == title }) else {
             let titles = menu.items.filter { !$0.isSeparatorItem && !$0.isHidden }.map { $0.submenu?.title ?? $0.title }
             throw MacUIError.invalidInput("No menu item \(title.debugDescription) among: \(titles.joined(separator: ", "))")
@@ -289,21 +322,27 @@ enum Commands {
         return (menu.items[index], index)
     }
 
-    private static func choose(_ path: [String]) throws {
-        var menu = NSApp.mainMenu
-        for (depth, title) in path.enumerated() {
-            guard let here = menu else { throw MacUIError.invalidInput("\(path[depth - 1]) has no submenu") }
-            if depth > 0 { server.refresh(here) }
-            let (item, index) = try findItem(title, in: here)
-            if depth == path.count - 1 {
-                guard item.submenu == nil else { throw MacUIError.invalidInput("\(title) is a submenu; name an item in it") }
-                guard item.isEnabled else { throw MacUIError.invalidInput("Menu item \(title.debugDescription) is disabled") }
-                try checkStaysHidden(item)
-                capturedMenu = nil
-                here.performActionForItem(at: index)
-                return
+    /// The menu that `path` leads to in the menu bar, brought up to date; with an empty path, the menu bar.
+    static func findMenu(_ path: some Sequence<String>) throws -> NSMenu {
+        guard var menu = NSApp.mainMenu else { throw MacUIError.invalidInput("The app has no menu bar") }
+        for title in path {
+            guard let submenu = try findItem(title, in: menu).item.submenu else {
+                throw MacUIError.invalidInput("\(title) has no submenu")
             }
-            menu = item.submenu
+            server.refresh(submenu)
+            menu = submenu
         }
+        return menu
+    }
+
+    private static func choose(_ path: [String]) throws {
+        guard let title = path.last else { return }
+        let menu = try findMenu(path.dropLast())
+        let (item, index) = try findItem(title, in: menu)
+        guard item.submenu == nil else { throw MacUIError.invalidInput("\(title) is a submenu; name an item in it") }
+        guard item.isEnabled else { throw MacUIError.invalidInput("Menu item \(title.debugDescription) is disabled") }
+        try checkStaysHidden(item)
+        capturedMenu = nil
+        menu.performActionForItem(at: index)
     }
 }

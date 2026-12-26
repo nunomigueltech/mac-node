@@ -173,16 +173,28 @@ func fakeClipboard() {
     method_setImplementation(method, imp_implementationWithBlock(block))
 }
 
+/// The titles (empty when unknown) of the panels, sheets, alerts and modal windows blocked since the last request
+/// began: the app asked something that nobody can answer.
+nonisolated(unsafe) var blockedDialogs: [String] = []
+
+private func noteBlockedDialog(_ what: String, _ dialog: AnyObject?) {
+    say("BLOCKED \(what)")
+    let title = MainActor.assumeIsolated {
+        (dialog as? NSAlert)?.messageText ?? (dialog as? NSSavePanel)?.title ?? (dialog as? NSWindow)?.title
+    }
+    blockedDialogs.append(title ?? "")
+}
+
 /// Panels, alerts, printing and links would put something on the real desktop.
 @MainActor
 func blockExits() {
     func blocked(_ what: String) { say("BLOCKED \(what)") }
     for cls in [NSAlert.self, NSSavePanel.self, NSOpenPanel.self] as [AnyClass] {
-        replace(cls, "runModal", { (_: AnyObject) -> Int in blocked("runModal"); return 0 } as @convention(block) (AnyObject) -> Int)
-        replace(cls, "beginSheetModalForWindow:completionHandler:", { (_: AnyObject, _: AnyObject?, _: AnyObject?) in blocked("panel sheet") } as @convention(block) (AnyObject, AnyObject?, AnyObject?) -> Void)
-        replace(cls, "beginWithCompletionHandler:", { (_: AnyObject, _: AnyObject?) in blocked("panel begin") } as @convention(block) (AnyObject, AnyObject?) -> Void)
+        replace(cls, "runModal", { (dialog: AnyObject) -> Int in noteBlockedDialog("runModal", dialog); return 0 } as @convention(block) (AnyObject) -> Int)
+        replace(cls, "beginSheetModalForWindow:completionHandler:", { (dialog: AnyObject, _: AnyObject?, _: AnyObject?) in noteBlockedDialog("panel sheet", dialog) } as @convention(block) (AnyObject, AnyObject?, AnyObject?) -> Void)
+        replace(cls, "beginWithCompletionHandler:", { (dialog: AnyObject, _: AnyObject?) in noteBlockedDialog("panel begin", dialog) } as @convention(block) (AnyObject, AnyObject?) -> Void)
     }
-    replace(NSApplication.self, "runModalForWindow:", { (_: AnyObject, _: AnyObject?) -> Int in blocked("runModalForWindow"); return -1001 } as @convention(block) (AnyObject, AnyObject?) -> Int)
+    replace(NSApplication.self, "runModalForWindow:", { (_: AnyObject, window: AnyObject?) -> Int in noteBlockedDialog("runModalForWindow", window); return -1001 } as @convention(block) (AnyObject, AnyObject?) -> Int)
     replace(NSPrintOperation.self, "runOperation", { (_: AnyObject) -> Bool in blocked("print"); return false } as @convention(block) (AnyObject) -> Bool)
     blockOtherProcesses()
     blockDesktopChanges()
