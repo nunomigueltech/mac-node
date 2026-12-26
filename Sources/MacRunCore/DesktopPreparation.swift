@@ -16,10 +16,18 @@ struct DesktopApp: Equatable, Sendable {
 }
 
 /// A process as the system lists it, read fresh each time. `executablePath` has its symlinks resolved.
-struct RunningProcess: Equatable, Sendable {
+struct RunningProcess: Hashable, Sendable {
     let name: String
     let pid: Int32
     let executablePath: String
+    /// Microseconds since 1970, which with `pid` tells a process from a later one that got its id.
+    var startedAt: UInt64 = 0
+}
+
+/// A window on the desktop that only a person may answer or close.
+struct SystemDialog: Equatable, Sendable {
+    let ownerName: String
+    let frame: Frame
 }
 
 /// Clears builder's desktop for a macOS UI run: the other regular apps are hidden, never quit, and the app
@@ -28,13 +36,17 @@ struct RunningProcess: Equatable, Sendable {
 struct DesktopPreparation: Sendable {
     static let hideSettleSeconds: TimeInterval = 1
     static let finderBundleID = "com.apple.finder"
-    static let systemDialogOwnerName = "UserNotificationCenter"
+    static let privacyDialogOwnerName = "UserNotificationCenter"
+    /// loginwindow draws the out-of-memory window "Force Quit Applications" on the modal panel level.
+    static let outOfMemoryDialogOwnerName = "loginwindow"
+    static let modalPanelWindowLayer = 8
     static let quitGraceSeconds: TimeInterval = 5
     static let quitPollSeconds: TimeInterval = 0.1
+    static let forceStopSeconds: TimeInterval = 5
     static let minimumWindowSide: CGFloat = 100
 
     var readApps: @Sendable () -> [DesktopApp]
-    var readSystemDialogs: @Sendable () -> [Frame]
+    var readSystemDialogs: @Sendable () -> [SystemDialog]
     /// Whether the process owns a normal window that is on screen now, read from the window list, which needs
     /// no permission.
     var hasOnScreenWindow: @Sendable (Int32) -> Bool
@@ -53,14 +65,17 @@ struct DesktopPreparation: Sendable {
     var forceQuit: @Sendable (Int32) -> Void
     /// Asks the system, because `NSRunningApplication.isTerminated` only updates through the main run loop.
     var isProcessRunning: @Sendable (Int32) -> Bool
+    /// The physical memory the process holds, compressed memory included; nil when it cannot be read.
+    var readFootprintBytes: @Sendable (Int32) -> UInt64?
 
-    /// Fails when a system dialog is on screen: it swallows clicks meant for the app, and mac-node must not
-    /// answer it. Never clicks or dismisses anything.
+    /// Fails when a system dialog or the out-of-memory window is on screen: it swallows clicks meant for the
+    /// app, and mac-node must not answer it. Never clicks or dismisses anything.
     func requireNoSystemDialog() throws {
         guard let dialog = readSystemDialogs().first else { return }
-        throw CommandLineError.internalFailure(
-            Self.describeSystemDialog(dialog)
-                + "; someone at the Mac must answer it (for macui's screen-capture alert: Allow). Nothing was clicked.")
+        let requiredStep = dialog.ownerName == Self.outOfMemoryDialogOwnerName
+            ? "the owner must close it at the Mac"
+            : "someone at the Mac must answer it (for macui's screen-capture alert: Allow)"
+        throw CommandLineError.internalFailure("\(Self.describeSystemDialog(dialog)); \(requiredStep). Nothing was clicked.")
     }
 
     /// Hides every visible regular app except the one with `bundleID`, and says what stayed visible.
@@ -101,8 +116,7 @@ struct DesktopPreparation: Sendable {
     /// Stops every process with a path inside `directory` in its launch arguments, such as a test process that
     /// runs from Xcode and loads a bundle there. Signals those processes only, not their children. Never fails.
     func stopProcesses(launchedWith directory: URL, log: (String) -> Void) {
-        let path = directory.path(percentEncoded: false)
-        let directoryPrefix = path.hasSuffix("/") ? path : path + "/"
+        let directoryPrefix = Self.directoryPrefix(directory)
         quitThenForce(from: directory, log: log) {
             readProcesses().filter { process in
                 readLaunchArguments(process.pid).contains { $0.contains(directoryPrefix) }
@@ -110,22 +124,57 @@ struct DesktopPreparation: Sendable {
         }
     }
 
-    /// Asks each process `findProcesses` returns to quit, waits up to `quitGraceSeconds`, then forces those it
+    /// Asks each process `findProcesses` returns to quit, waits up to `quitGraceSeconds`, then kills those it
     /// still returns, so that a process that has since taken the id of one of them is left alone.
     private func quitThenForce(from directory: URL, log: (String) -> Void, findProcesses: () -> [RunningProcess]) {
         let leftRunning = findProcesses()
         guard !leftRunning.isEmpty else { return }
         leftRunning.forEach { requestQuit($0.pid) }
+        waitWhile(Self.quitGraceSeconds) { leftRunning.contains { isProcessRunning($0.pid) } }
+        let survivors = Set(forceStop(leftRunning, findProcesses: findProcesses))
+        for process in leftRunning {
+            let outcome = survivors.contains(process) ? "Could not stop" : "Stopped"
+            log("\(outcome) \(process.name) (pid \(process.pid)), still running from \(directory.lastPathComponent)")
+        }
+    }
+
+    /// Kills with SIGKILL, which no process can refuse, those of `processes` that `findProcesses` still returns,
+    /// and waits up to `forceStopSeconds` for them to go. Returns the ones still running.
+    func forceStop(_ processes: [RunningProcess], findProcesses: () -> [RunningProcess]) -> [RunningProcess] {
+        func findSurvivors() -> [RunningProcess] {
+            let found = Set(findProcesses())
+            return processes.filter { found.contains($0) && isProcessRunning($0.pid) }
+        }
+        var survivors = findSurvivors()
+        survivors.forEach { forceQuit($0.pid) }
+        waitWhile(Self.forceStopSeconds) {
+            survivors = findSurvivors()
+            return !survivors.isEmpty
+        }
+        return survivors
+    }
+
+    private func waitWhile(_ limitSeconds: TimeInterval, _ isStillWaiting: () -> Bool) {
         var waitedSeconds: TimeInterval = 0
-        while waitedSeconds < Self.quitGraceSeconds && leftRunning.contains(where: { isProcessRunning($0.pid) }) {
+        while waitedSeconds < limitSeconds && isStillWaiting() {
             pause(Self.quitPollSeconds)
             waitedSeconds += Self.quitPollSeconds
         }
-        let stillMatching = Set(findProcesses().map(\.pid))
-        for process in leftRunning {
-            if isProcessRunning(process.pid) && stillMatching.contains(process.pid) { forceQuit(process.pid) }
-            log("Stopped \(process.name) (pid \(process.pid)), still running from \(directory.lastPathComponent)")
+    }
+
+    /// The processes whose executable is inside one of `directories` or whose launch arguments name a path there.
+    func findProcesses(runningFrom directories: [URL]) -> [RunningProcess] {
+        let executablePrefixes = directories.map { Self.directoryPrefix($0.resolvingSymlinksInPath()) }
+        let argumentPrefixes = directories.map(Self.directoryPrefix)
+        return readProcesses().filter { process in
+            executablePrefixes.contains { process.executablePath.hasPrefix($0) }
+                || readLaunchArguments(process.pid).contains { argument in argumentPrefixes.contains { argument.contains($0) } }
         }
+    }
+
+    private static func directoryPrefix(_ directory: URL) -> String {
+        let path = directory.path(percentEncoded: false)
+        return path.hasSuffix("/") ? path : path + "/"
     }
 
     /// The windows each app owns now that it did not own in `before`, one entry per app, as
@@ -177,13 +226,34 @@ struct DesktopPreparation: Sendable {
         "Hid " + apps.map(describe).joined(separator: ", ")
     }
 
-    static func describeUnanswerableDialog(_ dialog: Frame) -> String {
+    static func describeUnanswerableDialog(_ dialog: SystemDialog) -> String {
         describeSystemDialog(dialog) + "; mac-node cannot dismiss it, and clicks under it do not reach the app"
     }
 
-    private static func describeSystemDialog(_ dialog: Frame) -> String {
-        "A system dialog (\(systemDialogOwnerName)) is on builder's desktop at \(Int(dialog.x)),\(Int(dialog.y)) "
-            + "\(Int(dialog.width))x\(Int(dialog.height))"
+    private static func describeSystemDialog(_ dialog: SystemDialog) -> String {
+        let name = dialog.ownerName == outOfMemoryDialogOwnerName
+            ? "A loginwindow dialog, normally the out-of-memory window \"Force Quit Applications\","
+            : "A system dialog (\(dialog.ownerName))"
+        let frame = dialog.frame
+        return "\(name) is on builder's desktop at \(Int(frame.x)),\(Int(frame.y)) \(Int(frame.width))x\(Int(frame.height))"
+    }
+
+    /// The dialogs among the on-screen `windows`, as `CGWindowListCopyWindowInfo` lists them. loginwindow owns
+    /// other windows too, so only those on the modal panel level count.
+    static func chooseSystemDialogs(from windows: [[String: Any]]) -> [SystemDialog] {
+        windows.compactMap { window in
+            guard let owner = window[kCGWindowOwnerName as String] as? String,
+                let boundsEntry = window[kCGWindowBounds as String] as? NSDictionary,
+                let bounds = CGRect(dictionaryRepresentation: boundsEntry as CFDictionary)
+            else { return nil }
+            let isOutOfMemoryDialog = owner == outOfMemoryDialogOwnerName
+                && window[kCGWindowLayer as String] as? Int == modalPanelWindowLayer
+                && min(bounds.width, bounds.height) >= minimumWindowSide
+            guard owner == privacyDialogOwnerName || isOutOfMemoryDialog else { return nil }
+            return SystemDialog(
+                ownerName: owner,
+                frame: Frame(x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height))
+        }
     }
 
     private static func describe(_ app: DesktopApp) -> String {
@@ -210,10 +280,24 @@ extension DesktopPreparation {
         requestQuit: { pid in
             if let app = NSRunningApplication(processIdentifier: pid) { _ = app.terminate() } else { kill(pid, SIGTERM) }
         },
-        forceQuit: { pid in
-            if let app = NSRunningApplication(processIdentifier: pid) { _ = app.forceTerminate() } else { kill(pid, SIGKILL) }
-        },
-        isProcessRunning: { kill($0, 0) == 0 || errno != ESRCH })
+        // Not NSRunningApplication.forceTerminate(), which returns true and leaves a hung test process alive.
+        forceQuit: { kill($0, SIGKILL) },
+        isProcessRunning: { kill($0, 0) == 0 || errno != ESRCH },
+        readFootprintBytes: readPhysicalFootprint)
+
+    private static func readPhysicalFootprint(of pid: Int32) -> UInt64? {
+        var usage = rusage_info_v4()
+        let status = withUnsafeMutablePointer(to: &usage) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
+        }
+        return status == 0 ? usage.ri_phys_footprint : nil
+    }
+
+    private static func readStartTime(of pid: Int32) -> UInt64 {
+        var info = proc_bsdinfo()
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size)) > 0 else { return 0 }
+        return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+    }
 
     private static func readAllProcesses() -> [RunningProcess] {
         var pids = [Int32](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 64)
@@ -221,7 +305,9 @@ extension DesktopPreparation {
         return pids.prefix(max(pidCount, 0)).compactMap { pid in
             guard pid > 0, let path = readExecutablePath(of: pid) else { return nil }
             let executable = URL(fileURLWithPath: path).resolvingSymlinksInPath()
-            return RunningProcess(name: executable.lastPathComponent, pid: pid, executablePath: executable.path(percentEncoded: false))
+            return RunningProcess(
+                name: executable.lastPathComponent, pid: pid, executablePath: executable.path(percentEncoded: false),
+                startedAt: readStartTime(of: pid))
         }
     }
 
@@ -283,15 +369,8 @@ extension DesktopPreparation {
         }
     }
 
-    private static func readOnScreenSystemDialogs() -> [Frame] {
-        let windows =
-            CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-        return windows.compactMap { window in
-            guard window[kCGWindowOwnerName as String] as? String == systemDialogOwnerName,
-                let boundsEntry = window[kCGWindowBounds as String] as? NSDictionary,
-                let bounds = CGRect(dictionaryRepresentation: boundsEntry as CFDictionary)
-            else { return nil }
-            return Frame(x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height)
-        }
+    private static func readOnScreenSystemDialogs() -> [SystemDialog] {
+        chooseSystemDialogs(
+            from: CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
     }
 }

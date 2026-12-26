@@ -335,7 +335,7 @@ private struct Harness {
         runner = JobRunner(
             paths: paths, tools: tools, now: now, lockPollInterval: 0.02,
             simulatorPoolConfiguration: poolConfiguration, desktop: desktop.preparation,
-            readFreeBytes: { _ in freeBytes })
+            readFreeBytes: { _ in freeBytes }, memoryCheckInterval: 0.01)
 
         try FileManager.default.createDirectory(
             at: layout.sourceDirectory.appending(path: "Fixture.xcodeproj"), withIntermediateDirectories: true)
@@ -874,7 +874,7 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
     @Test func aSystemDialogOnScreenEndsAMacOSUITestRunWithAnErrorBeforeTheTests() throws {
         let harness = try makeDesktopHarness()
         defer { try? FileManager.default.removeItem(at: harness.root) }
-        harness.desktop.setSystemDialogs([Frame(x: 100, y: 200, width: 400, height: 300)])
+        harness.desktop.setSystemDialogs([makePrivacyDialog()])
         let id = try harness.submit(action: .test, platform: .macos, kind: .ui)
 
         #expect(harness.runner.run(id) == 70)
@@ -1623,5 +1623,98 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
 
         #expect(try harness.status(of: id).outcome == .passed)
         #expect(try harness.log(of: id).contains("Could not clean ~/Library/Containers/"))
+    }
+}
+
+@Suite struct TestMemoryLimitTests {
+    private static let gigabyte: UInt64 = 1 << 30
+
+    /// A package job whose test run lasts until `isOver` or two seconds pass.
+    private func runPackageJob(
+        holding footprint: UInt64, unkillable: Bool = false
+    ) throws -> (status: JobStatus, events: [String], log: String) {
+        let duringTestRun = DeferredAction()
+        let harness = try Harness(appendBehavior: { arguments, _ in
+            guard isPackageTestRun(arguments) else { return 0 }
+            try? Data(passingXunit.utf8).write(to: URL(filePath: argument(after: "--xunit-output", in: arguments)))
+            duringTestRun.run()
+            return 0
+        })
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        try harness.addPackageManifest()
+        let bundle = harness.layout.packageScratchDirectory.appending(path: "Tests.xctest").path(percentEncoded: false)
+        let id = try harness.submit(action: .test, kind: .package)
+        duringTestRun.action = {
+            try? LogFile.appendLine("◇ Test run started.", to: harness.store.files(for: id).log)
+            try? LogFile.appendLine("◇ Test opensTheEditor() started.", to: harness.store.files(for: id).log)
+            harness.desktop.setFootprints([700: footprint])
+            harness.desktop.setLaunchArguments([700: ["swiftpm-testing-helper", bundle]])
+            if unkillable { harness.desktop.setUnkillablePIDs([700]) }
+            harness.desktop.setProcesses(
+                [RunningProcess(name: "swiftpm-testing-helper", pid: 700, executablePath: "/usr/bin/helper")],
+                unquittablePIDs: [700])
+            let deadline = Date().addingTimeInterval(footprint > 4 * Self.gigabyte ? 2 : 0.2)
+            while Date() < deadline && !(harness.events.events.contains("force 700") && !unkillable) {
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+        }
+
+        _ = harness.runner.run(id)
+
+        return (try harness.status(of: id), harness.events.events, try harness.log(of: id))
+    }
+
+    @Test func aTestProcessOverTheLimitIsKilledAndFailsTheJobWithItsSizeAndTest() throws {
+        let run = try runPackageJob(holding: 5 * Self.gigabyte)
+
+        #expect(run.status.outcome == .testsFailed)
+        #expect(run.status.message
+            == "swiftpm-testing-helper (pid 700) held 5.0 GB of memory, over the limit of 4 GB for a test process, "
+            + "and was stopped; the test running was opensTheEditor()")
+        #expect(run.events.contains("force 700"))
+        #expect(run.log.contains("Stopped swiftpm-testing-helper (pid 700) at the test memory limit"))
+    }
+
+    @Test func aTestProcessThatCannotBeKilledStillFailsTheJob() throws {
+        let run = try runPackageJob(holding: 5 * Self.gigabyte, unkillable: true)
+
+        #expect(run.status.outcome == .testsFailed)
+        #expect(run.status.message.contains("and could not be stopped"))
+    }
+
+    @Test func aTestProcessUnderTheLimitIsLeftToFinish() throws {
+        let run = try runPackageJob(holding: 3 * Self.gigabyte)
+
+        #expect(run.status.outcome == .passed)
+        #expect(run.log.contains("test memory limit") == false)
+    }
+
+    @Test(arguments: [true, false])
+    func testmanagerdIsKilledOnlyWhileTheJobWatchesIt(isWatchingTestDaemon: Bool) {
+        let events = EventLog()
+        let desktop = FakeDesktop(eventLog: events)
+        desktop.setProcesses([RunningProcess(name: "testmanagerd", pid: 9461, executablePath: TestMemoryGuard.testDaemonPath)])
+        desktop.setFootprints([9461: 5 * Self.gigabyte])
+        let memoryGuard = TestMemoryGuard(
+            desktop: desktop.preparation, directories: [URL(filePath: "/scratch")],
+            isWatchingTestDaemon: isWatchingTestDaemon, interval: 0.01, readToolProcessID: { 800 })
+
+        memoryGuard.start()
+        Thread.sleep(forTimeInterval: 0.2)
+        let breach = memoryGuard.stop()
+
+        #expect((breach?.process.pid == 9461) == isWatchingTestDaemon)
+        #expect(events.events.filter { $0.hasPrefix("force") } == (isWatchingTestDaemon ? ["force 800", "force 9461"] : []))
+    }
+
+    @Test func namesTheLastTestThatStartedAndDidNotEnd() {
+        let log = """
+            Test Case '-[UITests.AuditTests testAudit]' started.
+            Test Case '-[UITests.AuditTests testOther]' started.
+            Test Case '-[UITests.AuditTests testOther]' passed (1.0 seconds).
+            """
+
+        #expect(TestMemoryGuard.runningTest(inLog: log) == "-[UITests.AuditTests testAudit]")
+        #expect(TestMemoryGuard.runningTest(inLog: "Compiling") == nil)
     }
 }

@@ -42,7 +42,9 @@ final class FakeDesktop: @unchecked Sendable {
     private let stateLock = NSLock()
     private var apps: [DesktopApp]
     private var stubbornPIDs: Set<Int32> = []
-    private var dialogs: [Frame] = []
+    private var dialogs: [SystemDialog] = []
+    private var unkillablePIDs: Set<Int32> = []
+    private var footprints: [Int32: UInt64] = [:]
     private var windowCountReadings: [[String: Int]] = [[:]]
     private var windowlessAnswers = 0
     private var processes: [RunningProcess] = []
@@ -67,7 +69,9 @@ final class FakeDesktop: @unchecked Sendable {
     func setLaunchArguments(_ arguments: [Int32: [String]]) { stateLock.withLock { launchArguments = arguments } }
     /// `observer` runs when a process is asked to quit, before it leaves.
     func setQuitObserver(_ observer: @escaping @Sendable (Int32) -> Void) { stateLock.withLock { quitObserver = observer } }
-    func setSystemDialogs(_ newDialogs: [Frame]) { stateLock.withLock { dialogs = newDialogs } }
+    func setSystemDialogs(_ newDialogs: [SystemDialog]) { stateLock.withLock { dialogs = newDialogs } }
+    func setUnkillablePIDs(_ pids: Set<Int32>) { stateLock.withLock { unkillablePIDs = pids } }
+    func setFootprints(_ bytesByPID: [Int32: UInt64]) { stateLock.withLock { footprints = bytesByPID } }
     /// The next `count` checks for a window on screen answer no.
     func setWindowlessAnswers(_ count: Int) { stateLock.withLock { windowlessAnswers = count } }
     /// Each read returns the next reading; the last one is returned from then on.
@@ -118,9 +122,12 @@ final class FakeDesktop: @unchecked Sendable {
             },
             forceQuit: { pid in
                 self.eventLog.append("force \(pid)")
-                self.stateLock.withLock { self.processes.removeAll { $0.pid == pid } }
+                self.stateLock.withLock {
+                    if !self.unkillablePIDs.contains(pid) { self.processes.removeAll { $0.pid == pid } }
+                }
             },
-            isProcessRunning: { pid in self.stateLock.withLock { self.processes.contains { $0.pid == pid } } })
+            isProcessRunning: { pid in self.stateLock.withLock { self.processes.contains { $0.pid == pid } } },
+            readFootprintBytes: { pid in self.stateLock.withLock { self.footprints[pid] } })
     }
 }
 
@@ -131,6 +138,10 @@ func makeDesktopApp(
     DesktopApp(
         name: name, pid: pid, bundleID: bundleID ?? "test.\(name)", isRegular: isRegular, isHidden: isHidden,
         hasOnScreenWindow: hasOnScreenWindow)
+}
+
+func makePrivacyDialog() -> SystemDialog {
+    SystemDialog(ownerName: "UserNotificationCenter", frame: Frame(x: 100, y: 200, width: 400, height: 300))
 }
 
 struct RecordedToolCall: Equatable {

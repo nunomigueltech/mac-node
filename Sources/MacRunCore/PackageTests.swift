@@ -8,7 +8,7 @@ extension JobExecution {
     /// meanwhile.
     func runPackageTests(in packageDirectory: URL) throws -> JobVerdict {
         try ProjectDetection.requirePackageManifest(in: packageDirectory)
-        let scratchDirectory = layout.derivedDataDirectory.appending(path: "SwiftPM", directoryHint: .isDirectory)
+        let scratchDirectory = layout.packageScratchDirectory
         stopLeftoverPackageTests(in: scratchDirectory)
         try buildPackageTests(in: packageDirectory, scratchDirectory: scratchDirectory)
 
@@ -54,7 +54,8 @@ extension JobExecution {
         do {
             exitStatus = try runLogged(
                 XcodebuildInvocation.xcrunPath, arguments, in: packageDirectory,
-                timeoutSeconds: packageTestTimeoutSeconds)
+                timeoutSeconds: packageTestTimeoutSeconds,
+                memoryGuard: makeTestMemoryGuard(watching: [scratchDirectory], isWatchingTestDaemon: false))
         } catch ProcessRunnerError.timedOut {
             let minutes = Int(packageTestTimeoutSeconds / 60)
             return JobVerdict(outcome: .testsFailed, message: "Package tests were stopped after \(minutes) minutes")
@@ -74,5 +75,32 @@ extension JobExecution {
             return JobVerdict(outcome: .error, message: "swift test ran no tests", summary: summary)
         }
         return makeTestVerdict(exitStatus: exitStatus, summary: summary)
+    }
+}
+
+// MARK: - Orphans
+
+extension MacRun {
+    /// Stops the package test processes of each workspace that no job holds: what a job left whose runner was
+    /// killed or died. A held workspace is left alone, and the lock is held while its processes are stopped.
+    func stopOrphanedPackageTests() throws {
+        let workspacesPrefix = paths.workspacesDirectory.path(percentEncoded: false)
+        let arguments = desktop.readProcesses().flatMap { desktop.readLaunchArguments($0.pid) }
+        let namedWorkspaces = Set(arguments.compactMap { argument -> String? in
+            guard let prefix = argument.range(of: workspacesPrefix) else { return nil }
+            return String(argument[prefix.upperBound...].prefix { $0 != "/" })
+        })
+        for workspaceID in namedWorkspaces.sorted().compactMap({ WorkspaceID(validating: $0) }) {
+            let layout = workspaceStore.layout(for: workspaceID)
+            var workspaceLock: HeldLock?
+            // Taking the lock of a deleted workspace would create its folder again, and no job can hold it.
+            if FileManager.default.fileExists(atPath: layout.directory.path(percentEncoded: false)) {
+                let lock = LockTable(paths: paths).workspaceLock(workspaceID: workspaceID.rawValue)
+                workspaceLock = try LockAcquisition.tryAcquire(lock, holder: nil)
+                if workspaceLock == nil { continue }
+            }
+            defer { workspaceLock?.release() }
+            desktop.stopProcesses(launchedWith: layout.packageScratchDirectory) { reportOnStandardError("mac-run: \($0)") }
+        }
     }
 }

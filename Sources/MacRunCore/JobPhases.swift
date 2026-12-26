@@ -185,7 +185,15 @@ extension JobExecution {
                 testTimeoutSeconds: kind.includesUITests
                     ? request.testTimeoutSeconds ?? XcodebuildInvocation.defaultTestTimeoutSeconds : nil
             )
-            let exitStatus = try runLogged(XcodebuildInvocation.xcodebuildPath, arguments, in: project.directory)
+            var testDirectories = [layout.derivedDataDirectory]
+            if isMacUITestRun(kind) { testDirectories.append(stageDirectory) }
+            if let copy = destination.simulatorCopy {
+                testDirectories.append(simulatorPool.appContainersDirectory(of: copy))
+            }
+            let exitStatus = try runLogged(
+                XcodebuildInvocation.xcodebuildPath, arguments, in: project.directory,
+                memoryGuard: makeTestMemoryGuard(
+                    watching: testDirectories, isWatchingTestDaemon: request.platform == .macos))
             return readTestRun(exitStatus: exitStatus, resultBundle: resultBundle, attachmentsName: pass.attachmentsDirectoryName)
         }
 
@@ -257,6 +265,9 @@ extension JobExecution {
             retryRun = try rerun(testsToRetry)
         } catch let interruption as JobInterruption {
             throw interruption
+        } catch let verdict as JobVerdict {
+            // Over the memory limit, which ends the job; the first run's results are still its results.
+            throw JobVerdict(outcome: verdict.outcome, message: verdict.message, summary: makeSummary(of: firstRun))
         } catch {
             log("The re-run failed: \(describeForUser(error))")
             log(ScreenLookupRetry.unreadLogLine(retriedCount: testsToRetry.count))

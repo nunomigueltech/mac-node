@@ -420,7 +420,8 @@ private struct Fixture {
     init(
         root: URL? = nil, launchError: Error? = nil, wifiStatus: WifiStatus? = nil,
         memoryPressure: MemoryPressure? = .normal,
-        stopJob: @escaping @Sendable (JobID, Int32) throws -> Void = { _, _ in }
+        stopJob: @escaping @Sendable (JobID, Int32) throws -> Void = { _, _ in },
+        desktop: FakeDesktop = FakeDesktop(eventLog: EventLog())
     ) throws {
         self.root = try root ?? makeTemporaryDirectory()
         paths = makeTestPaths(root: self.root)
@@ -446,7 +447,7 @@ private struct Fixture {
                 allowedRoot: self.root, deviceSetDirectory: deviceSet, passesSetArgument: false,
                 goldens: SimulatorPoolConfiguration.production.goldens, commandTimeoutSeconds: 11, bootTimeoutSeconds: 22),
             tools: simulatorTools,
-            desktop: FakeDesktop(eventLog: EventLog()).preparation
+            desktop: desktop.preparation
         )
     }
 
@@ -989,6 +990,60 @@ struct CancelCommandTests {
         #expect(output["state"] as? String == "finished")
         #expect(output["outcome"] as? String == "passed")
         #expect(!JobStore(paths: fixture.paths).isCancelRequested(id))
+    }
+}
+
+struct OrphanedPackageTestTests {
+    private let events = EventLog()
+    private let desktop: FakeDesktop
+    private let fixture: Fixture
+
+    init() throws {
+        desktop = FakeDesktop(eventLog: events)
+        fixture = try Fixture(desktop: desktop)
+    }
+
+    /// A test process of `workspace` that ignores being asked to quit.
+    private func leaveTestProcess(in workspace: String) {
+        let scratch = fixture.paths.workspaceDirectory(id: workspace).appending(path: "DerivedData/SwiftPM/Tests.xctest")
+        desktop.setProcesses(
+            [RunningProcess(name: "helper", pid: 700, executablePath: "/usr/bin/helper")], unquittablePIDs: [700])
+        desktop.setLaunchArguments([700: ["helper", scratch.path(percentEncoded: false)]])
+    }
+
+    @Test func reapStopsTheTestProcessesOfAWorkspaceNoJobHolds() throws {
+        leaveTestProcess(in: try fixture.initializeWorkspace())
+
+        _ = try fixture.json(["reap"])
+
+        #expect(events.events.contains("force 700"))
+    }
+
+    @Test func reapLeavesTheTestProcessesOfAWorkspaceAJobHolds() throws {
+        let workspace = try fixture.initializeWorkspace()
+        leaveTestProcess(in: workspace)
+        let lock = LockTable(paths: fixture.paths).workspaceLock(workspaceID: workspace)
+        let held = try #require(try LockAcquisition.tryAcquire(lock, holder: nil))
+        defer { held.release() }
+
+        _ = try fixture.json(["reap"])
+
+        #expect(!events.events.contains("quit 700"))
+    }
+
+    @Test func cancellingAPackageJobWhoseRunnerWasKilledStopsItsTestProcesses() throws {
+        let workspace = try fixture.initializeWorkspace()
+        leaveTestProcess(in: workspace)
+        let store = JobStore(paths: fixture.paths)
+        let request = JobRequest(
+            workspaceID: workspace, action: .test, platform: .macos, kind: .package, subdir: nil,
+            workspaceFile: nil, project: nil, scheme: nil, device: nil, only: [], includePerformance: false,
+            client: .ci, lockWaitSeconds: 60, submittedAt: fixedNow)
+        let id = try store.create(request, now: fixedNow)
+
+        _ = try fixture.json(["cancel", id.rawValue])
+
+        #expect(events.events.contains("force 700"))
     }
 }
 
