@@ -18,6 +18,13 @@ export function requireSessionId(value: string): string {
   return value;
 }
 
+export function requireJobOrSessionId(value: string): string {
+  if (!jobIdPattern.test(value)) {
+    throw new InvalidInputError(`"${value}" is not a job id or session id (expected YYYYMMDD-HHMMSS-xxxxxx)`);
+  }
+  return value;
+}
+
 export function requireWorkspaceId(value: string): string {
   if (!workspaceIdPattern.test(value)) {
     throw new InvalidInputError(`"${value}" is not a workspace id (expected 16 lowercase hex digits)`);

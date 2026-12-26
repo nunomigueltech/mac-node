@@ -195,7 +195,7 @@ function describeStartMessage(session: SessionStateResult): string {
     case "starting":
       return `${session.message}. Call screenshot shortly to see the app.`;
     case "waiting":
-      return `Session ${session.session_id} is waiting in line: ${session.message} A subagent's prompt cache expires after 5 minutes, and a session loses its place 120 s after the last poll. If you are a subagent (started by another agent with its Agent tool), run \`mac-test wait-session ${session.session_id} --timeout 270\` in the foreground with a command timeout of 330000 ms; on exit 3 run it again at once, until it exits with another code. Otherwise run \`mac-test wait-session ${session.session_id}\` once as a background command. When it exits 0, call screenshot.`;
+      return `Session ${session.session_id} is waiting in line: ${session.message} Call mac_wait with this session_id until done, then call screenshot. A session loses its place 120 s after the last poll.`;
     default:
       return session.message;
   }

@@ -81,7 +81,7 @@ describe("startSession", () => {
     assert.equal(started.state, "waiting");
     assert.equal(started.screenshot, undefined);
     assert.ok(started.message.startsWith(`Session ${sessionId} is waiting in line: ${place} `));
-    assert.ok(started.message.endsWith(`A subagent's prompt cache expires after 5 minutes, and a session loses its place 120 s after the last poll. If you are a subagent (started by another agent with its Agent tool), run \`mac-test wait-session ${sessionId} --timeout 270\` in the foreground with a command timeout of 330000 ms; on exit 3 run it again at once, until it exits with another code. Otherwise run \`mac-test wait-session ${sessionId}\` once as a background command. When it exits 0, call screenshot.`));
+    assert.ok(started.message.endsWith("Call mac_wait with this session_id until done, then call screenshot. A session loses its place 120 s after the last poll."));
     assert.ok(fake.calls.every((words) => words[0] !== "ui"));
   });
 
