@@ -15,13 +15,19 @@ extension Commands {
     static func hover(_ target: DragEndpoint) throws {
         let point: NSPoint
         switch target {
-        case .elementIdentifier(let identifier): point = try centre(of: findElement(.identifier(identifier)), .identifier(identifier))
-        case .elementLabel(let label): point = try centre(of: findElement(.label(label)), .label(label))
+        case .elementIdentifier(let identifier): point = try hoverPoint(.identifier(identifier))
+        case .elementLabel(let label): point = try hoverPoint(.label(label))
         case .windowPoint(let windowPoint): point = screenPoint(of: windowPoint)
         }
         VirtualMouse.move(to: point)
         lastPoint = point
         tellHostingView(at: point)
+    }
+
+    private static func hoverPoint(_ query: ElementQuery) throws -> NSPoint {
+        let (element, _, isStandIn) = try findElement(query)
+        if isStandIn { throw makeStandInError(query) }
+        return try centre(of: element, standInFrame: nil, query)
     }
 
     /// SwiftUI shows its hover effects only when the hosting view under the pointer is told directly: the events

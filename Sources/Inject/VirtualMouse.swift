@@ -39,11 +39,19 @@ enum VirtualMouse {
         NSApp.windows.filter { $0.isVisible && $0.frame.contains(point) }
             .max { rank($0) < rank($1) }
     }
-    static func rank(_ window: NSWindow) -> Int {
-        var depth = 0
-        var parent = window.parent ?? window.sheetParent
-        while let p = parent, depth < 5 { depth += 1; parent = p.parent ?? p.sheetParent }
-        return depth * 1000 + window.level.rawValue
+    /// Higher is further in front, for clicks and for the picture alike. A window goes with its sheets and popovers:
+    /// first by that family's level, then the family with the key window, as in the real app (a copy that is never
+    /// on screen has no other order for them), then the sheet or popover above its parent.
+    static func rank(_ window: NSWindow) -> (Int, Int, Int, Int) {
+        let (root, depth) = root(of: window)
+        let holdsKeyWindow = NSApp.keyWindow.map { self.root(of: $0).window === root } ?? false
+        return (root.level.rawValue, holdsKeyWindow ? 1 : 0, depth, window.isKeyWindow ? 1 : 0)
+    }
+
+    private static func root(of window: NSWindow) -> (window: NSWindow, depth: Int) {
+        var root = window, depth = 0
+        while let parent = root.parent ?? root.sheetParent, depth < 5 { root = parent; depth += 1 }
+        return (root, depth)
     }
 
     // MARK: event building

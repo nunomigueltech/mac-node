@@ -112,24 +112,35 @@ enum Commands {
 
     // MARK: pointer
 
-    static func findElement(_ query: ElementQuery) throws -> Elements.Element {
+    /// The element that `query` names, with its node of the tree.
+    static func findElement(_ query: ElementQuery) throws -> (element: Elements.Element, node: AccessibilityNode, isStandIn: Bool) {
         let elements = Elements.read()
         let nodes = elements.roots.flatMap { $0.flattened() }
-        return elements.elements[try query.indexOfSingleMatch(in: nodes)]
+        let index = try query.indexOfSingleMatch(in: nodes)
+        let element = elements.elements[index]
+        return (element, nodes[index], elements.standInSegments.contains(ObjectIdentifier(element.object)))
     }
 
-    /// The point a click on the element goes to, after scrolling it into view.
-    static func centre(of element: Elements.Element, _ query: ElementQuery) throws -> NSPoint {
+    /// The point the pointer goes to for the element, after scrolling it into view. Refuses a disabled or covered
+    /// element. A stand-in segment has a false frame of its own, so `standInFrame`, its group's, is used.
+    static func centre(of element: Elements.Element, standInFrame: Frame?, _ query: ElementQuery) throws -> NSPoint {
+        try checkIsEnabled(element.object)
         if let window = element.window { server.reveal(element.object, in: window) }
-        let frame = server.frame(of: element.object)
+        let frame = standInFrame.map {
+            NSRect(x: $0.x, y: Elements.primaryHeight - $0.y - $0.height, width: $0.width, height: $0.height)
+        } ?? server.frame(of: element.object)
         guard frame.width > 0, frame.height > 0 else {
             throw MacUIError.invalidInput("The element with \(query.description) has no place on screen")
         }
-        return NSPoint(x: frame.midX, y: frame.midY)
+        let centre = NSPoint(x: frame.midX, y: frame.midY)
+        guard VirtualMouse.topWindow(at: centre) === element.window else {
+            throw MacUIError.invalidInput("The element with \(query.description) is covered by another window or is off screen")
+        }
+        return centre
     }
 
     static func press(_ query: ElementQuery, button: MouseButton = .left, count: Int = 1) throws {
-        let element = try findElement(query)
+        let (element, node, isStandIn) = try findElement(query)
         if let item = element.object as? NSMenuItem {
             guard let menu = item.menu, item.isEnabled, item.submenu == nil, let index = menu.items.firstIndex(of: item) else {
                 throw MacUIError.invalidInput("Menu item \(query.description) is disabled or has a submenu")
@@ -139,12 +150,23 @@ enum Commands {
             menu.performActionForItem(at: index)
             return
         }
-        try press(at: try centre(of: element, query), button: button, count: count)
+        if isStandIn, button != .left || count != 1 { throw makeStandInError(query) }
+        let point = try centre(of: element, standInFrame: isStandIn ? node.frame : nil, query)
+        guard isStandIn else { return try press(at: point, button: button, count: count) }
+        if let window = element.window { makeKey(window) }
+        try pressThroughAccessibility(element.object, query)
+    }
+
+    static func makeStandInError(_ query: ElementQuery) -> MacUIError {
+        .invalidInput(
+            "The segment with \(query.description) has no frame of its own: only a single left click reaches it")
     }
 
     static func press(at point: NSPoint, button: MouseButton = .left, count: Int = 1) throws {
         guard let window = VirtualMouse.topWindow(at: point) else { throw MacUIError.invalidInput("No window at that point") }
+        if let hit = window.accessibilityHitTest(point) as? NSObject { try checkIsEnabled(hit) }
         capturedMenu = nil
+        makeKey(window)
         VirtualMouse.move(to: point)
         lastPoint = point
         let local = window.convertPoint(fromScreen: point)
@@ -159,6 +181,33 @@ enum Commands {
                 server.post(event)
             }
         }
+    }
+
+    private static func checkIsEnabled(_ object: NSObject) throws {
+        let node = Elements.node(of: object)
+        guard !node.isDisabledControl else {
+            let name = node.identifier ?? node.label ?? node.role
+            throw MacUIError.invalidInput("\(name.debugDescription) is disabled")
+        }
+    }
+
+    /// For a segment with no frame of its own: its press action reaches that segment and no other. The pointer
+    /// does not move.
+    private static func pressThroughAccessibility(_ object: NSObject, _ query: ElementQuery) throws {
+        guard object.responds(to: NSSelectorFromString("accessibilityPerformPress")),
+            object.value(forKey: "accessibilityPerformPress") as? Bool == true
+        else {
+            throw MacUIError.invalidInput("The segment with \(query.description) has no frame of its own and cannot be pressed")
+        }
+        capturedMenu = nil
+    }
+
+    /// A click on a window of the real app makes it key before anything else, so that the click and the keys
+    /// after it reach that window.
+    private static func makeKey(_ window: NSWindow) {
+        guard !window.isKeyWindow, window.canBecomeKey else { return }
+        window.makeKey()
+        if window.canBecomeMain { window.makeMain() }
     }
 
     // MARK: keys

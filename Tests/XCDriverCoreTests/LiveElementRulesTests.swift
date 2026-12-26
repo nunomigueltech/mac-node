@@ -1,0 +1,33 @@
+import Testing
+import UICore
+import XCDriverCore
+
+struct LiveElementRulesTests {
+    private func segmentedGroup(segmentXs: [Double], segmentWidth: Double) -> AccessibilityNode {
+        AccessibilityNode(
+            role: "AXTabGroup", frame: Frame(x: 0, y: 0, width: 420, height: 36),
+            children: segmentXs.map {
+                AccessibilityNode(role: "AXRadioButton", frame: Frame(x: $0, y: 0, width: segmentWidth, height: 36))
+            })
+    }
+
+    @Test func segmentsBunchedInTheMiddleOfTheirGroupAreStandIns() {
+        #expect(segmentedGroup(segmentXs: [169, 187, 205, 223, 241], segmentWidth: 10.25).hasStandInSegments)
+    }
+
+    @Test func segmentsThatFillTheirGroupAreReal() {
+        #expect(!segmentedGroup(segmentXs: [2, 85, 169, 252, 336], segmentWidth: 82).hasStandInSegments)
+    }
+
+    @Test func aTabViewWithContentHasNoStandIns() {
+        var tabView = segmentedGroup(segmentXs: [180, 210], segmentWidth: 30)
+        tabView.children.append(AccessibilityNode(role: "AXGroup", frame: tabView.frame))
+        #expect(!tabView.hasStandInSegments)
+    }
+
+    @Test func onlyADisabledControlIsRefused() {
+        #expect(AccessibilityNode(role: "AXButton", enabled: false).isDisabledControl)
+        #expect(!AccessibilityNode(role: "AXButton").isDisabledControl)
+        #expect(!AccessibilityNode(role: "AXTextArea", enabled: false).isDisabledControl)
+    }
+}
