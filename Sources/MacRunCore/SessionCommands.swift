@@ -32,7 +32,7 @@ extension MacRun {
     static func requireDevelopmentRoot(_ paths: MacTestPaths) throws {
         guard paths.root != MacTestPaths.production.root else {
             throw CommandLineError.refused(
-                "A development build of mac-run starts live sessions only on a development root; set \(MacTestPaths.developmentRootVariable)")
+                "A development build of mac-run starts live apps only on a development root; set \(MacTestPaths.developmentRootVariable)")
         }
     }
 

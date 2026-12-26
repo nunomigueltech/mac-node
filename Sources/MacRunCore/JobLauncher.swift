@@ -1,4 +1,5 @@
 import Foundation
+import LiveCopyCore
 
 public typealias JobLauncherError = DetachedProcessError
 

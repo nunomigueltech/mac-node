@@ -37,8 +37,10 @@ enum TemporaryFolder: String {
 // MARK: - In a job
 
 extension JobExecution {
-    /// Empties the folder and makes the tools run from now on write to it. Only with the folder's lock held.
+    /// Empties the folder and makes the tools run from now on write to it. Only with the folder's lock held. A
+    /// development root claims none: the folders are the user's, shared with the installed mac-run's jobs.
     func claimTemporaryFolder(_ folder: TemporaryFolder) {
+        guard !paths.isDevelopmentRoot else { return }
         temporaryFolder = folder
         emptyTemporaryFolder()
     }

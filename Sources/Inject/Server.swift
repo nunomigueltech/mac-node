@@ -120,16 +120,32 @@ final class Server {
     func post(_ event: NSEvent) { NSApp.postEvent(event, atStart: false) }
 
     func key(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags) {
-        if capturedMenu != nil, code == 53 { capturedMenu = nil; return }
-        guard let window = keyWindow else { return }
-        for type in [NSEvent.EventType.keyDown, .keyUp] {
-            guard let event = NSEvent.keyEvent(
-                with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, characters: characters,
-                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)
-            else { continue }
-            post(event)
+        makeKeyEvents(characters, code: code, modifiers: modifiers).forEach(post)
+    }
+
+    /// The key's down and up events, or none when no window could get them.
+    func makeKeyEvents(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags) -> [NSEvent] {
+        // A menu's shortcut works with no window open; other keys need one to go to.
+        let isCommandChord = modifiers.contains(.command)
+        let window = keyWindow
+        guard isCommandChord || window != nil else { return [] }
+        return [NSEvent.EventType.keyDown, .keyUp].compactMap { type in
+            isCommandChord
+                ? commandChordEvent(isDown: type == .keyDown, code: code, modifiers: modifiers)
+                : NSEvent.keyEvent(
+                    with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window?.windowNumber ?? 0, context: nil, characters: characters,
+                    charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)
         }
+    }
+
+    /// A menu tells ⌘L from ⇧⌘L only by the characters that the keyboard layout gives the key, so a shortcut's event
+    /// is made from its key code. In one made with the characters written in, ⌘L chooses the ⇧⌘L item.
+    private func commandChordEvent(isDown: Bool, code: UInt16, modifiers: NSEvent.ModifierFlags) -> NSEvent? {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: isDown)
+        // Without this the event carries the keys that are held on the desktop.
+        event?.flags = CGEventFlags(rawValue: UInt64(modifiers.rawValue))
+        return event.flatMap(NSEvent.init(cgEvent:))
     }
 
     func refresh(_ menu: NSMenu) { menu.delegate?.menuNeedsUpdate?(menu); menu.update() }

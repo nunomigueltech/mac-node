@@ -133,8 +133,8 @@ func fakeClipboard() {
     method_setImplementation(method, imp_implementationWithBlock(block))
 }
 
-/// The titles (empty when unknown) of the panels, sheets, alerts and modal windows blocked since the last request
-/// began: the app asked something that nobody can answer.
+/// The titles (empty when unknown) of the panels, sheets, alerts and modal windows blocked and not yet reported,
+/// those of the app's start left out: the app asked something that nobody can answer.
 nonisolated(unsafe) var blockedDialogs: [String] = []
 
 private func noteBlockedDialog(_ what: String, _ dialog: AnyObject?) {
@@ -252,6 +252,11 @@ private func blockDesktopChanges() {
             if !replaceAndProve(cls, name, block) { unblocked.append("\(cls).\(name)") }
         }
     }
+    // Window > Zoom presses the green button, whose action is blocked above; the window is zoomed in place instead.
+    for cls in windowClasses {
+        replace(cls, "performZoom:", { (window: NSWindow, sender: AnyObject?) in MainActor.assumeIsolated { window.zoom(sender) } }
+            as @convention(block) (NSWindow, AnyObject?) -> Void)
+    }
     say("desktop changes blocked=\(desktopChangingActions.count) unblocked=\(unblocked)")
     if !unblocked.isEmpty { say("FATAL desktop changes not blocked: \(unblocked)"); _exit(94) }
 }
@@ -264,7 +269,9 @@ let otherProcessActions = [
     "_handleInsertFromCreditCardsCommand:", "startDictation:", "orderFrontCharacterPalette:", "showHelp:",
 ]
 
-nonisolated(unsafe) var capturedMenu: NSMenu?
+nonisolated(unsafe) var capturedMenu: NSMenu? { didSet { highlightedMenuIndex = nil } }
+/// The item of the open menu that the arrow keys have moved to.
+nonisolated(unsafe) var highlightedMenuIndex: Int?
 
 /// Every way NSMenu has to put itself on screen hands the menu to the harness instead. Nothing is ever drawn.
 @MainActor

@@ -1,4 +1,5 @@
 import Foundation
+import LiveCopyCore
 
 /// The long-lived process behind one UI session (`mac-run run-session <id>`). It holds the session lock,
 /// which is the session's liveness, and a resource lock (`mac-desktop` or a simulator slot), starts the
@@ -89,7 +90,8 @@ struct SessionKeeper {
         emptyDriverTemporaryFolder(of: session)
         if session.request.target == .mac {
             appControl.stopLeftoversInStage(
-                root: paths.stageRoot, keeping: store.listRunningLiveSessionDirectories(), log: { log($0, session) })
+                root: paths.stageRoot, keeping: StageFolders.listFoldersInUseOffTheDesktop(paths: paths),
+                log: { log($0, session) })
         }
         try prepareInternalFiles(of: session, in: resource)
         try record(session, state: .starting, message: "Launching \(session.status.app.bundleID)")
@@ -116,7 +118,7 @@ struct SessionKeeper {
             switch session.request.target {
             case .mac: [.macDesktop]
             case .ios: Resource.simSlots
-            case .live: Resource.liveSlots
+            case .live: CopyUse.live.slots
             }
         let candidates = resources.map { locks.lock(for: $0) }
         let waiter = LockWaiter(
@@ -185,7 +187,7 @@ struct SessionKeeper {
         log("Copied \(builtApp.path) to \(copyPath.path)", session)
         if session.request.target == .live {
             session.status.app = try liveCopies.prepare(
-                session.status.app, bundleID: LiveCopy.bundleID(of: builtApp.bundleID, in: resource))
+                session.status.app, bundleID: LiveCopy.bundleID(of: builtApp.bundleID, for: .live, in: resource))
         }
     }
 
@@ -224,7 +226,7 @@ struct SessionKeeper {
     private func superviseUntilEnd(of session: RunningSession) -> SessionEndReason {
         while true {
             if let exit = session.liveCopy?.findExit() {
-                log("The hidden copy ended with \(exit): \(LiveCopyHost.tail(of: store.files(for: session.id).liveHarnessLog))", session)
+                log("The hidden copy ended with \(exit): \(CopyLaunch.tail(of: store.files(for: session.id).liveHarnessLog))", session)
                 return .appExited
             }
             let decision = SessionLimits.decide(
@@ -296,7 +298,7 @@ struct SessionKeeper {
         case .live:
             guard let slot = Resource(rawValue: resource) else { return }
             testFiles.deleteOldEntries(
-                liveBundleID: LiveCopy.bundleID(of: LiveCopy.supportedBundleID, in: slot), log: { log($0, session) })
+                liveBundleID: LiveCopy.bundleID(of: LiveCopy.supportedBundleID, for: .live, in: slot), log: { log($0, session) })
         case .ios: break
         }
     }

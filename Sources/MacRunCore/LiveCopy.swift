@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LiveCopyCore
 import XCDriverCore
 
 /// What a live session needs from the Mac to run the hidden copy of its app. Tests replace it so nothing starts.
@@ -7,22 +8,23 @@ protocol LiveCopyHosting: Sendable {
     func requireInstalledHarness() throws
     /// Gives the copied app its own bundle id and keeps it off the Dock, and signs it again.
     func prepare(_ app: SessionApp, bundleID: String) throws -> SessionApp
-    /// Proves that the harness keeps this build invisible, then starts the copy and returns once it has a window.
+    /// Proves that the harness keeps this build invisible; throws when it is not proven. The proofs' files go to `files`.
+    func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws
+    /// Proves the same, then starts the copy and returns once it has a window.
     func start(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> any LiveCopyProcess
-}
-
-protocol LiveCopyProcess: AnyObject {
-    var processID: Int32 { get }
-    /// How the copy ended, or nil while it runs.
-    func findExit() -> String?
-    /// Closes the copy's pipe, which ends it, and kills it if it stays.
-    func stop(log: (String) -> Void)
 }
 
 extension SessionFiles {
     var liveRequestFIFO: URL { internalDirectory.appending(path: "requests.fifo") }
     var liveReplyFile: URL { internalDirectory.appending(path: "replies.jsonl") }
     var liveHarnessLog: URL { internalDirectory.appending(path: "harness.log") }
+    var liveCopyFiles: CopyFiles { CopyFiles(requestFIFO: liveRequestFIFO, replyFile: liveReplyFile, harnessLog: liveHarnessLog) }
+}
+
+extension LiveCopyPipe {
+    init(files: SessionFiles) {
+        self.init(requestFIFO: files.liveRequestFIFO, replyFile: files.liveReplyFile)
+    }
 }
 
 struct LiveCopy {
@@ -30,9 +32,13 @@ struct LiveCopy {
     static let supportedBundleID = "com.carrelwriter"
     static let harnessFileName = "libInject.dylib"
 
-    /// One bundle id, and so one app container, for each slot.
-    static func bundleID(of appBundleID: String, in slot: Resource) -> String {
-        "\(appBundleID).\(slot.rawValue.replacingOccurrences(of: "-slot", with: ""))"
+    /// One bundle id, and so one app container, for each use and slot: `.live-1` to `-8` and `.uitest-1` to `-8`,
+    /// the shared slots being 5 to 8.
+    static func bundleID(of appBundleID: String, for use: CopyUse, in slot: Resource) -> String {
+        guard let index = use.slots.firstIndex(of: slot) else {
+            preconditionFailure("A \(use.rawValue) copy cannot take \(slot.rawValue)")
+        }
+        return "\(appBundleID).\(use.rawValue)-\(index + 1)"
     }
 
     /// Why an app with these entitlements could open the owner's real library as a copy, or nil when it cannot.
@@ -44,12 +50,6 @@ struct LiveCopy {
             return "has app groups, which a live app would share with the installed app"
         }
         return nil
-    }
-
-    /// The preference pair goes first: after a "--" argument the app opens no window. The app always gets a prepared
-    /// data set or an empty store, never the owner's library.
-    static func launchArguments(fixture: String?) -> [String] {
-        ["-ApplePersistenceIgnoreState", "YES", fixture.map { "--fixture=\($0)" } ?? "--clean-store", "--no-inline-predictions"]
     }
 
     /// Why the log of the block proof does not show that the harness keeps this build invisible, or nil when it does.
@@ -83,7 +83,6 @@ struct LiveCopy {
 struct LiveCopyHost: LiveCopyHosting {
     private static let signTimeoutSeconds: TimeInterval = 120
     private static let proofTimeoutSeconds: TimeInterval = 60
-    private static let windowTimeoutSeconds: TimeInterval = 30
     /// The harness ends a copy by itself after the session's longest life and this margin.
     private static let harnessLimitMarginSeconds: TimeInterval = 300
 
@@ -139,24 +138,21 @@ struct LiveCopyHost: LiveCopyHosting {
     // MARK: Starting
 
     func start(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> any LiveCopyProcess {
+        try prove(app, files: files, fixture: fixture, log: log)
+        return try makeLaunch(app, fixture: fixture, proof: nil).startAndAwaitWindow(files: files.liveCopyFiles, log: log)
+    }
+
+    func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws {
         try proveWatchdogOnce(app, files: files, fixture: fixture, log: log)
         try proveBlock(app, files: files, fixture: fixture, log: log)
+    }
 
-        let copy = try spawn(
-            app, fifo: files.liveRequestFIFO, replies: files.liveReplyFile, errors: files.liveHarnessLog, fixture: fixture,
-            proof: nil)
-        do {
-            let pipe = LiveCopyPipe(files: files)
-            let response = try pipe.exchange(.hello, timeoutSeconds: Self.windowTimeoutSeconds)
-            guard response.exitCode == 0 else {
-                throw CommandLineError.internalFailure(response.message ?? "The live app opened no window")
-            }
-            return copy
-        } catch {
-            log("The live app did not start: \(Self.tail(of: files.liveHarnessLog))")
-            copy.stop(log: log)
-            throw error
-        }
+    private func makeLaunch(_ app: SessionApp, fixture: String?, proof: String?) -> CopyLaunch {
+        CopyLaunch(
+            executable: URL(filePath: app.path).appending(path: "Contents/MacOS/\(app.executableName)"),
+            arguments: CopyLaunch.arguments(fixture: fixture), harness: harness,
+            limitSeconds: Int(SessionLimits.Timeouts.of(.live).durationSeconds + Self.harnessLimitMarginSeconds),
+            proof: proof)
     }
 
     private func proveWatchdogOnce(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws {
@@ -166,7 +162,7 @@ struct LiveCopyHost: LiveCopyHosting {
         let result = try runProof("guard", app, files: files, fixture: fixture)
         guard LiveCopy.isWatchdogProven(log: result.log, exitStatus: result.exitStatus) else {
             throw CommandLineError.internalFailure(
-                "The harness watchdog did not end a visible window (\(result.exitStatus)): \(Self.tail(of: result.logFile))")
+                "The harness watchdog did not end a visible window (\(result.exitStatus)): \(CopyLaunch.tail(of: result.logFile))")
         }
         try FileManager.default.createDirectory(at: provenDirectory, withIntermediateDirectories: true)
         try Data().write(to: marker)
@@ -178,7 +174,7 @@ struct LiveCopyHost: LiveCopyHosting {
         if let problem = LiveCopy.findBlockProofProblem(log: result.log, exitStatus: result.exitStatus) {
             throw CommandLineError.internalFailure(
                 "No copy started, because the harness is not proven to hide this build: \(problem). "
-                    + Self.tail(of: result.logFile))
+                    + CopyLaunch.tail(of: result.logFile))
         }
         log("Proved that the harness hides this build")
     }
@@ -188,8 +184,8 @@ struct LiveCopyHost: LiveCopyHosting {
     ) throws -> (log: String, logFile: URL, exitStatus: String) {
         let inFolder = { (name: String) in files.internalDirectory.appending(path: "proof-\(mode).\(name)") }
         let logFile = inFolder("log")
-        let copy = try spawn(
-            app, fifo: inFolder("fifo"), replies: inFolder("replies"), errors: logFile, fixture: fixture, proof: mode)
+        let proofFiles = CopyFiles(requestFIFO: inFolder("fifo"), replyFile: inFolder("replies"), harnessLog: logFile)
+        let copy = try makeLaunch(app, fixture: fixture, proof: mode).spawn(files: proofFiles)
         // The app's own window has to be up, so that a child window is tried on it.
         let request = try DriverJSON.encode(LiveRequest(id: "proof", command: .hello))
         copy.writeLine(request)
@@ -197,94 +193,5 @@ struct LiveCopyHost: LiveCopyHosting {
         copy.stop(log: { _ in })
         let log = (try? String(contentsOf: logFile, encoding: .utf8)) ?? ""
         return (log, logFile, exitStatus)
-    }
-
-    private func spawn(
-        _ app: SessionApp, fifo: URL, replies: URL, errors: URL, fixture: String?, proof: String?
-    ) throws -> SpawnedCopy {
-        guard mkfifo(fifo.path, 0o600) == 0 else {
-            throw CommandLineError.internalFailure("Cannot create the pipe \(fifo.path): \(String(cString: strerror(errno)))")
-        }
-        // A reader of our own for the moment it takes to open the writer and to start the copy, so that neither blocks.
-        let reader = open(fifo.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-        defer { if reader >= 0 { close(reader) } }
-        let writer = open(fifo.path, O_WRONLY | O_CLOEXEC)
-        guard reader >= 0, writer >= 0 else {
-            throw CommandLineError.internalFailure("Cannot open the pipe \(fifo.path): \(String(cString: strerror(errno)))")
-        }
-
-        // What the app answers and logs holds its text, so only this user may read it.
-        for file in [replies, errors] {
-            guard FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600])
-            else { throw CommandLineError.internalFailure("Cannot create \(file.path)") }
-        }
-
-        let limitSeconds = Int(SessionLimits.Timeouts.of(.live).durationSeconds + Self.harnessLimitMarginSeconds)
-        var environment = try DetachedProcess.makeEnvironment()
-        environment += ["HARNESS=1", "DYLD_INSERT_LIBRARIES=\(harness.path)", "HARNESS_LIMIT=\(limitSeconds)"]
-        if let proof { environment.append("HARNESS_PROVE_VISIBLE=\(proof)") }
-        let binary = URL(filePath: app.path).appending(path: "Contents/MacOS/\(app.executableName)").path
-        do {
-            let processID = try DetachedProcess.spawn(
-                executablePath: binary, arguments: [binary] + LiveCopy.launchArguments(fixture: fixture),
-                environment: environment, logPath: replies.path, standardInputPath: fifo.path,
-                standardErrorPath: errors.path)
-            return SpawnedCopy(processID: processID, writer: writer)
-        } catch {
-            close(writer)
-            throw error
-        }
-    }
-
-    /// The last lines the harness wrote, without the watchdog's heartbeat.
-    static func tail(of log: URL) -> String {
-        let text = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
-        let lines = text.split(separator: "\n").filter { !$0.contains("beat samples") && !$0.contains("drag blocked") }
-        return lines.suffix(6).joined(separator: " | ")
-    }
-}
-
-/// A child process of this one, and the write end of the pipe that is its standard input.
-private final class SpawnedCopy: LiveCopyProcess {
-    private static let quitWaitSeconds: TimeInterval = 5
-
-    let processID: Int32
-    private var writer: Int32?
-    private var exit: String?
-
-    init(processID: Int32, writer: Int32) {
-        self.processID = processID
-        self.writer = writer
-    }
-
-    func writeLine(_ line: Data) {
-        guard let writer else { return }
-        let bytes = line + [UInt8(ascii: "\n")]
-        _ = bytes.withUnsafeBytes { write(writer, $0.baseAddress!, $0.count) }
-    }
-
-    func findExit() -> String? {
-        if let exit { return exit }
-        var status: Int32 = 0
-        guard waitpid(processID, &status, WNOHANG) == processID else { return nil }
-        let signalNumber = status & 0x7f
-        exit = signalNumber == 0 ? "exit \((status >> 8) & 0xff)" : "signal \(signalNumber)"
-        return exit
-    }
-
-    func waitForExit(seconds: TimeInterval) -> String? {
-        let deadline = Date().addingTimeInterval(seconds)
-        while findExit() == nil, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-        return findExit()
-    }
-
-    func stop(log: (String) -> Void) {
-        if let writer { close(writer) }
-        writer = nil
-        guard waitForExit(seconds: Self.quitWaitSeconds) == nil else { return }
-        // Still our unreaped child, so the pid cannot belong to another process.
-        kill(processID, SIGKILL)
-        log("Killed the hidden copy, pid \(processID), which did not end when its pipe closed")
-        _ = waitForExit(seconds: Self.quitWaitSeconds)
     }
 }

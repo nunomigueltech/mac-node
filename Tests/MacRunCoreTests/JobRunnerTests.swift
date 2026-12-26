@@ -1787,10 +1787,12 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
             "[mac-run] Stopped testmanagerd (pid 9461), over the test memory limit before the tests\n"))
     }
 
-    @Test func aJobOfAnotherKindFirstStopsItsWorkspacesLeftoverPackageTests() throws {
+    @Test(arguments: [0, 1])
+    func aJobOfAnotherKindFirstStopsItsWorkspacesLeftoverTests(scratchIndex: Int) throws {
         let harness = try Harness()
         defer { try? FileManager.default.removeItem(at: harness.root) }
-        let bundle = harness.layout.packageScratchDirectory.appending(path: "Tests.xctest").path(percentEncoded: false)
+        let scratch = harness.layout.testScratchDirectories[scratchIndex]
+        let bundle = scratch.appending(path: "Tests.xctest").path(percentEncoded: false)
         harness.desktop.setProcesses([RunningProcess(name: "helper", pid: 700, executablePath: "/usr/bin/helper")])
         harness.desktop.setLaunchArguments([700: ["helper", bundle]])
         let id = try harness.submit()

@@ -1005,21 +1005,21 @@ struct OrphanedPackageTestTests {
     }
 
     /// Test processes that ignore being asked to quit, one in each of `workspaces`, with pids from 700.
-    private func leaveTestProcesses(in workspaces: [String]) {
+    private func leaveTestProcesses(in workspaces: [String], scratch: String = "DerivedData/SwiftPM") {
         let pids = workspaces.indices.map { Int32(700 + $0) }
         desktop.setProcesses(
             pids.map { RunningProcess(name: "helper", pid: $0, executablePath: "/usr/bin/helper") },
             unquittablePIDs: Set(pids))
         let arguments = zip(pids, workspaces).map { pid, workspace in
-            let bundle = fixture.paths.workspaceDirectory(id: workspace).appending(path: "DerivedData/SwiftPM/Tests.xctest")
+            let bundle = fixture.paths.workspaceDirectory(id: workspace).appending(path: "\(scratch)/Tests.xctest")
             return (pid, ["helper", bundle.path(percentEncoded: false)])
         }
         desktop.setLaunchArguments(Dictionary(uniqueKeysWithValues: arguments))
     }
 
-    private func createPackageJob(in workspace: String) throws -> JobID {
+    private func createJob(of kind: TestKind, in workspace: String) throws -> JobID {
         let request = JobRequest(
-            workspaceID: workspace, action: .test, platform: .macos, kind: .package, subdir: nil,
+            workspaceID: workspace, action: .test, platform: .macos, kind: kind, subdir: nil,
             workspaceFile: nil, project: nil, scheme: nil, device: nil, only: [], includePerformance: false,
             client: .ci, lockWaitSeconds: 60, submittedAt: fixedNow)
         return try JobStore(paths: fixture.paths).create(request, now: fixedNow)
@@ -1070,10 +1070,11 @@ struct OrphanedPackageTestTests {
         #expect(events.events.contains("force 701"))
     }
 
-    @Test func cancellingAPackageJobStopsTheTestProcessesOfItsWorkspaceOnly() throws {
+    @Test(arguments: [(TestKind.package, "DerivedData/SwiftPM"), (.hiddenUI, "DerivedData/HiddenUI/build")])
+    func cancellingAJobStopsTheTestProcessesOfItsWorkspaceOnly(kind: TestKind, scratch: String) throws {
         let workspace = try fixture.initializeWorkspace()
-        leaveTestProcesses(in: [workspace, "0000000000000000"])
-        let id = try createPackageJob(in: workspace)
+        leaveTestProcesses(in: [workspace, "0000000000000000"], scratch: scratch)
+        let id = try createJob(of: kind, in: workspace)
 
         _ = try fixture.json(["cancel", id.rawValue])
 
@@ -1186,6 +1187,8 @@ struct StatusCommandTests {
         #expect(resources.map { $0["name"] as? String } == [
             "build", "mac-desktop", "sim-slot-1", "sim-slot-2", "live-slot-1", "live-slot-2", "live-slot-3", "live-slot-4",
             "package-slot-1", "package-slot-2",
+            "uitest-slot-1", "uitest-slot-2", "uitest-slot-3", "uitest-slot-4",
+            "shared-slot-1", "shared-slot-2", "shared-slot-3", "shared-slot-4",
         ])
         let buildHolder = try #require(resources[0]["holder"] as? [String: Any])
         #expect(buildHolder["job_id"] as? String == "job-1")

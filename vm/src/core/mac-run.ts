@@ -13,7 +13,7 @@ export function isTerminalState(state: JobState): boolean {
 export type JobOutcome = "passed" | "tests_failed" | "build_failed" | "lock_timeout" | "cancelled" | "error";
 export type Action = "build" | "test";
 export type Platform = "macos" | "ios-sim";
-export type TestKind = "package" | "unit" | "ui" | "all";
+export type TestKind = "package" | "unit" | "ui" | "hidden-ui" | "all";
 export type ClientName = "agent" | "ci";
 
 export interface LastResult {
@@ -77,6 +77,14 @@ export interface TestCounts {
   failed: number;
   skipped: number;
   expected_failures: number;
+  /** Ran and left part of their checks out; never part of `passed`. Only a `hidden-ui` job counts them. */
+  incomplete?: number;
+}
+
+export interface IncompleteTest {
+  test: string;
+  target: string;
+  reason: string;
 }
 
 export interface ResultsSummary {
@@ -89,6 +97,8 @@ export interface ResultsSummary {
   failure_previews?: string[];
   /** Things that did not fail the job but need attention, such as windows the UI tests left open; absent when none. */
   warnings?: string[];
+  /** The incomplete tests of a `hidden-ui` job; absent when there is none. */
+  incomplete?: IncompleteTest[];
 }
 
 export interface ResultsResult {

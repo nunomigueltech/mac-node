@@ -16,14 +16,16 @@ extension JobExecution {
         claimTemporaryFolder(slot.lock == locks.lock(for: .packageSlot1) ? .packageSlot1 : .packageSlot2)
         defer { releaseTemporaryFolder() }
         // Runs before the folder is emptied and the slot is released.
-        defer { stopLeftoverPackageTests() }
+        defer { stopLeftoverScratchTests() }
         return try runBuiltPackageTests(in: packageDirectory, scratchDirectory: scratchDirectory)
     }
 
     /// `swift test` leaves its test processes running when it is killed. The job holds the workspace lock, so
-    /// whatever runs from its scratch folder is left over.
-    func stopLeftoverPackageTests() {
-        desktop.stopProcesses(launchedWith: layout.packageScratchDirectory, log: log)
+    /// whatever runs from its scratch folders is left over.
+    func stopLeftoverScratchTests() {
+        for directory in layout.testScratchDirectories {
+            desktop.stopProcesses(launchedWith: directory, log: log)
+        }
     }
 
     private func buildPackageTests(in packageDirectory: URL, scratchDirectory: URL) throws {
@@ -80,9 +82,9 @@ extension JobExecution {
 // MARK: - Orphans
 
 extension MacRun {
-    /// Stops the package test processes of each workspace that no job holds: what a job left whose runner was
+    /// Stops the SwiftPM test processes of each workspace that no job holds: what a job left whose runner was
     /// killed or died.
-    func stopOrphanedPackageTests() {
+    func stopOrphanedScratchTests() {
         let workspacesPrefix = paths.workspacesDirectory.path(percentEncoded: false)
         let arguments = desktop.readProcesses().flatMap { desktop.readLaunchArguments($0.pid) }
         let namedWorkspaces = Set(arguments.compactMap { argument -> String? in
@@ -90,13 +92,13 @@ extension MacRun {
             return String(argument[prefix.upperBound...].prefix { $0 != "/" })
         })
         for workspaceID in namedWorkspaces.sorted().compactMap({ WorkspaceID(validating: $0) }) {
-            stopOrphanedPackageTests(inWorkspace: workspaceID)
+            stopOrphanedScratchTests(inWorkspace: workspaceID)
         }
     }
 
     /// Leaves a held workspace alone, and holds its lock while its processes are stopped. A failure is reported
     /// on standard error.
-    func stopOrphanedPackageTests(inWorkspace workspaceID: WorkspaceID) {
+    func stopOrphanedScratchTests(inWorkspace workspaceID: WorkspaceID) {
         do {
             let layout = workspaceStore.layout(for: workspaceID)
             var workspaceLock: HeldLock?
@@ -107,10 +109,12 @@ extension MacRun {
                 if workspaceLock == nil { return }
             }
             defer { workspaceLock?.release() }
-            desktop.stopProcesses(launchedWith: layout.packageScratchDirectory) { reportOnStandardError("mac-run: \($0)") }
+            for directory in layout.testScratchDirectories {
+                desktop.stopProcesses(launchedWith: directory) { reportOnStandardError("mac-run: \($0)") }
+            }
         } catch {
             reportOnStandardError(
-                "mac-run: cannot stop leftover package tests of \(workspaceID.rawValue): \(describeForUser(error))")
+                "mac-run: cannot stop leftover tests of \(workspaceID.rawValue): \(describeForUser(error))")
         }
     }
 }

@@ -15,4 +15,11 @@ struct KeyChordTests {
     @Test func shiftMakesAnotherChord() {
         #expect(KeyChord(key: ".", modifiers: [.cmd]) != KeyChord(key: ">", modifiers: [.cmd]))
     }
+
+    @Test func knowsTheShortcutsThatLeaveTheApp() {
+        #expect(KeyChord(key: " ", modifiers: [.cmd, .control]).opensSystemWindow)
+        #expect(KeyChord(key: "D", modifiers: [.cmd, .control]).opensSystemWindow)
+        #expect(KeyChord(key: "?", modifiers: [.cmd]).opensHelpSearch)
+        #expect(!KeyChord(key: "/", modifiers: [.cmd]).opensHelpSearch)
+    }
 }
