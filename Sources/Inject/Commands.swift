@@ -27,7 +27,8 @@ enum Commands {
                 let named = title.isEmpty ? "" : ": \(title.debugDescription)"
                 response = DriverResponse(
                     id: request.id,
-                    error: MacUIError.invalidInput("The app asked something in a dialog that a live session cannot show\(named)"))
+                    error: MacUIError.invalidInput("The app asked something in a dialog that a live session cannot show\(named). "
+                        + "The app may show no further dialog: start a new session"))
             }
             server.reply(response)
             done()
