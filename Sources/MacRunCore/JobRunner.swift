@@ -15,6 +15,7 @@ protocol ToolRunning: Sendable {
         _ arguments: [String],
         currentDirectory: URL?,
         logFile: URL,
+        timeoutSeconds: TimeInterval?,
         additionalEnvironment: [String: String],
         onLaunch: (@Sendable (Int32) -> Void)?
     ) throws -> Int32
@@ -55,11 +56,13 @@ struct SystemTools: ToolRunning {
         _ arguments: [String],
         currentDirectory: URL?,
         logFile: URL,
+        timeoutSeconds: TimeInterval?,
         additionalEnvironment: [String: String],
         onLaunch: (@Sendable (Int32) -> Void)?
     ) throws -> Int32 {
         try ProcessRunner.runAppendingOutput(
             executablePath, arguments, currentDirectory: currentDirectory, logFile: logFile,
+            timeoutSeconds: timeoutSeconds,
             additionalEnvironment: additionalEnvironment, onLaunch: onLaunch)
     }
 }
@@ -460,21 +463,26 @@ final class JobExecution {
 
     // MARK: - Running tools
 
-    /// Appends the tool's output to the job log and returns its exit status.
-    func runLogged(_ executablePath: String, _ arguments: [String], in directory: URL?) throws -> Int32 {
+    /// Appends the tool's output to the job log and returns its exit status. A cancel wins over the time limit.
+    func runLogged(
+        _ executablePath: String, _ arguments: [String], in directory: URL?, timeoutSeconds: TimeInterval? = nil
+    ) throws -> Int32 {
         let toolName = URL(filePath: executablePath).lastPathComponent
         log("Running \(toolName) \(arguments.first ?? "")")
-        let exitStatus = try tools.runAppendingOutput(
-            executablePath,
-            arguments,
-            currentDirectory: directory,
-            logFile: store.files(for: id).log,
-            additionalEnvironment: temporaryFolder?.environment ?? [:],
-            onLaunch: { [termination] in termination.childDidLaunch(processID: $0) }
-        )
+        let exitStatus = Result {
+            try tools.runAppendingOutput(
+                executablePath,
+                arguments,
+                currentDirectory: directory,
+                logFile: store.files(for: id).log,
+                timeoutSeconds: timeoutSeconds,
+                additionalEnvironment: temporaryFolder?.environment ?? [:],
+                onLaunch: { [termination] in termination.childDidLaunch(processID: $0) }
+            )
+        }
         termination.childDidExit()
         try throwIfInterrupted()
-        return exitStatus
+        return try exitStatus.get()
     }
 
     /// Returns standard output of a tool that must succeed.

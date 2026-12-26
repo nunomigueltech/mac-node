@@ -76,6 +76,7 @@ private final class ScriptedUITools: ToolRunning, @unchecked Sendable {
 
     func runAppendingOutput(
         _ executablePath: String, _ arguments: [String], currentDirectory: URL?, logFile: URL,
+        timeoutSeconds: TimeInterval?,
         additionalEnvironment: [String: String], onLaunch: (@Sendable (Int32) -> Void)?
     ) throws -> Int32 {
         0

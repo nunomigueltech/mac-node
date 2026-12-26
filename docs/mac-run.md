@@ -111,7 +111,17 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 | `--client` | no | `agent` | `agent` or `ci` |
 | `--lock-wait-seconds` | no | 3600 | whole number 0 to 7200. One budget for all of the job's lock waits, counted from submission (see Resources and locking) |
 
-`--kind package` runs `swift test` and requires `--platform macos` and none of `--workspace-file`, `--project`, `--scheme`, `--device`, `--only` (all 65). It passes `--parallel` because SwiftPM writes XCTest results to `--xunit-output` only in parallel mode; Swift Testing results go to `xunit-swift-testing.xml` next to it.
+`--kind package` tests a Swift package and requires `--platform macos` and none of `--workspace-file`, `--project`, `--scheme`, `--device`, `--only` (all 65). See [Package tests](#package-tests).
+
+#### Package tests
+
+1. Under the `build` lock (state `building`), `swift build --build-tests`. A failure is `build_failed`.
+2. Under `package-slot-1` or `package-slot-2` (state `testing`), with `build` released so that other jobs can build, `swift test --skip-build` with the same `--package-path`, `--scratch-path` and `--cache-path`. It passes `--parallel` because SwiftPM writes XCTest results to `--xunit-output` only in parallel mode; Swift Testing results go to `xunit-swift-testing.xml` next to it. Without `--include-performance` it passes `--skip Performance`.
+3. A test run without an xunit file is `error` (`swift test produced no results`), never `passed`.
+
+The test run has a limit of 10 minutes. After it `mac-run` kills `swift test`, and the job ends `tests_failed` with `Package tests were stopped after 10 minutes`. A cancel wins over the limit. The compile has no limit.
+
+`swift test` does not end its test processes when it is killed. Before compiling, and after every test run, `mac-run` stops each process that has a path inside the workspace's scratch folder (`DerivedData/SwiftPM`) in its launch arguments: SIGTERM, then SIGKILL after 5 s. It signals only those processes. A process that a test started, with no such path in its arguments, keeps running. When the runner itself is killed or crashes, the test processes stay until the workspace's next package test job.
 
 #### Cleaning the build folder
 
@@ -223,7 +233,9 @@ Output:
     { "name": "live-slot-1", "holder": null, "waiting": [] },
     { "name": "live-slot-2", "holder": null, "waiting": [] },
     { "name": "live-slot-3", "holder": null, "waiting": [] },
-    { "name": "live-slot-4", "holder": null, "waiting": [] }
+    { "name": "live-slot-4", "holder": null, "waiting": [] },
+    { "name": "package-slot-1", "holder": null, "waiting": [] },
+    { "name": "package-slot-2", "holder": null, "waiting": [] }
   ],
   "jobs": [
     {
@@ -249,7 +261,7 @@ Output:
 }
 ```
 
-- `resources`: always these eight, in this order. `holder` is `null` when free, or when the holder file is unreadable. A holder is `{job_id, client, since}` for a job runner or `{session_id, client, since}` for a UI session keeper, never both ids. `waiting` is always present: the jobs and UI sessions waiting for this resource, next first (the first one may take it next; see Resources and locking), each `{job_id, client, submitted_at}` for a job or `{session_id, client, submitted_at}` for a UI session waiting for its resource (never both ids); empty when nobody waits. Both sim slots list the same line, and so do the four live slots. A client that must also work with an older `mac-run` treats a missing `waiting` as empty.
+- `resources`: always these ten, in this order. `holder` is `null` when free, or when the holder file is unreadable. A holder is `{job_id, client, since}` for a job runner or `{session_id, client, since}` for a UI session keeper, never both ids. `waiting` is always present: the jobs and UI sessions waiting for this resource, next first (the first one may take it next; see Resources and locking), each `{job_id, client, submitted_at}` for a job or `{session_id, client, submitted_at}` for a UI session waiting for its resource (never both ids); empty when nobody waits. Both sim slots list the same line, and so do the four live slots and the two package slots. A client that must also work with an older `mac-run` treats a missing `waiting` as empty.
 - `jobs`: non-terminal jobs, oldest first (the queue). `kind` only for test jobs.
 - `sessions`: sessions that are not `ended`, oldest first. A session whose keeper is gone is already reported as ended and is therefore not listed (see UI sessions). `resource` is present once the keeper holds its lock; `device` only when `--device` was given at start; `ends_at` only once the session is `active`. `last_activity_at` is `started_at` until the first activity.
 - `disk_free_bytes` (integer): space available on the volume of the root.
@@ -602,8 +614,8 @@ Started by `session-start` only; refused by dispatch. It is the session keeper (
 | --- | --- | --- |
 | `queued` | no | Created by submit; the runner has not started |
 | `waiting_for_lock` | no | The runner waits for the workspace lock or a global resource |
-| `building` | no | `xcodebuild build` / `build-for-testing` or the `swift test` build/run is in progress |
-| `testing` | no | The test phase (after `build-for-testing`) is running |
+| `building` | no | `xcodebuild build` / `build-for-testing` or `swift build --build-tests` is in progress |
+| `testing` | no | The test phase (after `build-for-testing`, or `swift test --skip-build`) is running |
 | `finished` | yes | The runner completed; outcome says how |
 | `failed` | yes | `mac-run` or the runner failed: outcome `error`, e.g. the runner could not be started or died |
 | `cancelled` | yes | Cancelled; outcome `cancelled` |
@@ -611,7 +623,7 @@ Started by `session-start` only; refused by dispatch. It is the session keeper (
 | Outcome | Exit code | When |
 | --- | --- | --- |
 | `passed` | 0 | Build or tests succeeded |
-| `tests_failed` | 1 | Tests ran and at least one failed |
+| `tests_failed` | 1 | Tests ran and at least one failed, or package tests passed their time limit |
 | `build_failed` | 2 | The build failed |
 | `lock_timeout` | 3 | A lock was not acquired within `lock_wait_seconds` |
 | `cancelled` | 5 | Cancelled |
@@ -754,6 +766,7 @@ The session's state records the app's path, bundle identifier, executable and, o
   locks/
     build.lock  mac-desktop.lock  sim-slot-1.lock  sim-slot-2.lock  gc.lock
     live-slot-1.lock ... live-slot-4.lock
+    package-slot-1.lock  package-slot-2.lock
   live/          (watchdog-proven-<sha256> markers, see Live sessions)
   packages/
     xcode/  swiftpm/
@@ -871,14 +884,14 @@ A macOS `ui` or `all` run can fail many tests at once with `Failed to look up sc
 
 ## Resources and locking
 
-Locks are flock files under `locks/` (the kernel drops them when a process dies). The global resources are `build`, `mac-desktop`, `sim-slot-1`, `sim-slot-2`, `live-slot-1` to `live-slot-4`.
+Locks are flock files under `locks/` (the kernel drops them when a process dies). The global resources are `build`, `mac-desktop`, `sim-slot-1`, `sim-slot-2`, `live-slot-1` to `live-slot-4`, `package-slot-1`, `package-slot-2`.
 
 - A job holds its workspace lock (`workspaces/<id>/.job.lock`) for its whole run, so two jobs never run in one workspace at once.
-- The build phase holds `build` (for `build`, `build-for-testing` and `swift test`).
-- For the test phase the job releases `build` and takes `mac-desktop` (every macOS `xcodebuild` test kind) or a free `sim-slot` (iOS simulator).
+- The build phase holds `build` (for `build`, `build-for-testing` and `swift build --build-tests`).
+- For the test phase the job releases `build` and takes `mac-desktop` (every macOS `xcodebuild` test kind) or a free `sim-slot` (iOS simulator). A package test job takes a free `package-slot` (see [Package tests](#package-tests)).
 - A job never holds two global resources at once. (`sims-setup` is the exception: it holds both sim slots.)
 - A UI session keeper holds one global resource for the whole session (`mac-desktop`, a `sim-slot` or a `live-slot`), after waiting for it in the same line as the jobs (see UI sessions, Locks). A job and a session therefore exclude each other on `mac-desktop` and on a slot.
-- A job that cannot get a lock polls for it, in a line. UI sessions wait in the same line (see UI sessions, Locks), with their request's `submitted_at`; what follows holds for them too, with `waiting` and the keeper's `session.lock` in place of `waiting_for_lock` and `runner.lock`. The jobs waiting for the same lock form the line, ordered by `submitted_at`, then by id, where a CI job counts as submitted 15 minutes earlier than its `submitted_at` (the CI head start, a fixed constant: going first always would keep an agent behind a whole burst of CI runs and past its wait limit). When a job or a session takes a lock, it writes one line to its log, such as `[mac-run] Took mac-desktop at 14:02:11 after 12m 30s in line.`, with the time counted from when it began waiting for that lock. A job is in the line while its status is `waiting_for_lock` with a `waiting_for` that shares a lock name with the one it waits for, and its runner is alive (it holds `runner.lock`): a runner that crashed, and a job that ended, timed out or was cancelled, leaves the line at once. A waiter tries the lock only when it is its turn: when no live waiter is ahead of it, or when fewer waiters are ahead than the job has free candidate locks (with the two sim slots the second in line also tries when both slots are free). Otherwise it leaves a free lock alone, so the order holds even though the waiters poll at different moments. A job that is not yet in the line and has nobody ahead tries at once. Its message names its place, for example `Waiting for mac-desktop: 2nd in line, behind ci job <id>; held by agent session <id> since HH:MM…` (the holder part is left out when the lock is free; for the sim slots the lock is `sim-slot-1 or sim-slot-2` and the holder is the first slot's). The wait is one budget: every lock the job takes (the workspace lock, `build`, then `mac-desktop` or a `sim-slot`) shares the deadline `submitted_at + lock_wait_seconds`, so time spent waiting for one lock, or queued before the runner started, is not available to the next. When the deadline has passed, the job ends with outcome `lock_timeout`.
+- A job that cannot get a lock polls for it, in a line. UI sessions wait in the same line (see UI sessions, Locks), with their request's `submitted_at`; what follows holds for them too, with `waiting` and the keeper's `session.lock` in place of `waiting_for_lock` and `runner.lock`. The jobs waiting for the same lock form the line, ordered by `submitted_at`, then by id, where a CI job counts as submitted 15 minutes earlier than its `submitted_at` (the CI head start, a fixed constant: going first always would keep an agent behind a whole burst of CI runs and past its wait limit). When a job or a session takes a lock, it writes one line to its log, such as `[mac-run] Took mac-desktop at 14:02:11 after 12m 30s in line.`, with the time counted from when it began waiting for that lock. A job is in the line while its status is `waiting_for_lock` with a `waiting_for` that shares a lock name with the one it waits for, and its runner is alive (it holds `runner.lock`): a runner that crashed, and a job that ended, timed out or was cancelled, leaves the line at once. A waiter tries the lock only when it is its turn: when no live waiter is ahead of it, or when fewer waiters are ahead than the job has free candidate locks (with the two sim slots the second in line also tries when both slots are free). Otherwise it leaves a free lock alone, so the order holds even though the waiters poll at different moments. A job that is not yet in the line and has nobody ahead tries at once. Its message names its place, for example `Waiting for mac-desktop: 2nd in line, behind ci job <id>; held by agent session <id> since HH:MM…` (the holder part is left out when the lock is free; for the sim slots the lock is `sim-slot-1 or sim-slot-2` and the holder is the first slot's). The wait is one budget: every lock the job takes (the workspace lock, `build`, then `mac-desktop`, a `sim-slot` or a `package-slot`) shares the deadline `submitted_at + lock_wait_seconds`, so time spent waiting for one lock, or queued before the runner started, is not available to the next. When the deadline has passed, the job ends with outcome `lock_timeout`.
 - Performance tests (test names containing `Performance`) are skipped unless `--include-performance` is given.
 - UI tests (`--kind ui` and the UI part of `all`, on both platforms) run with a per-test time limit: `-test-timeouts-enabled YES -default-test-execution-time-allowance <N> -maximum-test-execution-time-allowance 600`, where N is `--test-timeout` (default 300). A test that runs longer fails by name in the results summary, with xcresult's timeout message as the failure message. xcodebuild rounds the allowance up to whole minutes. `all` runs unit and UI tests in one xcodebuild invocation, so its limit covers the unit tests too. `unit` and `package` runs get no limit: a hanging unit test is rare, and a one-minute granularity suits UI tests.
 - macOS UI and `all` test kinds run serially (no parallel testing); macOS unit tests may run in parallel. iOS simulator tests always run serially (`-parallel-testing-enabled NO`): parallel testing would clone the destination into `~/Library/Developer/XCTestDevices`, outside the simulator pool.
@@ -904,10 +917,10 @@ macOS UI work runs on builder's real desktop, so other apps and their windows ca
 Test runs must not fill the internal disk, whatever the tests name their files.
 
 - **Temp folders.** A process with `DIRHELPER_USER_DIR_SUFFIX=<name>` in its environment gets `<builder's temp folder>/<name>/` as its user temp folder (and `<cache folder>/<name>/` as its cache folder); `TMPDIR` does not do that. `mac-run` uses one fixed name per exclusive resource, so two running jobs never share one. The names are short because a socket at `<temp folder>/<UUID>.sock` must fit in the 104 bytes of a Unix socket path:
-  - `mn-b` for the tools run under the `build` lock (`build`, `build-for-testing`, `swift test`);
+  - `mn-b` for the tools run under the `build` lock (`build`, `build-for-testing`, `swift build --build-tests`);
   - `mn-d` for macOS test runs and XCTest driver sessions, which hold `mac-desktop`.
 
-  The tools also get `TEST_RUNNER_DIRHELPER_USER_DIR_SUFFIX`, which `xcodebuild` hands on to the test processes, and macOS UI runs add the variable to `UITargetAppEnvironmentVariables` in the staged `.xctestrun`, because the app under test does not inherit the environment. iOS simulator tests get nothing. The app of a UI session is launched without it.
+  The tools also get `TEST_RUNNER_DIRHELPER_USER_DIR_SUFFIX`, which `xcodebuild` hands on to the test processes, and macOS UI runs add the variable to `UITargetAppEnvironmentVariables` in the staged `.xctestrun`, because the app under test does not inherit the environment. iOS simulator tests get nothing, and neither does the package test run (`swift test --skip-build`): its temporary files go to builder's temp folder itself, and `mac-run` does not delete them. The app of a UI session is launched without it.
 - **Emptying.** While the lock is held, the folder's contents are deleted before and after the job or session, through [the confined delete routine](#the-confined-delete-routine). A failure is logged and does not change the outcome. macOS does not let builder remove such a folder itself, so the names are reused. The suffixed cache folder is left alone: it is a reusable cache. Nothing is deleted directly in builder's temp folder, which holds live files of macOS services and runner sockets.
 - **Derived data.** Every `test-without-building` passes `-derivedDataPath`, without which each run adds a folder to `~/Library/Developer/Xcode/DerivedData`. macOS UI runs use `DerivedData/` in the job's stage (the build volume would raise a privacy prompt), which the next staging deletes and stage eviction covers. Other test runs use the workspace's `DerivedData`, and the XCTest driver `driver/DerivedData` in the session's internal folder.
 - **Limits.** Apple does not document the variable; if a macOS release stops honouring it, files pile up in the temp folder again and `doctor`'s `internal-disk` check is the backstop. Sandboxed processes ignore it: see Old test files.

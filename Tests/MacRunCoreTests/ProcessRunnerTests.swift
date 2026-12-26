@@ -69,6 +69,20 @@ import Testing
         #expect(exitStatus == 128 + SIGKILL)
     }
 
+    @Test func runAppendingOutputKillsChildAndThrowsTimedOutWhenDeadlinePasses() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let started = Date()
+
+        #expect(throws: ProcessRunnerError.self) {
+            try ProcessRunner.runAppendingOutput(
+                "/bin/sleep", ["60"], currentDirectory: nil, logFile: directory.appending(path: "log.txt"),
+                timeoutSeconds: 0.5)
+        }
+
+        #expect(Date().timeIntervalSince(started) < 30)
+    }
+
     @Test func relativeExecutablePathThrows() {
         #expect(throws: ProcessRunnerError.self) {
             try ProcessRunner.run("sh", ["-c", "true"])

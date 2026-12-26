@@ -123,9 +123,20 @@ import Testing
     }
 
     private let swiftTestBase = [
-        "swift", "test", "--package-path", "/src/pkg", "--scratch-path", "/job/scratch",
+        "swift", "test", "--skip-build", "--package-path", "/src/pkg", "--scratch-path", "/job/scratch",
         "--cache-path", "/cache", "--parallel", "--xunit-output", "/job/x.xml",
     ]
+
+    @Test func swiftBuildTestsCompilesInTheFoldersTheTestRunReads() {
+        let arguments = XcodebuildInvocation.swiftBuildTests(
+            packageDirectory: URL(filePath: "/src/pkg"), scratchDirectory: URL(filePath: "/job/scratch"),
+            cacheDirectory: URL(filePath: "/cache"))
+
+        #expect(arguments == [
+            "swift", "build", "--build-tests", "--package-path", "/src/pkg", "--scratch-path", "/job/scratch",
+            "--cache-path", "/cache",
+        ])
+    }
 
     @Test func swiftTestSkipsPerformanceTestsByDefault() {
         #expect(makeSwiftTestArguments(includePerformance: false) == swiftTestBase + ["--skip", "Performance"])

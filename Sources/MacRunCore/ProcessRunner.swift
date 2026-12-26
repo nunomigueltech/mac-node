@@ -64,12 +64,14 @@ public enum ProcessRunner {
 
     /// Runs to completion with stdout and stderr appended to `logFile`.
     /// `onLaunch` receives the child's pid right after launch.
+    /// A child still running after `timeoutSeconds` is killed with SIGKILL and `timedOut` is thrown.
     /// Returns the exit status, or 128 + signal when the child was killed by a signal.
     public static func runAppendingOutput(
         _ executablePath: String,
         _ arguments: [String],
         currentDirectory: URL?,
         logFile: URL,
+        timeoutSeconds: TimeInterval? = nil,
         additionalEnvironment: [String: String] = [:],
         onLaunch: (@Sendable (Int32) -> Void)? = nil
     ) throws -> Int32 {
@@ -85,8 +87,13 @@ public enum ProcessRunner {
         process.standardError = logHandle
 
         try process.run()
+        let deadline = timeoutSeconds.map { KillAtDeadline(process, after: $0) }
         onLaunch?(process.processIdentifier)
         process.waitUntilExit()
+        if let deadline, let timeoutSeconds, deadline.finish() {
+            throw ProcessRunnerError.timedOut(
+                executablePath: executablePath, arguments: arguments, seconds: timeoutSeconds)
+        }
         return exitStatus(of: process)
     }
 

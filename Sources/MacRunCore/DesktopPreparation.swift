@@ -47,6 +47,8 @@ struct DesktopPreparation: Sendable {
     var pause: @Sendable (TimeInterval) -> Void
     /// Not `readApps`: that list is a snapshot this process never refreshes, so it misses apps launched later.
     var readProcesses: @Sendable () -> [RunningProcess]
+    /// The arguments the process was started with, its own name first; empty when they cannot be read.
+    var readLaunchArguments: @Sendable (Int32) -> [String]
     var requestQuit: @Sendable (Int32) -> Void
     var forceQuit: @Sendable (Int32) -> Void
     /// Asks the system, because `NSRunningApplication.isTerminated` only updates through the main run loop.
@@ -92,6 +94,22 @@ struct DesktopPreparation: Sendable {
         let kept = keptDirectories.flatMap { Self.chooseProcessesToStop(from: readProcesses(), insideDirectory: resolved($0)) }
         let leftRunning = Self.chooseProcessesToStop(from: readProcesses(), insideDirectory: resolved(directory))
             .filter { process in !kept.contains { $0.pid == process.pid } }
+        quitThenForce(leftRunning, from: directory, log: log)
+    }
+
+    /// Stops every process with a path inside `directory` in its launch arguments, such as a test process that
+    /// runs from Xcode and loads a bundle there. Signals those processes only, not their children. Never fails.
+    func stopProcesses(launchedWith directory: URL, log: (String) -> Void) {
+        let path = directory.path(percentEncoded: false)
+        let directoryPrefix = path.hasSuffix("/") ? path : path + "/"
+        let leftRunning = readProcesses().filter { process in
+            readLaunchArguments(process.pid).contains { $0.contains(directoryPrefix) }
+        }
+        quitThenForce(leftRunning, from: directory, log: log)
+    }
+
+    /// Asks each to quit, waits up to `quitGraceSeconds`, then forces the rest.
+    private func quitThenForce(_ leftRunning: [RunningProcess], from directory: URL, log: (String) -> Void) {
         guard !leftRunning.isEmpty else { return }
         leftRunning.forEach { requestQuit($0.pid) }
         var waitedSeconds: TimeInterval = 0
@@ -133,6 +151,17 @@ struct DesktopPreparation: Sendable {
         return pathBytes.isEmpty ? nil : String(decoding: pathBytes, as: UTF8.self)
     }
 
+    /// The arguments in a `KERN_PROCARGS2` buffer: they follow the path and its NUL padding, each ending in a
+    /// NUL, and the environment comes after them.
+    static func launchArguments(fromProcessArguments arguments: some Collection<UInt8>) -> [String] {
+        let argumentCount = arguments.prefix(MemoryLayout<Int32>.size).reversed().reduce(0) { $0 << 8 | Int($1) }
+        return arguments.dropFirst(MemoryLayout<Int32>.size)
+            .drop { $0 != 0 }.drop { $0 == 0 }
+            .split(separator: 0, omittingEmptySubsequences: false)
+            .prefix(argumentCount)
+            .map { String(decoding: $0, as: UTF8.self) }
+    }
+
     /// The regular apps that are not hidden yet and show a window, leaving out the app under test. Finder is one
     /// of them: hiding it only takes its windows off the screen.
     static func chooseAppsToHide(from apps: [DesktopApp], keeping bundleID: String?) -> [DesktopApp] {
@@ -172,6 +201,7 @@ extension DesktopPreparation {
         activateApp: { _ = NSRunningApplication(processIdentifier: $0)?.activate() },
         pause: { Thread.sleep(forTimeInterval: $0) },
         readProcesses: readAllProcesses,
+        readLaunchArguments: { readProcessArgumentsBuffer(of: $0).map { launchArguments(fromProcessArguments: $0) } ?? [] },
         requestQuit: { pid in
             if let app = NSRunningApplication(processIdentifier: pid) { _ = app.terminate() } else { kill(pid, SIGTERM) }
         },
@@ -196,12 +226,16 @@ extension DesktopPreparation {
     private static func readExecutablePath(of pid: Int32) -> String? {
         var pathBuffer = [CChar](repeating: 0, count: 4096)
         if proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count)) > 0 { return String(cString: pathBuffer) }
+        return readProcessArgumentsBuffer(of: pid).flatMap { launchPath(fromProcessArguments: $0) }
+    }
+
+    private static func readProcessArgumentsBuffer(of pid: Int32) -> ArraySlice<UInt8>? {
         var argumentsSize = 0
         var mib = [CTL_KERN, KERN_PROCARGS2, pid]
         guard sysctl(&mib, UInt32(mib.count), nil, &argumentsSize, nil, 0) == 0, argumentsSize > 0 else { return nil }
         var arguments = [UInt8](repeating: 0, count: argumentsSize)
         guard sysctl(&mib, UInt32(mib.count), &arguments, &argumentsSize, nil, 0) == 0 else { return nil }
-        return launchPath(fromProcessArguments: arguments.prefix(argumentsSize))
+        return arguments.prefix(argumentsSize)
     }
 
     private static func readRunningApps() -> [DesktopApp] {
