@@ -28,7 +28,7 @@ struct MacOSUIDriver: UIDriver {
         case .reset: try resetApp()
         case .screenshot: break
         case .tree(let maxDepth): return try readTreeInScreenshotPixels(maxDepth: maxDepth)
-        case .logs(let maxBytes): return UIResult(logs: try readAppLogs(maxBytes: maxBytes))
+        case .logs(let maxBytes): return UIResult(logs: try readLogs(maxBytes: maxBytes))
         case .tap(let target, .left, 1, []): try tap(target)
         case .tap(let target, let button, let count, let modifiers):
             try commands.click(at: try endpoint(of: target), button: button, count: count, modifiers: modifiers)
@@ -52,6 +52,13 @@ struct MacOSUIDriver: UIDriver {
             preconditionFailure("\(operation) is not supported on macOS and was refused before the driver")
         }
         return UIResult()
+    }
+
+    /// A live app is a child of the session keeper, so its output is in the harness's log.
+    private func readLogs(maxBytes: Int) throws -> AppLogChunk {
+        status.target == .live
+            ? try readAppLogs(maxBytes: maxBytes, from: files.liveHarnessLog, isHarnessLog: true)
+            : try readAppLogs(maxBytes: maxBytes, from: files.appOutputLog)
     }
 
     func captureScreenshot() throws -> UIScreenshot? {
@@ -154,9 +161,13 @@ struct MacOSUIDriver: UIDriver {
     /// Writes the window's screenshot to `screen.png` and returns the window's size in points.
     private func captureWindow() throws -> Size {
         guard let window = try run("capture", ["--output", files.screenshotPNG.path]).window else {
-            throw CommandLineError.refused("\(status.app.bundleID) has no window on screen")
+            throw makeNoWindowError()
         }
         return Size(width: window.width, height: window.height)
+    }
+
+    private func makeNoWindowError() -> CommandLineError {
+        .refused("\(status.app.bundleID) has no window on screen; if it was closed, reopen it from the Window menu")
     }
 
     private func readTree(maxDepth: Int?) throws -> MacAppAnswer {
@@ -167,7 +178,7 @@ struct MacOSUIDriver: UIDriver {
     private func readTreeInScreenshotPixels(maxDepth: Int?) throws -> UIResult {
         let answer = try readTree(maxDepth: maxDepth)
         guard let window = answer.window else {
-            throw CommandLineError.refused("\(status.app.bundleID) has no window on screen")
+            throw makeNoWindowError()
         }
         let geometry = ScreenshotGeometry(pointSize: Size(width: window.width, height: window.height))
         let origin = Point(x: window.x, y: window.y)

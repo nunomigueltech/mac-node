@@ -113,6 +113,8 @@ public struct CopyLaunch: Sendable {
 
         var environment = try DetachedProcess.makeEnvironment()
         environment += ["HARNESS=1", "DYLD_INSERT_LIBRARIES=\(harness.path)", "HARNESS_LIMIT=\(limitSeconds)"]
+        // The app's `Logger` lines then reach its standard error, which `logs` reads, as on the desktop.
+        environment.append("OS_ACTIVITY_DT_MODE=YES")
         if let proof { environment.append("HARNESS_PROVE_VISIBLE=\(proof)") }
         do {
             let processID = try DetachedProcess.spawn(

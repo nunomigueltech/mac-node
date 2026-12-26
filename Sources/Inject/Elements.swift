@@ -104,6 +104,7 @@ struct Elements {
 
     static func topLeftFrame(of frame: NSRect) -> Frame {
         Frame(x: frame.minX, y: primaryHeight - frame.maxY, width: frame.width, height: frame.height)
+            .zeroedIfNotFinite
     }
 
     @MainActor

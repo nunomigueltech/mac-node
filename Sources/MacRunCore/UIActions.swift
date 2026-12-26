@@ -182,11 +182,12 @@ extension UIDriver {
     }
 
     /// Returns what the app wrote since the last call, at most `maxBytes`, and moves the cursor past it.
-    func readAppLogs(maxBytes: Int) throws -> AppLogChunk {
+    /// `isHarnessLog` says that `logFile` is a live app's, which holds the harness's lines too.
+    func readAppLogs(maxBytes: Int, from logFile: URL, isHarnessLog: Bool = false) throws -> AppLogChunk {
         let cursorFile = files.logsCursor
         let storedCursor = (try? String(contentsOf: cursorFile, encoding: .utf8))
             .flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        guard let log = try? FileHandle(forReadingFrom: files.appOutputLog) else {
+        guard let log = try? FileHandle(forReadingFrom: logFile) else {
             return AppLogChunk(text: "", truncated: false)
         }
         defer { try? log.close() }
@@ -194,12 +195,38 @@ extension UIDriver {
         let logSize = Int(try log.seekToEnd())
         let startOffset = storedCursor.flatMap { $0 <= logSize ? $0 : nil } ?? 0  // A relaunch may have emptied the log.
         try log.seek(toOffset: UInt64(startOffset))
-        let bytes = try log.read(upToCount: maxBytes) ?? Data()
+        // The harness's lines do not count towards `maxBytes`, so the chunk is cut after they are left out.
+        let bytes = try (isHarnessLog ? log.readToEnd() : log.read(upToCount: maxBytes)) ?? Data()
 
-        let (text, consumedByteCount) = Self.decodeWholeCharacters(bytes)
+        let (text, consumedByteCount) =
+            isHarnessLog
+            ? Self.readAppLines(in: bytes, maxBytes: maxBytes) : Self.decodeWholeCharacters(bytes)
         let endOffset = startOffset + consumedByteCount
         try Data(String(endOffset).utf8).write(to: cursorFile, options: .atomic)
         return AppLogChunk(text: text, truncated: endOffset < logSize)
+    }
+
+    private static var harnessLinePrefixes: [Data] { [Data("HARNESS ".utf8), Data("GUARD ".utf8)] }
+
+    /// What the app itself wrote in `bytes` of a harness log: at most `maxBytes` of it, in whole lines unless one
+    /// line is longer, and how many of `bytes` that used up.
+    private static func readAppLines(in bytes: Data, maxBytes: Int) -> (text: String, byteCount: Int) {
+        var appBytes = Data()
+        var offset = bytes.startIndex
+        while offset < bytes.endIndex {
+            let lineEnd = bytes[offset...].firstIndex(of: UInt8(ascii: "\n")).map { $0 + 1 } ?? bytes.endIndex
+            let line = bytes[offset..<lineEnd]
+            if !harnessLinePrefixes.contains(where: line.starts(with:)) {
+                if appBytes.count + line.count > maxBytes {
+                    guard appBytes.isEmpty else { break }
+                    let part = decodeWholeCharacters(line.prefix(maxBytes))
+                    return (part.text, offset - bytes.startIndex + part.byteCount)
+                }
+                appBytes += line
+            }
+            offset = lineEnd
+        }
+        return (String(decoding: appBytes, as: UTF8.self), offset - bytes.startIndex)
     }
 
     /// Leaves out a character that the chunk ends in the middle of; the next call returns it whole.

@@ -64,7 +64,9 @@ enum UIOperation: Equatable {
     func isSupported(on target: SessionTarget) -> Bool {
         if target == .live {
             return switch self {
-            case .screenshot, .tree, .tap, .type, .key, .waitFor, .menuSelect, .hover, .menuList, .scroll, .drag: true
+            case .screenshot, .tree, .logs, .tap, .type, .key, .waitFor, .menuSelect, .windowResize, .hover, .menuList, .scroll,
+                .drag:
+                true
             default: false
             }
         }

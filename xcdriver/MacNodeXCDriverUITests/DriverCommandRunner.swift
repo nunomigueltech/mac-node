@@ -40,6 +40,7 @@ struct DriverCommandRunner {
             case .click, .clickElement: throw unservedCommand("click")
             case .hover: throw unservedCommand("hover")
             case .menuList: throw unservedCommand("menu-list")
+            case .quit: throw unservedCommand("quit")
             }
         } catch {
             return DriverResponse(id: request.id, error: error)

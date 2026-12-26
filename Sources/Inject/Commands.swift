@@ -52,6 +52,19 @@ enum Commands {
             server.after(0.05, tick)
         }
         func ok() -> DriverResponse { DriverResponse(id: request.id, window: canvasFrame) }
+        /// The answer to `hello`. A copy with a database outside its own temporary folder is refused: it may hold
+        /// data that is not a test's.
+        func describeStartedCopy() -> DriverResponse {
+            let databases = Harness.openDatabases()
+            if let outside = databases.first(where: { !$0.isTemporary }) {
+                return DriverResponse(
+                    id: request.id, exitCode: 70,
+                    message: "The app opened a database outside its temporary folder: \(outside.path)")
+            }
+            var response = ok()
+            response.openDatabases = databases.map(\.path)
+            return response
+        }
         do {
             switch request.command {
             case .hello:
@@ -60,7 +73,13 @@ enum Commands {
                         return answer(DriverResponse(id: request.id, exitCode: 70, message: "The app opened no window"))
                     }
                     Harness.switchOnAccessibility()
-                    server.after(0.3) { answerWhenQuiet(ok) }
+                    server.after(0.3) { answerWhenQuiet(describeStartedCopy) }
+                }
+            case .quit:
+                answer(ok())
+                server.after(0.1) {
+                    Harness.removeCleanStorePreferences()
+                    NSApp.terminate(nil)
                 }
             case .drag(let gesture):
                 try drag(gesture) { error in
@@ -84,7 +103,7 @@ enum Commands {
                 }
                 switch action {
                 case .capture:
-                    guard let png = Picture.png() else { throw MacUIError.invalidInput("The app has no window to draw") }
+                    guard let png = Picture.png() else { throw MacUIError.invalidInput(noWindowMessage) }
                     answer(DriverResponse(id: request.id, window: canvasFrame, pngBase64: png.base64EncodedString()))
                 case .tree(let maxDepth):
                     let elements = Elements.read()
@@ -112,13 +131,48 @@ enum Commands {
                         if let error { return answer(DriverResponse(id: request.id, error: error)) }
                         answerWhenQuiet(ok)
                     }
-                case .terminate, .resize:
+                case .resize(let width, let height):
+                    let requested = Size(width: Double(width), height: Double(height))
+                    let window = try resizeMainWindow(to: requested)
+                    // Read once the app is quiet: SwiftUI can take a size back.
+                    answerWhenQuiet {
+                        do {
+                            let reached = Size(width: window.frame.width, height: window.frame.height)
+                            try WindowResize.checkReached(reached, requested: requested)
+                            return ok()
+                        } catch {
+                            return DriverResponse(id: request.id, error: error)
+                        }
+                    }
+                case .terminate:
                     throw MacUIError.invalidInput("\(arguments.first ?? "") is not supported in a live app")
                 }
             }
         } catch {
             answer(DriverResponse(id: request.id, error: error))
         }
+    }
+
+    private static let noWindowMessage =
+        "The app has no open window (cmd-W closes it). Reopen it from the Window menu with menu_select, "
+        + "for Carrel Writer: [\"Window\", \"Carrel Writer\"]"
+
+    /// Gives the main window the size, within the limits that hold when a user resizes it, and keeps its top left
+    /// corner. Returns the window.
+    private static func resizeMainWindow(to requested: Size) throws -> NSWindow {
+        let titled = server.visible.filter { $0.styleMask.contains(.titled) && !($0 is NSPanel) && $0.sheetParent == nil }
+        guard let window = NSApp.mainWindow.flatMap({ $0.isVisible && $0.sheetParent == nil ? $0 : nil }) ?? titled.first
+        else { throw MacUIError.invalidInput(noWindowMessage) }
+        guard window.styleMask.contains(.resizable) else { throw MacUIError.invalidInput("The window cannot be resized") }
+        let contentMinimum = window.frameRect(forContentRect: NSRect(origin: .zero, size: window.contentMinSize)).size
+        let wanted = NSSize(
+            width: min(max(requested.width, window.minSize.width, contentMinimum.width), window.maxSize.width),
+            height: min(max(requested.height, window.minSize.height, contentMinimum.height), window.maxSize.height))
+        let size = window.delegate?.windowWillResize?(window, to: wanted) ?? wanted
+        window.setFrame(
+            NSRect(x: window.frame.minX, y: window.frame.maxY - size.height, width: size.width, height: size.height),
+            display: true)
+        return window
     }
 
     private static var canvasFrame: Frame? {

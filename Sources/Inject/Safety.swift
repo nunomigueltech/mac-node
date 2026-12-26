@@ -500,6 +500,9 @@ func proveGuard(_ mode: String) {
                         say("PROVE \(mode) appWindow none")
                     }
                     let shown = onScreen.contains(true) || proofs.isEmpty
+                    for database in Harness.openDatabases() {
+                        say("PROVE \(mode) database temporary=\(database.isTemporary) path=\(database.path)")
+                    }
                     say("PROVE \(mode) alive 2 s after showing: windows=\(proofs.count) each=\(onScreen) visibleToAppKit=\(proofs.map(\.isVisible)) onScreenInServer=\(shown)")
                     proofs.forEach { $0.orderOut(nil) }
                     proofFinished = true

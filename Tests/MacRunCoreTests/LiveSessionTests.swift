@@ -161,7 +161,8 @@ struct LiveSessionTests {
         #expect(UIOperation.tree(maxDepth: nil).isSupported(on: .live))
         #expect(!UIOperation.reset.isSupported(on: .live))
         #expect(!UIOperation.terminate.isSupported(on: .live))
-        #expect(!UIOperation.logs(maxBytes: 1).isSupported(on: .live))
+        #expect(UIOperation.logs(maxBytes: 1).isSupported(on: .live))
+        #expect(UIOperation.windowResize(width: 900, height: 700).isSupported(on: .live))
     }
 
     @Test func givesALiveCopyAPreparedDataSetOrAnEmptyStore() {

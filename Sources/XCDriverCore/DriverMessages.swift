@@ -27,6 +27,8 @@ public enum DriverCommand: Equatable, Codable, Sendable {
     case clickElement(element: ElementReference, button: MouseButton)
     /// The items of the menu bar's menu named by `path`; with an empty path, of the open menu, or the bar's titles.
     case menuList(path: [String])
+    /// Ends the app as its Quit item does, so that what it saves on quitting is saved.
+    case quit
 }
 
 public enum MouseButton: String, CaseIterable, Codable, Sendable {
@@ -183,6 +185,8 @@ public struct DriverResponse: Equatable, Codable, Sendable {
     public var menu: [MenuEntry]?
     /// One for each node of `tree`, in flattened order; only a live session's copy sends them.
     public var facts: [NodeFacts]?
+    /// The database files a live app's copy holds open, in its answer to `hello`.
+    public var openDatabases: [String]?
 
     public init(
         id: String, exitCode: Int32 = 0, message: String? = nil, window: Frame? = nil,
