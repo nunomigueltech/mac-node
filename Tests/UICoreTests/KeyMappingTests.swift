@@ -19,6 +19,15 @@ import Testing
     #expect((one.macKeyCode, one.hidUsage) == (18, 30))
 }
 
+@Test(arguments: [
+    ("comma", 43, 54), ("period", 47, 55), ("slash", 44, 56), ("left-bracket", 33, 47), ("right-bracket", 30, 48),
+    ("semicolon", 41, 51), ("quote", 39, 52), ("backslash", 42, 49), ("grave", 50, 53),
+])
+func mapsPunctuationKeys(name: String, macKeyCode: Int, hidUsage: Int) throws {
+    let key = try #require(Key(name: name))
+    #expect((Int(key.macKeyCode), Int(key.hidUsage)) == (macKeyCode, hidUsage))
+}
+
 @Test func mapsModifiers() {
     #expect(Modifier.cmd.hidUsage == 227)
     #expect(Modifier.shift.hidUsage == 225)
@@ -31,7 +40,7 @@ import Testing
 }
 
 @Test func offersEveryNameOfTheKeyEnum() {
-    #expect(Key.allNames.count == 16 + 26 + 10)
+    #expect(Key.allNames.count == 25 + 26 + 10)
 }
 
 @Test func mapsEqualAndMinusToMacAndHIDCodes() throws {

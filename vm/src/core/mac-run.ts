@@ -194,7 +194,7 @@ export interface Screenshot {
 
 export type UiAction =
   | "launch" | "terminate" | "reset" | "screenshot" | "tree" | "logs" | "tap" | "type" | "key" | "drag" | "scroll"
-  | "swipe" | "wait-for" | "menu-select" | "window-resize" | "open-url" | "set-location" | "push" | "grant"
+  | "swipe" | "wait-for" | "menu-select" | "hover" | "menu-list" | "window-resize" | "open-url" | "set-location" | "push" | "grant"
   | "device" | "appearance";
 
 /** What `mac-run ui` prints: the action's own result fields (tree, logs, ...) plus a screenshot for most actions. */
@@ -213,6 +213,8 @@ export interface UiOptions {
   label?: string;
   x?: number;
   y?: number;
+  button?: "left" | "right";
+  count?: number;
   text?: string;
   key?: string;
   modifiers?: KeyModifier[];

@@ -111,46 +111,6 @@ func stayInBackground() {
     replace(NSRunningApplication.self, "activateWithOptions:", { (_: AnyObject, _: UInt) -> Bool in false } as @convention(block) (AnyObject, UInt) -> Bool)
 }
 
-nonisolated(unsafe) var keptSessions: [AnyObject] = []
-
-/// Replaces every method that can start a system drag. None calls through, so no real drag can start.
-@MainActor
-func blockAllDragStarts() {
-    let prefixes = ["beginDragging", "_beginDragging", "dragImage", "_dragImage", "dragFile", "dragPromisedFiles", "startDrag", "_startDrag", "beginDrag", "_beginDrag"]
-    var blocked: [String] = []
-    for name in ["NSView", "NSWindow", "NSCoreDragManager", "NSDragManager", "NSApplication", "NSTableView", "NSOutlineView", "NSCollectionView"] {
-        guard let cls: AnyClass = NSClassFromString(name) else { continue }
-        var count: UInt32 = 0
-        guard let list = class_copyMethodList(cls, &count) else { continue }
-        defer { free(list) }
-        for index in 0..<Int(count) {
-            let method = list[index]
-            let selector = NSStringFromSelector(method_getName(method))
-            guard prefixes.contains(where: { selector.hasPrefix($0) }) else { continue }
-            var returnType = [CChar](repeating: 0, count: 8)
-            method_getReturnType(method, &returnType, 8)
-            let returnsObject = returnType[0] == CChar(UInt8(ascii: "@"))
-            let block: @convention(block) (AnyObject) -> AnyObject? = { me in
-                say("BLOCKED drag \(name) \(selector) by \(type(of: me))")
-                guard returnsObject else { return nil }
-                let session = class_createInstance(NSDraggingSession.self, 0) as AnyObject
-                keptSessions.append(session)
-                return session
-            }
-            method_setImplementation(method, imp_implementationWithBlock(block))
-            blocked.append("\(name).\(selector)")
-        }
-    }
-    // The entry point SwiftUI uses on macOS 26, and the two public ones, must be among them.
-    let needed = ["NSView.beginDraggingSessionWithItems:gesture:source:", "NSView.beginDraggingSessionWithItems:event:source:"]
-    let missing = needed.filter { !blocked.contains($0) }
-    say("drag blocked=\(blocked.count) gesture=\(blocked.contains(needed[0]) ? "yes" : "NO") names=\(blocked.joined(separator: ","))")
-    if !missing.isEmpty {
-        say("FATAL drag entry points not replaced: \(missing)")
-        _exit(94)
-    }
-}
-
 /// The app's copy and paste go to a board of its own; the writer's clipboard is never read or written. The find,
 /// drag, font and ruler boards are shared with every app as well, so each gets its own too.
 @MainActor
@@ -173,16 +133,28 @@ func fakeClipboard() {
     method_setImplementation(method, imp_implementationWithBlock(block))
 }
 
+/// The titles (empty when unknown) of the panels, sheets, alerts and modal windows blocked since the last request
+/// began: the app asked something that nobody can answer.
+nonisolated(unsafe) var blockedDialogs: [String] = []
+
+private func noteBlockedDialog(_ what: String, _ dialog: AnyObject?) {
+    say("BLOCKED \(what)")
+    let title = MainActor.assumeIsolated {
+        (dialog as? NSAlert)?.messageText ?? (dialog as? NSSavePanel)?.title ?? (dialog as? NSWindow)?.title
+    }
+    blockedDialogs.append(title ?? "")
+}
+
 /// Panels, alerts, printing and links would put something on the real desktop.
 @MainActor
 func blockExits() {
     func blocked(_ what: String) { say("BLOCKED \(what)") }
     for cls in [NSAlert.self, NSSavePanel.self, NSOpenPanel.self] as [AnyClass] {
-        replace(cls, "runModal", { (_: AnyObject) -> Int in blocked("runModal"); return 0 } as @convention(block) (AnyObject) -> Int)
-        replace(cls, "beginSheetModalForWindow:completionHandler:", { (_: AnyObject, _: AnyObject?, _: AnyObject?) in blocked("panel sheet") } as @convention(block) (AnyObject, AnyObject?, AnyObject?) -> Void)
-        replace(cls, "beginWithCompletionHandler:", { (_: AnyObject, _: AnyObject?) in blocked("panel begin") } as @convention(block) (AnyObject, AnyObject?) -> Void)
+        replace(cls, "runModal", { (dialog: AnyObject) -> Int in noteBlockedDialog("runModal", dialog); return 0 } as @convention(block) (AnyObject) -> Int)
+        replace(cls, "beginSheetModalForWindow:completionHandler:", { (dialog: AnyObject, _: AnyObject?, _: AnyObject?) in noteBlockedDialog("panel sheet", dialog) } as @convention(block) (AnyObject, AnyObject?, AnyObject?) -> Void)
+        replace(cls, "beginWithCompletionHandler:", { (dialog: AnyObject, _: AnyObject?) in noteBlockedDialog("panel begin", dialog) } as @convention(block) (AnyObject, AnyObject?) -> Void)
     }
-    replace(NSApplication.self, "runModalForWindow:", { (_: AnyObject, _: AnyObject?) -> Int in blocked("runModalForWindow"); return -1001 } as @convention(block) (AnyObject, AnyObject?) -> Int)
+    replace(NSApplication.self, "runModalForWindow:", { (_: AnyObject, window: AnyObject?) -> Int in noteBlockedDialog("runModalForWindow", window); return -1001 } as @convention(block) (AnyObject, AnyObject?) -> Int)
     replace(NSPrintOperation.self, "runOperation", { (_: AnyObject) -> Bool in blocked("print"); return false } as @convention(block) (AnyObject) -> Bool)
     blockOtherProcesses()
     blockDesktopChanges()
@@ -283,6 +255,14 @@ private func blockDesktopChanges() {
     say("desktop changes blocked=\(desktopChangingActions.count) unblocked=\(unblocked)")
     if !unblocked.isEmpty { say("FATAL desktop changes not blocked: \(unblocked)"); _exit(94) }
 }
+
+/// Menu actions that another process serves, on the real desktop or through its speakers: Look Up and Translate,
+/// web search, sharing, Writing Tools, speech, AutoFill, dictation, the character viewer and Help.
+let otherProcessActions = [
+    "_rvMenuItemAction", "_searchWithGoogleFromMenu:", "_performStandardShareMenuItem:", "showWritingTools:",
+    "startSpeaking:", "stopSpeaking:", "_handleInsertFromContactsCommand:", "_handleInsertFromPasswordsCommand:",
+    "_handleInsertFromCreditCardsCommand:", "startDictation:", "orderFrontCharacterPalette:", "showHelp:",
+]
 
 nonisolated(unsafe) var capturedMenu: NSMenu?
 

@@ -29,7 +29,11 @@ struct MacOSUIDriver: UIDriver {
         case .screenshot: break
         case .tree(let maxDepth): return try readTreeInScreenshotPixels(maxDepth: maxDepth)
         case .logs(let maxBytes): return UIResult(logs: try readAppLogs(maxBytes: maxBytes))
-        case .tap(let target): try tap(target)
+        case .tap(let target, .left, 1, []): try tap(target)
+        case .tap(let target, let button, let count, let modifiers):
+            try commands.click(at: try endpoint(of: target), button: button, count: count, modifiers: modifiers)
+        case .hover(let target): try commands.hover(at: try endpoint(of: target))
+        case .menuList(let path): return UIResult(menu: try commands.listMenu(path: path))
         case .type(let text): try type(text)
         case .key(let key, let modifiers):
             try run("key", ["--key", key.name] + modifiers.flatMap { ["--modifier", $0.rawValue] })
@@ -107,11 +111,11 @@ struct MacOSUIDriver: UIDriver {
         try commands.drag(
             DriverDrag(
                 pid: try appControl.runningPID(of: status.app), bundleID: status.app.bundleID, appPath: status.app.path,
-                from: try dragEndpoint(of: from), to: try dragEndpoint(of: to), modifiers: modifiers,
+                from: try endpoint(of: from), to: try endpoint(of: to), modifiers: modifiers,
                 holdSeconds: holdSeconds))
     }
 
-    private func dragEndpoint(of target: UITarget) throws -> DragEndpoint {
+    private func endpoint(of target: UITarget) throws -> DragEndpoint {
         switch target {
         case .element(.identifier(let identifier)): return .elementIdentifier(identifier: identifier)
         case .element(.label(let label)): return .elementLabel(label: label)
