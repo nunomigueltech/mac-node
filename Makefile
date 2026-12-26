@@ -25,6 +25,7 @@ clean-dist:
 # linker, and so do mac-run and mac-node-dispatch, which hold no privacy grant.
 # The XCTest session driver (scripts/build-xcdriver.sh) becomes dist/mac/xcdriver; its runner is ad-hoc signed and needs no grant.
 # libInject.dylib, the harness of live sessions, sits beside mac-run; no app build contains it.
+# The sources of the hidden-UI test layer sit beside it in dist/mac/hidden-ui.
 # AXe is fetched into dist/axe-fetch (fetch-axe.sh refuses an existing destination), then its payload,
 # the directory holding axe and Frameworks/, becomes dist/mac/AXe.
 dist-mac:
@@ -36,6 +37,7 @@ dist-mac:
 	    /usr/bin/install -m 755 "$$bin_path/$$product" "dist/mac/$$product"; \
 	done; \
 	/usr/bin/install -m 755 "$$bin_path/libInject.dylib" dist/mac/libInject.dylib
+	scripts/copy-hidden-ui-layer.sh dist/mac/hidden-ui
 	[ "$${SIGN_IDENTITY+set}" != set ] || scripts/sign-macui.sh dist/mac/macui "$$SIGN_IDENTITY"
 	scripts/configure-rrsync.sh dist/mac
 	scripts/build-xcdriver.sh dist/mac/xcdriver

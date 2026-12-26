@@ -37,7 +37,7 @@ struct DriverCommandRunner {
                     try runner.drag(drag, in: app)
                     return DriverResponse(id: request.id)
                 }
-            case .click: throw unservedCommand("click")
+            case .click, .clickElement: throw unservedCommand("click")
             case .hover: throw unservedCommand("hover")
             case .menuList: throw unservedCommand("menu-list")
             }

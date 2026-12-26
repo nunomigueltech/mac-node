@@ -1,4 +1,5 @@
 import Foundation
+import LiveCopyCore
 
 /// Runs each session keeper as a detached process: see `DetachedProcess`.
 struct SessionLauncher: Sendable {

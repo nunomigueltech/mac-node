@@ -13,9 +13,10 @@ enum TestStagePlanner {
     static let maximumTotalStageBytes = 20 * 1_000_000_000
 
     static func plan(
-        productBytes: Int, currentStageBytes: Int, freeBytes: Int, otherStages: [StageSnapshot]
+        productBytes: Int, currentStageBytes: Int, keptStageBytes: Int = 0, freeBytes: Int,
+        otherStages: [StageSnapshot]
     ) -> TestStagePlan {
-        guard productBytes <= maximumTotalStageBytes else {
+        guard productBytes + keptStageBytes <= maximumTotalStageBytes else {
             return .refuse(
                 "The test products are \(describe(bytes: productBytes)), more than the "
                     + "\(describe(bytes: maximumTotalStageBytes)) that all stages together may hold. "
@@ -29,7 +30,7 @@ enum TestStagePlanner {
 
         while true {
             let hasEnoughFreeSpace = freeBytes + evictedBytes - neededBytes >= minimumFreeBytesAfterStaging
-            let isWithinCap = productBytes + remainingBytes <= maximumTotalStageBytes
+            let isWithinCap = productBytes + keptStageBytes + remainingBytes <= maximumTotalStageBytes
             if hasEnoughFreeSpace && isWithinCap { return .proceed(evicting: evicting) }
             guard !leastRecentlyUsedFirst.isEmpty else { break }
             let oldest = leastRecentlyUsedFirst.removeFirst()
@@ -54,6 +55,19 @@ enum TestStagePlanner {
 // MARK: - Stages on disk
 
 enum StageFolders {
+    static let hiddenUIFolderName = "hidden-ui"
+
+    /// The folders of the stage root whose processes run without the desktop, which its holder must leave alone:
+    /// the folders of live sessions whose keeper is alive, and the `hidden-ui` folder of each workspace in a job.
+    static func listFoldersInUseOffTheDesktop(paths: MacTestPaths) -> [URL] {
+        let locks = LockTable(paths: paths)
+        let stageNames = (try? FileManager.default.contentsOfDirectory(atPath: paths.stageRoot.path(percentEncoded: false))) ?? []
+        let hiddenRunFolders = stageNames.compactMap { WorkspaceID(validating: $0) }
+            .filter { LockAcquisition.isHeldWithoutCreatingFile(locks.workspaceLock(workspaceID: $0.rawValue)) }
+            .map { paths.stageRoot.appending(path: "\($0)/\(hiddenUIFolderName)", directoryHint: .isDirectory) }
+        return SessionStore(paths: paths).listRunningLiveSessionDirectories() + hiddenRunFolders
+    }
+
     /// Every folder under the stage root named like a workspace id; other names, such as `.trash`, are ignored.
     /// A missing stage root has no stages. Asks the lock without creating its file.
     static func read(paths: MacTestPaths) throws -> [StageSnapshot] {
@@ -91,7 +105,7 @@ enum InternalDisk {
 
 // MARK: - Staging in a job
 
-private let lastUsedFileName = ".last-used"
+let lastUsedFileName = ".last-used"
 let homebrewRsyncPath = "/opt/homebrew/bin/rsync"
 
 extension JobExecution {
@@ -162,11 +176,13 @@ extension JobExecution {
 
     /// Evicts other workspaces' stages, least recently used first, as the plan says. A stage whose workspace is
     /// in a job is left out of the plan, and one whose workspace lock is taken meanwhile is left in place.
-    private func makeRoomForStage(productBytes: Int, currentStageBytes: Int, using stageDeletion: ConfinedDeletion) throws {
+    func makeRoomForStage(
+        productBytes: Int, currentStageBytes: Int, keptStageBytes: Int = 0, using stageDeletion: ConfinedDeletion
+    ) throws {
         let otherStages = try StageFolders.read(paths: paths)
             .filter { $0.workspaceID != workspaceID.rawValue && !$0.isJobLockHeld }
         let plan = TestStagePlanner.plan(
-            productBytes: productBytes, currentStageBytes: currentStageBytes,
+            productBytes: productBytes, currentStageBytes: currentStageBytes, keptStageBytes: keptStageBytes,
             freeBytes: try readFreeBytes(paths.stageRoot), otherStages: otherStages)
         switch plan {
         case .refuse(let message):

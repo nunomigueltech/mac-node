@@ -98,15 +98,18 @@ struct MacRun {
     /// run tests or delete there is refused.
     private func refuseOnDevelopmentRoot(_ command: Command) throws {
         guard paths.isDevelopmentRoot else { return }
+        // A hidden-ui job uses no simulator and no desktop, and keeps what it builds and stages in the root.
         let isRefused =
             switch command {
-            case .submit, .runJob, .reap, .simsSetup, .gc: true
+            case .submit(_, let request): request.kind != .hiddenUI
+            case .runJob(let id): try jobStore.readRequest(id).kind != .hiddenUI
+            case .reap, .simsSetup, .gc: true
             case .sessionStart(let request): request.target != .live
             default: false
             }
         guard isRefused else { return }
         throw CommandLineError.refused(
-            "A development root allows only live sessions; unset \(MacTestPaths.developmentRootVariable)")
+            "A development root allows only live sessions and hidden-ui jobs; unset \(MacTestPaths.developmentRootVariable)")
     }
 
     private func execute(_ command: Command) throws -> CommandResult {
@@ -300,11 +303,13 @@ struct MacRun {
             }
             return false
         }
-        // A runner that was killed, now or before, stopped none of its package tests.
+        // A runner that was killed, now or before, stopped none of its SwiftPM tests.
         if !jobStore.isRunnerAlive(id) {
             let request = try jobStore.readRequest(id)
-            if request.kind == .package, let workspaceID = WorkspaceID(validating: request.workspaceID) {
-                stopOrphanedPackageTests(inWorkspace: workspaceID)
+            if request.kind == .package || request.kind == .hiddenUI,
+                let workspaceID = WorkspaceID(validating: request.workspaceID)
+            {
+                stopOrphanedScratchTests(inWorkspace: workspaceID)
             }
         }
         return CancelOutput(jobID: id.rawValue, status: status)
@@ -436,7 +441,7 @@ struct MacRun {
     private func reap() throws -> ReapOutput {
         let endedSessions = try makeDeadSessionSweeper().sweepAll()
         // Before `simctl`, which can hang while an orphan fills the memory.
-        stopOrphanedPackageTests()
+        stopOrphanedScratchTests()
         let removedSimulatorCopies = try simulatorPool.removeStaleCopies()
         return ReapOutput(
             endedSessions: endedSessions.map(\.rawValue), removedSimulatorCopies: removedSimulatorCopies)

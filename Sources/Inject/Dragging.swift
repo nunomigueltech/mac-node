@@ -25,12 +25,15 @@ extension Commands {
             throw MacUIError.invalidInput("Scrolling one end of the drag into view moved the other; nothing was dragged. "
                 + "Bring both ends into view, then drag again")
         }
-        guard let window = VirtualMouse.topWindow(at: from), let endWindow = VirtualMouse.topWindow(at: to) else {
+        guard let window = VirtualMouse.topWindow(at: from) else { throw MacUIError.invalidInput("No window at that point") }
+        // A resize may end outside the window.
+        let isResize = resizesByAppKit(window, byDragFrom: from)
+        guard let endWindow = isResize ? window : VirtualMouse.topWindow(at: to) else {
             throw MacUIError.invalidInput("No window at that point")
         }
         let windowDragRefusal = MacUIError.invalidInput(
             "A drag from the title bar or a window edge would move or resize the window; a live session cannot")
-        guard !movesOrResizes(window, byDragFrom: from) else { throw windowDragRefusal }
+        guard isResize || !movesOrResizes(window, byDragFrom: from) else { throw windowDragRefusal }
         if let hit = window.accessibilityHitTest(from) as? NSObject { try checkIsEnabled(hit) }
         capturedMenu = nil
         makeKey(window)
@@ -94,6 +97,19 @@ extension Commands {
     }
 
     private static let resizeEdgeWidth: CGFloat = 4
+
+    /// Whether AppKit itself would resize the window from this press. Its resize then follows the harness's own
+    /// events, so the minimum size and live resize apply; no drag reaches the window server.
+    private static func resizesByAppKit(_ window: NSWindow, byDragFrom point: NSPoint) -> Bool {
+        let selector = NSSelectorFromString("_resizeDirectionForMouseLocation:")
+        guard window.styleMask.contains(.resizable),
+            let method = class_getInstanceMethod(type(of: window), selector)
+        else { return false }
+        typealias Fn = @convention(c) (AnyObject, Selector, NSPoint) -> Int
+        let direction = unsafeBitCast(method_getImplementation(method), to: Fn.self)(
+            window, selector, window.convertPoint(fromScreen: point))
+        return direction != 0
+    }
 
     /// The window server moves and resizes windows for the real pointer without asking the app, so such a drag is
     /// told by where it starts, before any event of it is sent.

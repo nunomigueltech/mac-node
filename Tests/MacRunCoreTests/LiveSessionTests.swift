@@ -1,4 +1,5 @@
 import Foundation
+import LiveCopyCore
 import Testing
 import UICore
 import XCDriverCore
@@ -45,6 +46,21 @@ struct LiveSessionTests {
         #expect(status.app.pid == 4242)
         #expect(status.endReason == .idle)
         #expect(environment.liveCopies.startedCopies.first?.isStopped == true)
+    }
+
+    @Test func takesASharedSlotAfterItsOwnAndNamesTheCopyFromFive() throws {
+        let environment = try SessionTestEnvironment()
+        let others = try Resource.liveSlots.map {
+            try environment.holdResource($0, as: LockHolder(owner: .session(id: "s-20261214-080000-deadbe"), client: .agent, since: sessionTestStart))
+        }
+        defer { others.forEach { $0.release() } }
+        let id = try environment.createSession(target: .live, app: liveApp)
+
+        _ = environment.makeKeeper().run(id)
+
+        let status = try environment.store.readStoredStatus(id)
+        #expect(status.resource == "shared-slot-1")
+        #expect(status.app.bundleID == "com.carrelwriter.live-5")
     }
 
     @Test func endsTheSessionWhenTheCopyExits() throws {
@@ -149,8 +165,8 @@ struct LiveSessionTests {
     }
 
     @Test func givesALiveCopyAPreparedDataSetOrAnEmptyStore() {
-        #expect(LiveCopy.launchArguments(fixture: "plan").contains("--fixture=plan"))
-        #expect(LiveCopy.launchArguments(fixture: nil).contains("--clean-store"))
-        #expect(LiveCopy.launchArguments(fixture: nil).first == "-ApplePersistenceIgnoreState")
+        #expect(CopyLaunch.arguments(fixture: "plan").contains("--fixture=plan"))
+        #expect(CopyLaunch.arguments(fixture: nil).contains("--clean-store"))
+        #expect(CopyLaunch.arguments(fixture: nil).first == "-ApplePersistenceIgnoreState")
     }
 }

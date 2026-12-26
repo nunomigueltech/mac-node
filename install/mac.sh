@@ -5,7 +5,7 @@
 #   sudo install/mac.sh authorize-key      make builder's VM key run only mac-node-dispatch
 #   sudo install/mac.sh authorize-runner   let the GitHub runners reach mac-run over ssh to localhost (CI only; once per Mac)
 #
-# Install changes: /usr/local/libexec/mac-node/ (root-owned copy of dist/mac, with libInject.dylib, AXe/ and the
+# Install changes: /usr/local/libexec/mac-node/ (root-owned copy of dist/mac, with libInject.dylib, hidden-ui/, AXe/ and the
 # XCTest session driver in xcdriver/), the symlinks /usr/local/bin/{mac-run,mac-node-dispatch,macui}, and any missing
 # folders under /Volumes/Build.
 # authorize-key and authorize-runner change the key file that sshd reads for builder: /Users/builder/.ssh/authorized_keys
@@ -87,6 +87,8 @@ install_build() {
         fail "$built_dir/AXe lacks axe or Frameworks/; run make dist as $SUDO_USER first"
     [ -f "$built_dir/xcdriver/MacNodeXCDriver.xctestrun" ] && [ -d "$built_dir/xcdriver/$xcdriver_runner_app" ] ||
         fail "$built_dir/xcdriver lacks MacNodeXCDriver.xctestrun or $xcdriver_runner_app; run make dist as $SUDO_USER first"
+    [ -f "$built_dir/hidden-ui/HiddenUILayer/HiddenCopy.swift" ] ||
+        fail "$built_dir/hidden-ui lacks the test layer of hidden-ui jobs; run make dist as $SUDO_USER first"
     [ -d "$build_volume" ] || fail "$build_volume is not mounted"
 
     refuse_unless_root_only /usr/local

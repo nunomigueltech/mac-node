@@ -36,6 +36,64 @@ struct Elements {
         return result
     }
 
+    /// What the tree lacks, for each of `elements` and so for each node of the flattened `roots`.
+    func facts() -> [NodeFacts] {
+        let server = Server.shared
+        var focused: AnyObject? = server.keyWindow?.firstResponder
+        if let editor = focused as? NSTextView, editor.isFieldEditor { focused = editor.delegate as AnyObject? }
+        return elements.map { element in
+            let object = element.object
+            let isFocused = object === focused || (object as? NSCell)?.controlView.map { $0 === focused } == true
+                || server.flag("isAccessibilityFocused", object, default: false)
+            let role = server.string("accessibilityRole", object)
+            let isChosenTab = role == "AXRadioButton" && server.string("accessibilityValue", object) == "1"
+            return NodeFacts(
+                selected: isChosenTab || (object as? NSTableRowView)?.isSelected == true
+                    || server.flag("isAccessibilitySelected", object, default: false),
+                focused: isFocused, title: server.string("accessibilityTitle", object),
+                placeholder: server.string("accessibilityPlaceholderValue", object),
+                hittable: isHittable(element))
+        }
+    }
+
+    /// Whether a click at the element's centre would reach it: its window is the front one there, every container
+    /// of the element holds that point, and the hit test there ends in the element, a child of it or a container of it.
+    /// Nil for a menu item, which has no window.
+    private func isHittable(_ element: Element) -> Bool? {
+        guard let window = element.window else { return nil }
+        let frame = Server.shared.frame(of: element.object)
+        let centre = NSPoint(x: frame.midX, y: frame.midY)
+        guard frame.width > 0, frame.height > 0, VirtualMouse.topWindow(at: centre) === window else { return false }
+        let containers = Self.ancestors(of: element.object)
+        // A point outside a container is scrolled or cut out of it.
+        let isCutOff = containers.contains { container in
+            let frame = Server.shared.frame(of: container)
+            return !frame.isEmpty && !frame.contains(centre)
+        }
+        guard !isCutOff, let hit = window.accessibilityHitTest(centre) as? NSObject else { return false }
+        if containers.contains(where: { $0 === hit }) { return true }
+        return hit === element.object || Self.ancestors(of: hit).contains { $0 === element.object }
+    }
+
+    /// Where the pointer goes on an element with this frame: its centre, or, where a scroll view cuts the centre off,
+    /// the centre of the part it still shows. A click on a cut-off point reaches nothing and says nothing.
+    static func pointerTarget(of object: NSObject, in frame: NSRect) -> NSPoint {
+        let centre = NSPoint(x: frame.midX, y: frame.midY)
+        let shown = ancestors(of: object)
+            .filter { Server.shared.string("accessibilityRole", $0) == "AXScrollArea" }
+            .reduce(frame) { $0.intersection(Server.shared.frame(of: $1)) }
+        guard !shown.isEmpty, !shown.contains(centre) else { return centre }
+        return NSPoint(x: shown.midX, y: shown.midY)
+    }
+
+    private static func ancestors(of object: NSObject) -> [NSObject] {
+        let parent = NSSelectorFromString("accessibilityParent")
+        func parentOf(_ child: NSObject) -> NSObject? {
+            child.responds(to: parent) ? child.perform(parent)?.takeUnretainedValue() as? NSObject : nil
+        }
+        return Array(sequence(first: object, next: parentOf).dropFirst().prefix(60))
+    }
+
     /// One element on its own, without its children.
     static func node(of object: NSObject) -> AccessibilityNode { Reader().makeNode(object) }
 
@@ -73,9 +131,14 @@ struct Elements {
             let firstDescendant = elements.count
             var node = makeNode(object)
             let selector = NSSelectorFromString("accessibilityChildren")
-            if object.responds(to: selector), let children = object.perform(selector)?.takeUnretainedValue() as? [Any] {
-                node.children = children.compactMap { $0 as? NSObject }.compactMap { read($0, in: window, depth: depth + 1) }
+            var children = object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() as? [Any] ?? [] : []
+            // A list in a hidden window does not always list its rows to accessibility. A row already read is skipped.
+            if let table = object as? NSTableView {
+                children += (Range(table.rows(in: table.visibleRect)) ?? 0..<0).compactMap {
+                    table.rowView(atRow: $0, makeIfNecessary: true)
+                }
             }
+            node.children = children.compactMap { $0 as? NSObject }.compactMap { read($0, in: window, depth: depth + 1) }
             if node.hasStandInSegments {
                 for index in node.children.indices { node.children[index].frame = node.frame }
                 standInSegments.formUnion(elements[firstDescendant...].map { ObjectIdentifier($0.object) })
@@ -89,14 +152,26 @@ struct Elements {
                 let value = server.string(name, object)
                 return value.isEmpty ? nil : value
             }
-            let role = server.string("accessibilityRole", object)
+            // Inside the app a list's row view has no role; another process sees it as a row of its table.
+            let row = object as? NSTableRowView
+            let role = row == nil ? server.string("accessibilityRole", object) : "AXRow"
+            let subrole = row.map { $0.superview is NSOutlineView ? "AXOutlineRow" : "AXTableRow" }
+                ?? text("accessibilitySubrole")
             let value = text("accessibilityValue")
             return AccessibilityNode(
-                role: role, subrole: text("accessibilitySubrole"), identifier: text("accessibilityIdentifier"),
+                role: role, subrole: subrole, identifier: text("accessibilityIdentifier"),
                 label: AccessibilityNode.label(
                     role: role, description: text("accessibilityLabel"), title: text("accessibilityTitle"), value: value),
                 value: value, frame: Elements.topLeftFrame(of: server.frame(of: object)),
                 enabled: server.flag("isAccessibilityEnabled", object, default: true))
+        }
+
+        /// What XCUITest reports: the accessibility identifier, else the item's own, else its action.
+        private static func identifier(of item: NSMenuItem) -> String? {
+            let identifier = item.accessibilityIdentifier()
+            guard identifier.isEmpty else { return identifier }
+            let ownIdentifier = item.identifier?.rawValue ?? ""
+            return ownIdentifier.isEmpty ? item.action.map(NSStringFromSelector) : ownIdentifier
         }
 
         mutating func read(menu: NSMenu) -> AccessibilityNode {
@@ -105,7 +180,7 @@ struct Elements {
             for item in menu.items where !item.isSeparatorItem && !item.isHidden {
                 elements.append(Element(object: item, window: nil))
                 var itemNode = AccessibilityNode(
-                    role: "AXMenuItem", identifier: item.accessibilityIdentifier().isEmpty ? nil : item.accessibilityIdentifier(),
+                    role: "AXMenuItem", identifier: Self.identifier(of: item),
                     label: item.title, value: item.state == .on ? "1" : nil, enabled: item.isEnabled)
                 if let submenu = item.submenu {
                     submenu.update()

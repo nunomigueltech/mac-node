@@ -1,26 +1,32 @@
 import Foundation
-import UICore
 import XCDriverCore
 
-/// The pipe of a live session's copy: `mac-run` writes one request line into a FIFO that the copy reads as its
+/// What the copy of an app could not do; the text says what and why.
+public struct LiveCopyError: Error, CustomStringConvertible {
+    public let description: String
+
+    public init(_ description: String) {
+        self.description = description
+    }
+}
+
+/// The pipe of a hidden copy: whoever drives the copy writes one request line into a FIFO that the copy reads as its
 /// standard input, and reads the reply from the file that is the copy's standard output.
-struct LiveCopyPipe {
+public struct LiveCopyPipe {
     private static let pollSeconds: TimeInterval = 0.01
 
     let requestFIFO: URL
     let replyFile: URL
 
-    init(requestFIFO: URL, replyFile: URL) {
+    public init(requestFIFO: URL, replyFile: URL) {
         self.requestFIFO = requestFIFO
         self.replyFile = replyFile
     }
 
-    init(files: SessionFiles) {
-        self.init(requestFIFO: files.liveRequestFIFO, replyFile: files.liveReplyFile)
-    }
-
     /// Sends one command and waits for its reply. The caller holds the session's `action.lock`.
-    func exchange(_ command: DriverCommand, text: String? = nil, timeoutSeconds: TimeInterval) throws -> DriverResponse {
+    public func exchange(
+        _ command: DriverCommand, text: String? = nil, timeoutSeconds: TimeInterval
+    ) throws -> DriverResponse {
         let request = LiveRequest(id: UUID().uuidString, command: command, text: text)
         // Only this request's reply may be in the file. The copy appends, so its next write is at the new start.
         try Data().write(to: replyFile)
@@ -34,7 +40,7 @@ struct LiveCopyPipe {
             }
             guard hasCopy else { throw Self.makeExitedError() }
             guard Date() < deadline else {
-                throw CommandLineError.internalFailure(
+                throw LiveCopyError(
                     "The hidden copy did not answer within \(Int(timeoutSeconds)) s; end the session and start a new one")
             }
             Thread.sleep(forTimeInterval: Self.pollSeconds)
@@ -42,15 +48,15 @@ struct LiveCopyPipe {
     }
 
     /// The reply with the request's id among the complete lines of `replies`; a line still being written is left out.
-    static func findReply(to requestID: String, in replies: Data) -> DriverResponse? {
+    public static func findReply(to requestID: String, in replies: Data) -> DriverResponse? {
         let completeLines = replies.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).dropLast()
         return completeLines.lazy
             .compactMap { try? DriverJSON.decodeResponse(from: $0) }
             .first { $0.id == requestID }
     }
 
-    private static func makeExitedError() -> CommandLineError {
-        .internalFailure("The hidden copy of the app has exited; end the session and start a new one")
+    private static func makeExitedError() -> LiveCopyError {
+        LiveCopyError("The hidden copy of the app has exited; end the session and start a new one")
     }
 
     /// Opening a FIFO for writing fails at once when no process reads it, which is how a dead copy shows.

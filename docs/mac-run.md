@@ -87,7 +87,7 @@ Output:
 
 ```
 submit --workspace <id> --action build|test --platform macos|ios-sim
-       [--kind package|unit|ui|all] [--subdir <rel>]
+       [--kind package|unit|ui|hidden-ui|all] [--subdir <rel>]
        [--workspace-file <rel> | --project <rel>] [--scheme S] [--device D]
        [--only <Target[/Class[/method]]>]... [--include-performance]
        [--test-timeout N] [--client agent|ci] [--lock-wait-seconds N]
@@ -98,18 +98,20 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 | `--workspace` | yes | | 16 hex digits of an existing workspace, else 65 |
 | `--action` | yes | | `build` or `test` |
 | `--platform` | yes | | `macos` or `ios-sim` |
-| `--kind` | for `test` | | `package`, `unit`, `ui`, `all`. Rejected (65) for `build`; missing for `test` is a usage error (64) |
+| `--kind` | for `test` | | `package`, `unit`, `ui`, `hidden-ui`, `all`. Rejected (65) for `build`; missing for `test` is a usage error (64) |
 | `--subdir` | no | `src/` itself | relative path inside `src/` that is the project (or package) directory |
 | `--workspace-file` | no | autodetected | relative to `src/` (not to `--subdir`); mutually exclusive with `--project` |
 | `--project` | no | autodetected | relative to `src/` (not to `--subdir`); mutually exclusive with `--workspace-file` |
 | `--scheme` | no | autodetected | |
 | `--device` | no | `iphone` | only with `--platform ios-sim`, and only used by iOS test jobs. `iphone`, `ipad`, a golden's model name (`iPhone 17`, `iPad (A16)`), or any other model the newest iOS runtime supports, which gets a fresh device instead of a clone of a golden. UDIDs are not accepted. Anything else fails the job with the list of accepted values. See Simulator pool |
-| `--only` | no | none | repeatable; `Target`, `Target/Class` or `Target/Class/method`. Overrides what `--kind` would select. A selector that matches no test is not an error: `xcodebuild` skips it, the other selectors still run, and a run in which nothing matches ends passed with 0 tests (measured on macOS) |
+| `--only` | no | none | repeatable; `Target`, `Target/Class` or `Target/Class/method`. Overrides what `--kind` would select. A selector that matches no test is not an error: `xcodebuild` skips it, the other selectors still run, and a run in which nothing matches ends passed with 0 tests (measured on macOS). For `hidden-ui` a selector that matches no test ends the job with `error` (see [Hidden UI tests](#hidden-ui-tests)) |
 | `--include-performance` | no | off | flag, takes no value |
 | `--clean` | no | off | flag, takes no value; for `build` and `test` with every kind. Moves `DerivedData/` to the trash; see Cleaning the build folder |
-| `--test-timeout` | no | 300 | whole number 1 to 600: the time limit in seconds of each UI test. Only for `--kind ui` or `all`, else 65 |
+| `--test-timeout` | no | 300 | whole number 1 to 600: the time limit in seconds of each UI test. Only for `--kind ui`, `hidden-ui` or `all`, else 65 |
 | `--client` | no | `agent` | `agent` or `ci` |
 | `--lock-wait-seconds` | no | 3600 | whole number 0 to 7200. One budget for all of the job's lock waits, counted from submission (see Resources and locking) |
+
+`--kind hidden-ui` runs a scheme's UI tests against hidden copies of the app, without the desktop, and requires `--platform macos` (else 65); see [Hidden UI tests](#hidden-ui-tests).
 
 `--kind package` tests a Swift package and requires `--platform macos` and none of `--workspace-file`, `--project`, `--scheme`, `--device`, `--only` (all 65). See [Package tests](#package-tests).
 
@@ -121,7 +123,7 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 
 The test run has a limit of 10 minutes. After it `mac-run` kills `swift test`, and the job ends `tests_failed` with `Package tests were stopped after 10 minutes`. A cancel wins over the limit. The compile has no limit.
 
-`swift test` does not end its test processes when it is killed. As soon as a job of any kind holds its workspace lock, and after every package test run, `mac-run` [stops](#stopping-processes) each process that has a path inside the workspace's scratch folder (`DerivedData/SwiftPM`) in its launch arguments. The match is on that path alone, so a shell or a `tail` that names it is stopped too. A process that a test started, with no such path in its arguments, keeps running. When the runner itself is killed or crashes, `cancel` stops them, and so does `reap`, within 10 minutes.
+`swift test` does not end its test processes when it is killed. As soon as a job of any kind holds its workspace lock, after every package test run and after the test listing of a `hidden-ui` job, `mac-run` [stops](#stopping-processes) each process that has a path inside one of the workspace's scratch folders (`DerivedData/SwiftPM`, `DerivedData/HiddenUI/build`) in its launch arguments. The match is on that path alone, so a shell or a `tail` that names it is stopped too. A process that a test started, with no such path in its arguments, keeps running. When the runner itself is killed or crashes, `cancel` of a `package` or `hidden-ui` job stops them, and so does `reap`, within 10 minutes.
 
 #### Stopping processes
 
@@ -129,18 +131,41 @@ To stop a process `mac-run` asks it to quit (`terminate()` for an app, SIGTERM o
 
 #### Memory limit
 
-While a job's tests are listed (`-enumerate-tests`) and run (`swift test`, `xcodebuild test-without-building`), `mac-run` reads every second the physical footprint of the job's test processes:
+While a job's tests are listed (`-enumerate-tests`, `swift test list`) and run (`swift test`, `xcodebuild test-without-building`, the test processes of a `hidden-ui` job), `mac-run` reads every second the physical footprint of the job's test processes:
 
-- Those whose executable is in, or whose arguments name a path in, the workspace's scratch folder (package jobs) or its `DerivedData`, the test stage and the app containers of the job's simulator copy (Xcode jobs). As above, a shell or a `tail` that names such a path counts.
+- Those whose executable is in, or whose arguments name a path in, the workspace's scratch folder (package jobs) or its `DerivedData`, the test stage and the app containers of the job's simulator copy (Xcode jobs). In a `hidden-ui` job that is `DerivedData/HiddenUI/build` while the tests are listed, and its `hidden-ui` stage, where every copy and test bundle is, while they run. As above, a shell or a `tail` that names such a path counts.
 - Those `xcodebuild` or `swift test` started, directly or through others, except compilers, linkers and Swift's build tools. A unit test bundle without a host app runs on macOS in an `xctest` that names none of those folders.
 - In a simulator, the `xctest` processes under the `launchd_sim` of the job's copy, which is what starts them there.
 - In a `macos` Xcode job, which holds `mac-desktop`, also `testmanagerd`. Once such a job holds `mac-desktop` and before its tests are listed, a `testmanagerd` that is already over the limit is stopped and logged (`Stopped testmanagerd (pid <n>), over the test memory limit before the tests`), and the job goes on.
 
 The limit is 4 GB for each process; the build phase is not covered.
 
-A process over the limit ends the job: `mac-run` kills `xcodebuild` or `swift test`, then the job's test processes (`testmanagerd`, which macOS starts again, only when it is the one over the limit). The outcome is `tests_failed`, with a message such as `swiftpm-testing-helper (pid 86249) held 4.3 GB of memory, over the limit of 4 GB for a test process, and was stopped; the test running was keepsTheSelection()`. The test is named when the log shows one. Nothing is re-run, and results of tests that had passed are not reported. The one exception is the [screen lookup re-run](#screen-lookup-re-run): a process over the limit there still ends the job, and the results reported are the first run's. UI sessions have no memory limit.
+A process over the limit ends the job: `mac-run` kills `xcodebuild` or `swift test` (a `hidden-ui` run has neither), then the job's test processes (`testmanagerd`, which macOS starts again, only when it is the one over the limit). The outcome is `tests_failed`, with a message such as `swiftpm-testing-helper (pid 86249) held 4.3 GB of memory, over the limit of 4 GB for a test process, and was stopped; the test running was keepsTheSelection()`. The test is named when the log shows one. Nothing is re-run, and results of tests that had passed are not reported. The one exception is the [screen lookup re-run](#screen-lookup-re-run): a process over the limit there still ends the job, and the results reported are the first run's. UI sessions have no memory limit. A `hidden-ui` job keeps the results of the tests that had finished in `summary.json`, and its message names the test whose process or copy it was.
 
 The output of the test listing goes to `enumeration.log` in the results folder.
+
+#### Hidden UI tests
+
+`--kind hidden-ui` runs the UI tests of a scheme against hidden copies of the app ([Live sessions](#live-sessions)), so they neither wait for nor use the desktop, and several run at once. It supports only `com.carrelwriter`; another app ends the job with `error` (exit 70) after the build. It needs `hidden-ui/` and `libInject.dylib` beside `mac-run`, else `error`.
+
+The test sources are compiled unchanged, but not against XCTest's UI automation: a layer installed beside `mac-run` (`hidden-ui/`, sources) declares `XCUIApplication`, `XCUIElement` and the rest, and acts on the copy through the harness. Which checks a copy can stand for is therefore decided by the layer, and `--kind ui` stays the run on the real app.
+
+1. Under the `build` lock (state `building`): `build-for-testing` in the workspace's `DerivedData`, as for `--kind ui`, then a SwiftPM package generated in `DerivedData/HiddenUI/package` (built in `DerivedData/HiddenUI/build`): the layer, and for each UI test target of the scheme the `.swift` files that Xcode compiled into it from `src/`. Unchanged files are not rewritten, so the builds are incremental. Sources that use something the layer does not declare end the job `build_failed`, with the compiler's errors naming the client's files.
+2. The tests are those `swift test list` names (a listing that takes over 5 minutes is stopped and ends the job with `error`), narrowed by `--only` (`Target`, `Target/Class` or `Target/Class/method`; a selector that matches nothing ends the job with `error`), without names containing `Performance` unless `--include-performance`.
+3. The test bundles, and the app once for each copy slot a test may take, under the bundle id `com.carrelwriter.uitest-1` to `-8` (5 to 8 for `shared-slot-1` to `-4`), go to the stage (`<stage>/<workspace-id>/hidden-ui/`), signed as a live session's copy is. `mac-run` then proves the harness on the staged app, once per job, as at the start of a live session (the same proofs and markers). Without the proof no test starts.
+4. State `testing`: each test is one `xctest` process with its own copy, started when its test launches the app. A launch without `--fixture=` or `--clean-store` in its arguments is refused, so a copy never opens a real library. Each test holds one [hidden copy slot](#hidden-copy-slots) for its own duration: one of `uitest-slot-1` to `-4`, else one of `shared-slot-1` to `-4` while no live session waits for a slot. A job takes a slot beyond its first running test only while memory pressure is `normal`. Jobs do not wait in a line for slots: a job with no running test asks for one, and jobs with several then give the next free one up. A job that has just given up its last slot lets one poll pass first. A job that could run no test for `--lock-wait-seconds`, counted from when it began to wait for a slot, ends `lock_timeout`.
+5. A test's limit is `--test-timeout` (default 300 s). A test that reaches it, a crash, and a process that ends without a report are failures of that test; the job goes on.
+6. The job ends `tests_failed` when a test failed, else `passed`. Its message always gives all counts, for example `Tests passed: 0 failed, 12 passed, 3 incomplete, 0 skipped of 15`. A selected test without a result makes the job `error`, as does a copy that was visible or frontmost, after which no further test starts.
+
+A test also fails when it throws an error; when the app ends by itself (a test may quit it with ⌘Q or the Quit item of the app's menu: a clean exit after that is no failure, a crash is one, and a later `launch()` starts it with the arguments set then; `state` and `wait(for: .notRunning, timeout:)` tell that it ended); when the app asks something in a dialog; when the copy cannot answer a look at its tree or menus, or cuts the tree (deeper than 50 levels); when it queries an element type that a copy's tree never has; and when it sends a key or text, other than Escape or a `cmd` shortcut, while a menu bar menu is open. As in XCUITest, a second `launch()` ends the earlier copy, and typing needs a launched app and keyboard focus. A test that drives another app (Finder, a browser) or uses `NSWorkspace` needs `--kind ui`. So does one that needs a menu item that macOS adds for an app on screen (full screen, `Move & Resize`), or the arrow keys in a menu with a checked item, which are refused.
+
+A test is **incomplete** when it ran without a failure but left part of its checks out; today that is the accessibility audit (`performAccessibilityAudit`), which a copy cannot run. It is counted apart, never as passed, and `summary.json` names it with the reason. What a copy cannot do at all (for example dragging a window) is a failure whose message says to run the test with `--kind ui`.
+
+Results: `summary.json` (with `incomplete`), `build.xcresult`, one log per test in `tests/<Target>-<Class>-<method>.log`, and for each failed test that launched the app the copy's last picture in `attachments/<Target>-<Class>-<method>.png`. There is no `test.xcresult`.
+
+**Rollback.** An older `mac-run` cannot read the record of a `hidden-ui` job. It reads the records of jobs that have not ended, so let every `hidden-ui` job end, or cancel it, before you install an older `mac-run`; after that, `results` for such a job fails there. The containers of `com.carrelwriter.uitest-1` to `-8` stay. For live sessions see the rollback note under [Live sessions](#live-sessions).
+
+A cancel, the end of the job or an error stops the test processes and every process inside the job's `hidden-ui` stage folder, then frees the copy slots and removes the folder. A killed runner leaves the folder until the workspace's next `hidden-ui` job; its test processes and copies end by themselves when the runner is gone. The containers of `com.carrelwriter.uitest-1` to `-8` are not cleaned, and what an unsandboxed test process writes to builder's temp folder is not emptied, unlike in `--kind ui`.
 
 #### Cleaning the build folder
 
@@ -254,7 +279,15 @@ Output:
     { "name": "live-slot-3", "holder": null, "waiting": [] },
     { "name": "live-slot-4", "holder": null, "waiting": [] },
     { "name": "package-slot-1", "holder": null, "waiting": [] },
-    { "name": "package-slot-2", "holder": null, "waiting": [] }
+    { "name": "package-slot-2", "holder": null, "waiting": [] },
+    { "name": "uitest-slot-1", "holder": null, "waiting": [] },
+    { "name": "uitest-slot-2", "holder": null, "waiting": [] },
+    { "name": "uitest-slot-3", "holder": null, "waiting": [] },
+    { "name": "uitest-slot-4", "holder": null, "waiting": [] },
+    { "name": "shared-slot-1", "holder": null, "waiting": [] },
+    { "name": "shared-slot-2", "holder": null, "waiting": [] },
+    { "name": "shared-slot-3", "holder": null, "waiting": [] },
+    { "name": "shared-slot-4", "holder": null, "waiting": [] }
   ],
   "jobs": [
     {
@@ -280,7 +313,7 @@ Output:
 }
 ```
 
-- `resources`: always these ten, in this order. `holder` is `null` when free, or when the holder file is unreadable. A holder is `{job_id, client, since}` for a job runner or `{session_id, client, since}` for a UI session keeper, never both ids. `waiting` is always present: the jobs and UI sessions waiting for this resource, next first (the first one may take it next; see Resources and locking), each `{job_id, client, submitted_at}` for a job or `{session_id, client, submitted_at}` for a UI session waiting for its resource (never both ids); empty when nobody waits. Both sim slots list the same line, and so do the four live slots and the two package slots. A client that must also work with an older `mac-run` treats a missing `waiting` as empty.
+- `resources`: always these eighteen, in this order. `holder` is `null` when free, or when the holder file is unreadable. A holder is `{job_id, client, since}` for a job runner or `{session_id, client, since}` for a UI session keeper, never both ids. `waiting` is always present: the jobs and UI sessions waiting for this resource, next first (the first one may take it next; see Resources and locking), each `{job_id, client, submitted_at}` for a job or `{session_id, client, submitted_at}` for a UI session waiting for its resource (never both ids); empty when nobody waits. Both sim slots list the same line, and so do the two package slots. A live session that waits is in the line of the four live slots and the four shared slots. A client that must also work with an older `mac-run` treats a missing `waiting` as empty.
 - `jobs`: non-terminal jobs, oldest first (the queue). `kind` only for test jobs.
 - `sessions`: sessions that are not `ended`, oldest first. A session whose keeper is gone is already reported as ended and is therefore not listed (see UI sessions). `resource` is present once the keeper holds its lock; `device` only when `--device` was given at start; `ends_at` only once the session is `active`. `last_activity_at` is `started_at` until the first activity.
 - `disk_free_bytes` (integer): space available on the volume of the root.
@@ -356,10 +389,10 @@ Output:
 
 - `state`: `starting`, `waiting`, `active`, `ending` or `ended`. `message`: human-readable progress; for an ended session it says why.
 - `end_reason`: only when `ended`: `ended_by_client`, `idle`, `time_limit`, `start_failed`, `keeper_died` or `app_exited` (live only).
-- `waiting_for`: only while `waiting`: the names of the locks the session waits for (`["mac-desktop"]`, `["sim-slot-1", "sim-slot-2"]` or `["live-slot-1", "live-slot-2", "live-slot-3", "live-slot-4"]`).
+- `waiting_for`: only while `waiting`: the names of the locks the session waits for (`["mac-desktop"]`, `["sim-slot-1", "sim-slot-2"]`, or `live-slot-1` to `live-slot-4` and `shared-slot-1` to `shared-slot-4`).
 - `started_at`: the time the session was created while `starting` or `waiting`, then the time it became `active`. `ends_at`: `started_at` plus 20 minutes (live: 2 hours), only once active.
 - `driver`: macOS only: `xctest` or `macui`, as chosen at `session-start`. Absent for an iOS session.
-- `resource`: `mac-desktop`, `sim-slot-<n>` or `live-slot-<n>`, once taken. `app.pid`: `mac` and `live` only, while the app runs. `app.path` is a real path (symlinks resolved).
+- `resource`: `mac-desktop`, `sim-slot-<n>`, `live-slot-<n>` or `shared-slot-<n>`, once taken. `app.pid`: `mac` and `live` only, while the app runs. `app.path` is a real path (symlinks resolved).
 - `simulator`: iOS only, once the copy exists. `home_generation`: macOS only, the `n` of the app data directory `home-<n>` in use.
 - `last_activity_at`: the time of the last activity; `started_at` when there was none yet.
 
@@ -688,9 +721,21 @@ On macOS, every launch of the app in a session prepares the desktop first and wa
 
 ### Live sessions
 
-A live session (`--target live`) drives a hidden copy of the macOS Debug app of Carrel Writer (`com.carrelwriter`). The copy does not use the desktop, so up to four live sessions run at once, also beside desktop work. Use `mac` for what it cannot do.
+A live session (`--target live`) drives a hidden copy of the macOS Debug app of Carrel Writer (`com.carrelwriter`). The copy does not use the desktop, so up to eight live sessions run at once, also beside desktop work. Use `mac` for what it cannot do.
 
-- **Slots.** A session holds one of `live-slot-1` to `live-slot-4` for its whole life and waits for one in line like any other resource. The copy in slot `N` has the bundle id `com.carrelwriter.live-N`, so each slot has its own app container. The container stays between sessions.
+- **Slots.** A session holds one [hidden copy slot](#hidden-copy-slots) for its whole life, one of `live-slot-1` to `-4` or else of `shared-slot-1` to `-4`, and waits for one in line like any other resource. The copy in `live-slot-N` has the bundle id `com.carrelwriter.live-N` and the one in `shared-slot-N` `com.carrelwriter.live-(4+N)`, so each slot has its own app container. The container stays between sessions.
+
+### Hidden copy slots
+
+Live sessions and `hidden-ui` tests run hidden copies of the app and share one pool of 12 slots, so at most 12 copies run at once:
+
+| Slots | Taken by | Bundle id of the copy in slot `N` |
+| --- | --- | --- |
+| `live-slot-1` to `-4` | live sessions | `com.carrelwriter.live-N` |
+| `uitest-slot-1` to `-4` | UI tests | `com.carrelwriter.uitest-N` |
+| `shared-slot-1` to `-4` | either | `com.carrelwriter.live-(4+N)` or `com.carrelwriter.uitest-(4+N)` |
+
+So at most 8 live sessions and at most 8 test copies, and a live and a test copy never share an app container. Both take their own slots first. Live sessions go first for the shared slots: while a live session waits for a slot, no test takes a shared one. A running test is never stopped for it, so the session gets the first shared slot that a test leaves. A development root has its own locks, so it and production each have a pool of 12.
 - **Copy.** The keeper copies the app into the session's internal folder, gives it the bundle id of the slot, sets `LSBackgroundOnly` and signs it again (ad hoc, with the app's own entitlements; an app without entitlements is `start_failed`).
 - **Harness.** `libInject.dylib`, installed beside `mac-run`, is loaded into the copy (`DYLD_INSERT_LIBRARIES`). It keeps the windows invisible, blocks what would reach the desktop or shared pasteboards, draws the screenshots and carries out the actions. No app build contains it. No privacy grant, `macui` or XCTest driver is used.
 - **Data.** The copy starts with `--fixture=<name>`, or with `--clean-store` without `--fixture`, so it never opens the owner's library.
@@ -700,9 +745,9 @@ A live session (`--target live`) drives a hidden copy of the macOS Debug app of 
 - **Segments without a frame.** Some segmented controls show the accessibility tree stand-ins whose frames are false (SwiftUI `accessibilityRepresentation`, for example Carrel's view tabs): their segments are bunched and do not fill the group. `tree` gives each such segment **its group's frame**, not its own. `tap` by id or label presses that segment through its accessibility press action: the pointer does not move, and there is no hover or focus change. If the segment cannot be pressed this way, the call is 65. `tap` by x and y stays a pointer click.
 - **Keys.** `key` refuses `cmd` with `control` and `d` or `space` (77): they open a window of another process. It refuses `cmd` with `shift` and `slash` (77), which opens the Help menu.
 - **Scroll.** `scroll` sends a wheel event, inside the copy, to the view under the point (without `--x`/`--y`, the middle of the key window), so the app's own `scrollWheel` runs. One `amount` is 50 points, and the content has moved when the picture is taken. When no scroll view under the point has moved within 0.5 s, the call is 65 `No scroll view at that point scrolled <direction>: ...`; the event was sent, so a view that uses the wheel for something else has received it. Scrolling works over a disabled control, as with a real wheel.
-- **Drag.** `drag` presses at the source, moves to the target in 12 steps, rests `--hold-seconds` and releases, with the modifier keys held. No drag session of the system starts. When the app asks for one through `NSView.beginDraggingSession` (SwiftUI `.onDrag`, list and table reordering), the harness delivers the drag to the view under the target that accepts it, with a pasteboard of the copy's own; when none accepts it, the call is 65 and nothing is dropped. A drag that the app starts in any other way is 65. The source is checked like a click (covered or disabled is 65); both ends must be in view at once: when scrolling one end into view moves the other, or moves anything while one end is a point, the call is 65 and nothing is dragged. A drag from the title bar or within 4 points of the edge of a resizable window is 65: it would move or resize the window. As in AppKit, `option`, `cmd` and `control` narrow the drop to a copy, a generic operation or a link. The XCTest driver's checks of the straight path and screen edges do not apply.
+- **Drag.** `drag` presses at the source, moves to the target in 12 steps, rests `--hold-seconds` and releases, with the modifier keys held. No drag session of the system starts. When the app asks for one through `NSView.beginDraggingSession` (SwiftUI `.onDrag`, list and table reordering), the harness delivers the drag to the view under the target that accepts it, with a pasteboard of the copy's own; when none accepts it, the call is 65 and nothing is dropped. A drag that the app starts in any other way is 65. The source is checked like a click (covered or disabled is 65); both ends must be in view at once: when scrolling one end into view moves the other, or moves anything while one end is a point, the call is 65 and nothing is dragged. A drag from the title bar is 65: it would move the window. A drag from a place where AppKit resizes a resizable window (its edges and corners) resizes the copy's window, off the desktop; any other drag that starts within 4 points of such a window's edge is 65. A resize drag past the window's minimum size succeeds and changes nothing. As in AppKit, `option`, `cmd` and `control` narrow the drop to a copy, a generic operation or a link. The XCTest driver's checks of the straight path and screen edges do not apply.
 - **End.** The keeper closes the pipe, which ends the copy (killed after 5 s), then does the usual teardown. When the copy ends by itself the session ends with `app_exited`. If the keeper dies the copy ends when its pipe closes, and the harness ends it after 2 hours and 5 minutes at the latest.
-- **Menus.** A right-click and a click on a pop-up or pull-down button open a menu that is never put on screen. The harness keeps it, draws a stand-in in the picture and lists it in `tree` and `menu-list`. `tap --label` on an item chooses it; `key --key escape` or a click elsewhere closes it. A submenu of an open menu shows in `tree`; choose its item by label.
+- **Menus.** A right-click and a click on a pop-up or pull-down button open a menu that is never put on screen. The harness keeps it, draws a stand-in in the picture and lists it in `tree` and `menu-list`. `tap --label` on an item chooses it; `key --key escape` or a click elsewhere closes it. While it is open it gets the keys: `up` and `down` move its highlight over the enabled items (65 in a menu with a checked item), `return` chooses the highlighted one, a `cmd` shortcut goes to the app, and other keys and `type` are 65. A submenu of an open menu shows in `tree`; choose its item by label.
 - **Menu items of other processes.** Look Up, Translate, Search With Google, Share, Services, Writing Tools, Speech, AutoFill, dictation, the character viewer and Help are refused (77 `"<title>" is not available in a live session`) wherever the item is, and `menu-list` shows them with `available: false`. They are told by the item's action and by the system's Services menu, never by a title. `key` refuses the chord of a Services item the same way.
 - **Dialogs.** A live session cannot show a panel, an alert sheet or a modal window: the harness blocks it, and the call that made the app ask is 65 `The app asked something in a dialog that a live session cannot show: "<title>"` followed by `. The app may show no further dialog: start a new session` (without the title when it is unknown). What the app would have done after an answer does not happen, and after a blocked alert sheet the app may treat it as still open: later actions that would ask do nothing and report success.
 - **Right-click, double-click and hover.** They follow the rules of Clicks: a covered element is 65, a disabled button is 65. A segment without a frame of its own takes a single left click only (65 otherwise). Hover effects of SwiftUI views and of tracking areas show; tooltips never do.
@@ -710,7 +755,7 @@ A live session (`--target live`) drives a hidden copy of the macOS Debug app of 
 - **Other apps.** A copy opens no file, link or app, shows nothing in Finder and sends no notification: the calls answer "no" or an error, and the harness logs them.
 - **Crashes.** A copy that crashes ends with exit 91, so that macOS shows no crash dialog on the desktop. The app's own message is in the session's log. A stack overflow on another thread than the main one, and a kill by the kernel, are not covered: macOS can still report them.
 - **Signing.** The app must be sandboxed and have no app groups, or the start fails: a copy must not be able to open the owner's library.
-- **Development builds.** A debug build of `mac-run` starts live sessions only with `MACNODE_DEV_ROOT` set to a folder under `~/mac-node-dev`, which then holds its whole root and stage. With it set, `mac-run` refuses (77) `submit`, `run-job`, `reap`, `sims-setup`, `gc` and a session start for another target, because simulators and caches are still production's. Release builds ignore the variable.
+- **Development builds.** A debug build of `mac-run` starts live sessions only with `MACNODE_DEV_ROOT` set to a folder under `~/mac-node-dev`, which then holds its whole root and stage. With it set, `submit` and `run-job` take only `--kind hidden-ui` jobs, and `mac-run` refuses (77) other jobs, `reap`, `sims-setup`, `gc` and a session start for another target, because simulators and caches are still production's. A development root's jobs claim none of builder's temp folders. It has its own locks, so it can build and run copies beside production, and neither side counts the other's copy slots. The app containers are not separate: the copy in slot `N` has the same bundle id on both sides, so a development copy and a production copy of the same slot can run at once and share one container. Release builds ignore the variable.
 - **Rollback.** An older `mac-run` cannot read a live session's record, and one such record stops every job. Remove the folders of the sessions whose `request.json` has `"target":"live"` before you install an older `mac-run`.
 
 ### The XCTest driver
@@ -754,7 +799,7 @@ If the keeper dies without writing the end, every reader (`session`, `status`, `
 
 ### Locks
 
-A session holds one resource for its whole life: `mac-desktop` for `mac`, the first free of `sim-slot-1`, `sim-slot-2` for `ios`, the first free of `live-slot-1` to `live-slot-4` for `live`. It waits for it in the same line as jobs, in the same order and with the same turn rule (see Resources and locking), so agent sessions and agent jobs are interleaved by time. The keeper records `waiting` with a message that names the place, for example `Waiting for mac-desktop: 2nd in line, behind ci job 20260131-140309-a1b2c3; held by agent session 20260131-141000-d4e5f6 since 14:02…`, and `waiting_for`. When it takes the resource it goes on as before: `starting` (`Launching <bundle id>`), then `active`.
+A session holds one resource for its whole life: `mac-desktop` for `mac`, the first free of `sim-slot-1`, `sim-slot-2` for `ios`, the first free of `live-slot-1` to `live-slot-4`, then `shared-slot-1` to `shared-slot-4`, for `live`. It waits for it in the same line as jobs, in the same order and with the same turn rule (see Resources and locking), so agent sessions and agent jobs are interleaved by time. The keeper records `waiting` with a message that names the place, for example `Waiting for mac-desktop: 2nd in line, behind ci job 20260131-140309-a1b2c3; held by agent session 20260131-141000-d4e5f6 since 14:02…`, and `waiting_for`. When it takes the resource it goes on as before: `starting` (`Launching <bundle id>`), then `active`.
 
 A session is in the line while its status is `waiting` and its keeper is alive (it holds `session.lock`): a session whose keeper died reads as `ended` with `keeper_died` and leaves the line at once. A client keeps the place by polling: every `session <id>` call and every `ui` call on a waiting session touches `activity` (a `ui` call then exits 75 with the place message, see `ui`). The keeper gives up the place with `start_failed` when nobody polled for 120 s or when 3600 s have passed since `submitted_at`; `session-end` and SIGTERM end a waiting session with `ended_by_client`. The keeper's one-second loop checks all of these.
 
@@ -803,6 +848,7 @@ The session's state records the app's path, bundle identifier, executable and, o
     build.lock  mac-desktop.lock  sim-slot-1.lock  sim-slot-2.lock  gc.lock
     live-slot-1.lock ... live-slot-4.lock
     package-slot-1.lock  package-slot-2.lock
+    uitest-slot-1.lock ... uitest-slot-4.lock  uitest-slot-wanted.lock
   live/          (watchdog-proven-<sha256> markers, see Live sessions)
   packages/
     xcode/  swiftpm/
@@ -896,11 +942,12 @@ All files are written atomically as JSON with sorted keys and ISO 8601 dates. Cl
   "log_excerpt": [ "line", "line" ],
   "failure_screenshots": [ "attachments/shot.png" ],
   "failure_previews": [ "attachments/previews/1.jpg" ],
-  "warnings": [ "Windows left open by the tests: Finder +2" ]
+  "warnings": [ "Windows left open by the tests: Finder +2" ],
+  "incomplete": [ { "test": "Class/testName", "target": "AppUITests", "reason": "accessibility audit not run" } ]
 }
 ```
 
-- `counts` is omitted when no tests ran (build jobs, or a test job that failed before testing).
+- `counts` is omitted when no tests ran (build jobs, or a test job that failed before testing). `counts.incomplete` and `incomplete` are only those of [Hidden UI tests](#hidden-ui-tests); `incomplete` is omitted when no test was left incomplete.
 - In `failures`, `target`, `file`, `line` are optional; in `build_errors`, `file` and `line` are optional.
 - `failure_screenshots` are paths relative to the results directory. For UI tests these are usually screen recordings (`.mp4`), since Xcode records the screen during UI tests; images (`.png`, `.jpg`, `.heic`) appear when a test attaches them.
 - `failure_previews` are JPEG previews of the first failure screenshots, at most 4, long edge at most 1024 pixels (the last frame for recordings), as paths relative to the results directory. Omitted when there are none.
@@ -920,13 +967,13 @@ A macOS `ui` or `all` run can fail many tests at once with `Failed to look up sc
 
 ## Resources and locking
 
-Locks are flock files under `locks/` (the kernel drops them when a process dies). The global resources are `build`, `mac-desktop`, `sim-slot-1`, `sim-slot-2`, `live-slot-1` to `live-slot-4`, `package-slot-1`, `package-slot-2`.
+Locks are flock files under `locks/` (the kernel drops them when a process dies). The global resources are `build`, `mac-desktop`, `sim-slot-1`, `sim-slot-2`, `live-slot-1` to `live-slot-4`, `package-slot-1`, `package-slot-2`, `uitest-slot-1` to `uitest-slot-4`, `shared-slot-1` to `shared-slot-4`.
 
 - A job holds its workspace lock (`workspaces/<id>/.job.lock`) for its whole run, so two jobs never run in one workspace at once.
 - The build phase holds `build` (for `build`, `build-for-testing` and `swift build --build-tests`).
-- For the test phase the job releases `build` and takes `mac-desktop` (every macOS `xcodebuild` test kind) or a free `sim-slot` (iOS simulator). A package test job takes a free `package-slot` (see [Package tests](#package-tests)).
-- A job never holds two global resources at once. (`sims-setup` is the exception: it holds both sim slots. The weekly package wipe of `gc` holds `build` and both package slots.)
-- A UI session keeper holds one global resource for the whole session (`mac-desktop`, a `sim-slot` or a `live-slot`), after waiting for it in the same line as the jobs (see UI sessions, Locks). A job and a session therefore exclude each other on `mac-desktop` and on a slot.
+- For the test phase the job releases `build` and takes `mac-desktop` (every macOS `xcodebuild` test kind) or a free `sim-slot` (iOS simulator). A package test job takes a free `package-slot` (see [Package tests](#package-tests)). A `hidden-ui` job takes a `uitest-slot` or a `shared-slot` for each running test, without a line (see [Hidden UI tests](#hidden-ui-tests)).
+- A job never holds two global resources at once. (A `hidden-ui` job holds one slot per running test. `sims-setup` is the exception: it holds both sim slots. The weekly package wipe of `gc` holds `build` and both package slots.)
+- A UI session keeper holds one global resource for the whole session (`mac-desktop`, a `sim-slot`, a `live-slot` or a `shared-slot`), after waiting for it in the same line as the jobs (see UI sessions, Locks). A job and a session therefore exclude each other on `mac-desktop` and on a slot.
 - A job that cannot get a lock polls for it, in a line. UI sessions wait in the same line (see UI sessions, Locks), with their request's `submitted_at`; what follows holds for them too, with `waiting` and the keeper's `session.lock` in place of `waiting_for_lock` and `runner.lock`. The jobs waiting for the same lock form the line, ordered by `submitted_at`, then by id, where a CI job counts as submitted 15 minutes earlier than its `submitted_at` (the CI head start, a fixed constant: going first always would keep an agent behind a whole burst of CI runs and past its wait limit). When a job or a session takes a lock, it writes one line to its log, such as `[mac-run] Took mac-desktop at 14:02:11 after 12m 30s in line.`, with the time counted from when it began waiting for that lock. A job is in the line while its status is `waiting_for_lock` with a `waiting_for` that shares a lock name with the one it waits for, and its runner is alive (it holds `runner.lock`): a runner that crashed, and a job that ended, timed out or was cancelled, leaves the line at once. A waiter tries the lock only when it is its turn: when no live waiter is ahead of it, or when fewer waiters are ahead than the job has free candidate locks (with the two sim slots the second in line also tries when both slots are free). Otherwise it leaves a free lock alone, so the order holds even though the waiters poll at different moments. A job that is not yet in the line and has nobody ahead tries at once. Its message names its place, for example `Waiting for mac-desktop: 2nd in line, behind ci job <id>; held by agent session <id> since HH:MM…` (the holder part is left out when the lock is free; for the sim slots the lock is `sim-slot-1 or sim-slot-2` and the holder is the first slot's). The wait is one budget: every lock the job takes (the workspace lock, `build`, then `mac-desktop`, a `sim-slot` or a `package-slot`) shares the deadline `submitted_at + lock_wait_seconds`, so time spent waiting for one lock, or queued before the runner started, is not available to the next. When the deadline has passed, the job ends with outcome `lock_timeout`.
 - Performance tests (test names containing `Performance`) are skipped unless `--include-performance` is given.
 - UI tests (`--kind ui` and the UI part of `all`, on both platforms) run with a per-test time limit: `-test-timeouts-enabled YES -default-test-execution-time-allowance <N> -maximum-test-execution-time-allowance 600`, where N is `--test-timeout` (default 300). A test that runs longer fails by name in the results summary, with xcresult's timeout message as the failure message. xcodebuild rounds the allowance up to whole minutes. `all` runs unit and UI tests in one xcodebuild invocation, so its limit covers the unit tests too. `unit` runs get no limit: a hanging unit test is rare, and a one-minute granularity suits UI tests. A `package` test run has one limit for the whole run (see [Package tests](#package-tests)).
@@ -942,7 +989,7 @@ macOS UI work runs on builder's real desktop, so other apps and their windows ca
 - What: every regular app (activation policy `.regular`) that is not hidden yet and owns a normal window (layer 0, at least 100 points on a side) on screen, Finder included when it has one, is hidden with `NSRunningApplication.hide()`. The app under test is skipped when it is known (matched by bundle identifier). After 1 s `mac-run` reads each app's `isHidden` again, because `hide()`'s return value is not reliable. It logs `Hid Terminal (pid 996), System Settings (pid 17843)` and, for an app that is still visible, `Could not hide <name> (pid <n>)`. Nothing is logged when there is nothing to hide.
 - When, in a test run: for `ui` and `all` jobs on `macos`, once, after the job holds `mac-desktop` and before `test-without-building` (and again before the [screen lookup re-run](#screen-lookup-re-run), if there is one). The app under test is not running yet, so nothing is skipped. Nothing is done while the tests run, so a window a test opens itself is not hidden. The lines go to the job log.
 - When, in a session (`--target mac`): after every `macui launch`, that is at session start and in the relaunch done by `ui launch` and `ui reset`. After hiding, `mac-run` activates the app (brings it to the front), then polls the window list every 0.5 s for up to 10 s until the app's pid owns a normal window (layer 0, at least 100 points on a side) on screen, so the next screenshot shows it. The window list (`CGWindowListCopyWindowInfo`) needs no permission, so this works under both drivers. On timeout it logs `<bundle id> had no window on screen after 10 s; continuing` and the launch carries on. The lines go to the session log.
-- Before the tests, in a macOS UI test run, and at macOS session start (after the keeper holds `mac-desktop`, before it launches the app): every process whose executable (symlinks resolved) is anywhere inside the stage root `~/Library/Caches/mac-node/stage/` (every workspace stage and every session folder) is [stopped](#stopping-processes) (logged as `Stopped <name> (pid <n>), still running from stage`). With `mac-desktop` held, nothing there can legitimately be running, and a leftover copy of the app under test (from an earlier run or session) would sit in front of the new one and take the clicks. The folders of live sessions whose keeper is alive are left alone: their hidden copies run without the desktop. Nothing outside the stage root is touched and a failure to stop is never a failure of the job or session.
+- Before the tests, in a macOS UI test run, and at macOS session start (after the keeper holds `mac-desktop`, before it launches the app): every process whose executable (symlinks resolved) is anywhere inside the stage root `~/Library/Caches/mac-node/stage/` (every workspace stage and every session folder) is [stopped](#stopping-processes) (logged as `Stopped <name> (pid <n>), still running from stage`). With `mac-desktop` held, nothing there can legitimately be running, and a leftover copy of the app under test (from an earlier run or session) would sit in front of the new one and take the clicks. The folders of live sessions whose keeper is alive, and the `hidden-ui` folder of each workspace in a job, are left alone: their hidden copies run without the desktop. Nothing outside the stage root is touched and a failure to stop is never a failure of the job or session.
 - After the tests, in a macOS UI test run: every process whose executable (symlinks resolved) is inside the job's test stage is [stopped](#stopping-processes) and logged as `Stopped MacNodeFixture (pid 22469), still running from <the stage folder name>`. XCUITest starts the app through LaunchServices, so it would otherwise outlive the run. This happens on pass, fail, error and cancel (SIGTERM) but not when `cancel` has to send SIGKILL; nothing outside the stage is touched and a failure to stop is never a job failure.
 - Windows left open, in a macOS UI test run: `mac-run` reads how many normal windows (layer 0) each app owns, with `CGWindowListCopyWindowInfo` and `.optionAll` (no permission needed), once before it hides the other apps and once after the tests, after the app under test was stopped. `.optionAll` also lists the windows of hidden apps and minimized windows, which `.optionOnScreenOnly` would not; windows under 100 points on a side are ignored because the system keeps menu-bar strips and 64x64 helpers off screen. An app that owns more windows after than before is named with the difference, one entry per app, sorted by name: `Windows left open by the tests: Finder +2`. The line goes to the job log and to `warnings` in `summary.json`. Window titles are not readable without Screen Recording, so only the app and the count are known. `mac-run` never closes another app's windows, and a run that ends by an error before the tests finish reports nothing.
 - Never: apart from that, an app is never quit, and nothing is unhidden afterwards. Hiding apps never fails a job or a session; what goes wrong there is logged. Only a system dialog or the out-of-memory window fails the work, as described next.
@@ -978,6 +1025,7 @@ A macOS UI test runner built into `DerivedData` on `/Volumes/Build` asks macOS f
 - Kept and synced: the stage stays after the job and the next job updates it with Homebrew `rsync -a --delete --delete-excluded`, so unchanged files are not copied again and product folders or `.xctestrun` files that the new build no longer has are removed. `.last-used` is rewritten after each copy.
 - Eviction: before copying, the runner evicts the stages of other workspaces, least recently used first (a stage without `.last-used` is the oldest), until staging leaves at least 20 GB free on the internal disk and all stages together are at most 20 GB. A stage whose workspace lock is held is left out of the plan; one whose lock is taken after the plan is made is kept and logged. Each eviction is logged in the job log and in `gc.log` (`rule=stage-eviction`).
 - Refusals: the job ends with outcome `error` when the products alone are larger than the 20 GB cap, or when evicting every other stage still would not leave 20 GB free. The message names the free space and the floor.
+- A `hidden-ui` job keeps its copies and test bundles in the workspace's `hidden-ui/` folder of the stage and removes it when it ends.
 - The stage root also holds `sessions/`, one folder per UI session (see The session's internal folder). It is not a workspace stage: eviction, the stage rules of `gc` and `stage_bytes` consider only folders named like a workspace id, so they ignore it.
 - `gc` also prunes stages (see `gc`, rules 6 and 7) and removes the session folders of ended sessions (rule 8); `status` reports `internal_disk_free_bytes` and `stage_bytes`; `doctor` has the `internal-disk` check.
 

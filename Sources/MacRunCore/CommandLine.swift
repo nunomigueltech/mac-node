@@ -236,15 +236,18 @@ enum CommandParser {
             }
         case .test:
             guard let kind = request.kind else {
-                throw CommandLineError.usage("Missing --kind for --action test; use package, unit, ui or all")
+                throw CommandLineError.usage("Missing --kind for --action test; use package, unit, ui, hidden-ui or all")
             }
             if kind == .package { try rejectPackageTestOptions(of: request) }
+            if kind == .hiddenUI && request.platform != .macos {
+                throw CommandLineError.invalidInput("--kind hidden-ui runs on macOS only; use --platform macos")
+            }
         }
         if request.workspaceFile != nil && request.project != nil {
             throw CommandLineError.invalidInput("--workspace-file and --project are mutually exclusive; pass only one")
         }
-        if request.testTimeoutSeconds != nil && !(request.kind?.includesUITests ?? false) {
-            throw CommandLineError.invalidInput("--test-timeout only applies to --kind ui or all; remove it")
+        if request.testTimeoutSeconds != nil && !(request.kind?.includesUITests ?? false) && request.kind != .hiddenUI {
+            throw CommandLineError.invalidInput("--test-timeout only applies to --kind ui, hidden-ui or all; remove it")
         }
         if request.device != nil && request.platform != .iosSimulator {
             throw CommandLineError.invalidInput("--device only applies to --platform ios-sim; remove it for macos")
@@ -367,7 +370,7 @@ enum Usage {
 
     static let submit = """
         usage: mac-run submit --workspace <id> --action build|test --platform macos|ios-sim
-                              [--kind package|unit|ui|all] [--subdir <relative path>]
+                              [--kind package|unit|ui|hidden-ui|all] [--subdir <relative path>]
                               [--workspace-file <relative path> | --project <relative path>]
                               [--scheme <name>] [--device <name>] [--only <Target[/Class[/method]]>]...
                               [--include-performance] [--clean] [--test-timeout 1..600]
@@ -375,8 +378,9 @@ enum Usage {
 
         --kind is required for --action test and not allowed for build. --kind package needs
         --platform macos and none of --workspace-file, --project, --scheme, --device, --only.
+        --kind hidden-ui runs the UI tests against hidden copies of the app, off the desktop (macOS, com.carrelwriter).
         --device needs --platform ios-sim. --test-timeout is the per-test time limit in seconds for
-        --kind ui and all (default 300). --clean moves the workspace's DerivedData to the trash before the job builds.
+        --kind ui, hidden-ui and all (default 300). --clean moves the workspace's DerivedData to the trash before the job builds.
         Default --client agent, default --lock-wait-seconds 3600.
         """
 

@@ -23,12 +23,32 @@ public enum DriverCommand: Equatable, Codable, Sendable {
     case drag(drag: DriverDrag)
     case click(at: DragEndpoint, button: MouseButton, count: Int, modifiers: [Modifier])
     case hover(at: DragEndpoint)
+    /// A click on an element of the last `tree`; refused when what is at its place is no longer that element.
+    case clickElement(element: ElementReference, button: MouseButton)
     /// The items of the menu bar's menu named by `path`; with an empty path, of the open menu, or the bar's titles.
     case menuList(path: [String])
 }
 
 public enum MouseButton: String, CaseIterable, Codable, Sendable {
     case left, right
+}
+
+/// An element of a `tree` answer: where it is in the flattened tree, and what tells it from a neighbour. A menu
+/// item has no frame, so the frame alone does not.
+public struct ElementReference: Equatable, Codable, Sendable {
+    public var index: Int
+    public var frame: Frame
+    public var role: String
+    public var identifier: String?
+    public var label: String?
+
+    public init(index: Int, node: AccessibilityNode) {
+        self.index = index
+        frame = node.frame
+        role = node.role
+        identifier = node.identifier
+        label = node.label
+    }
 }
 
 /// One item of a menu, as `menuList` answers it.
@@ -133,6 +153,24 @@ public struct LiveRequest: Equatable, Codable, Sendable {
     }
 }
 
+/// What XCUITest tells about an element and `AccessibilityNode` does not hold.
+public struct NodeFacts: Equatable, Codable, Sendable {
+    public var selected: Bool
+    public var focused: Bool
+    public var title: String
+    public var placeholder: String
+    /// Whether a click at the element's centre would reach it; nil where that is not known.
+    public var hittable: Bool?
+
+    public init(selected: Bool, focused: Bool, title: String, placeholder: String, hittable: Bool? = nil) {
+        self.selected = selected
+        self.focused = focused
+        self.title = title
+        self.placeholder = placeholder
+        self.hittable = hittable
+    }
+}
+
 /// `exitCode` is the exit code `macui` would give: 0 on success, 64, 65, 77, or 70 for a failure of the driver itself.
 public struct DriverResponse: Equatable, Codable, Sendable {
     public var id: String
@@ -143,6 +181,8 @@ public struct DriverResponse: Equatable, Codable, Sendable {
     public var tree: [AccessibilityNode]?
     public var pngBase64: String?
     public var menu: [MenuEntry]?
+    /// One for each node of `tree`, in flattened order; only a live session's copy sends them.
+    public var facts: [NodeFacts]?
 
     public init(
         id: String, exitCode: Int32 = 0, message: String? = nil, window: Frame? = nil,

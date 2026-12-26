@@ -14,6 +14,7 @@ public enum TestKind: String, Codable, Sendable, CaseIterable {
     case package
     case unit
     case ui
+    case hiddenUI = "hidden-ui"
     case all
 }
 

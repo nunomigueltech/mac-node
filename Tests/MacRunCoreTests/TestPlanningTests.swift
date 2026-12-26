@@ -92,7 +92,8 @@ private let uiTarget = TestTargetInfo(name: "MacNodeFixtureUITests", isUITest: t
 func classifiesUnitAndUITargetsInXctestrun(productsFolder: String) throws {
     let targets = try TestPlanning.testTargets(fromXctestrun: fixtureXctestrun(productsFolder: productsFolder))
 
-    #expect(targets == [unitTarget, uiTarget])
+    let testedApp = "\(productsFolder)/MacNodeFixture.app"
+    #expect(targets == [unitTarget, TestTargetInfo(name: uiTarget.name, isUITest: true, appPath: testedApp)])
 }
 
 @Test
