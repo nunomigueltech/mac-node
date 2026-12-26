@@ -283,7 +283,8 @@ enum Commands {
     /// A modal dialog is the only window the app hears until it is answered; `window` is what the action is for, nil
     /// for the menu bar.
     static func checkIsNotBehindModalDialog(_ window: NSWindow?) throws {
-        guard let dialog = NSApp.modalWindow, window !== dialog else { return }
+        // A save panel's stand-in waits without a modal loop of AppKit's.
+        guard let dialog = NSApp.modalWindow ?? SavePanelStandIn.open?.window, window !== dialog else { return }
         throw MacUIError.invalidInput("A dialog is open and waits for an answer: click one of its buttons")
     }
 

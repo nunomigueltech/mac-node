@@ -157,6 +157,7 @@ func blockExits() {
         replace(cls, "beginWithCompletionHandler:", { (dialog: AnyObject, _: AnyObject?) in noteBlockedDialog("panel begin", dialog) } as @convention(block) (AnyObject, AnyObject?) -> Void)
     }
     blockModalLoopsButAlerts()
+    standInForSavePanels { noteBlockedDialog("runModal", $0) }
     replace(NSPrintOperation.self, "runOperation", { (_: AnyObject) -> Bool in blocked("print"); return false } as @convention(block) (AnyObject) -> Bool)
     blockOtherProcesses()
     blockDesktopChanges()

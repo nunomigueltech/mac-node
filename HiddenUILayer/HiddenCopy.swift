@@ -325,9 +325,12 @@ final class HiddenCopy {
         if process.findExit() == nil {
             // A last look, which fails for a dialog that the app asked for since the test's last one. It answers
             // also when no window is left, which a picture does not.
-            _ = tree(withMenuBar: false)
+            let nodes = tree(withMenuBar: false)
             if let openAlert {
                 XCTFail("The test ended with an alert that nobody answered: \(openAlert.debugDescription)")
+            }
+            if nodes.contains(where: { $0.identifier == "save-panel" }) {
+                XCTFail("The test ended with a save panel that nobody answered")
             }
             if let png = picture() {
                 try? png.write(to: HiddenTestRun.folder.appending(path: HiddenTestReport.pictureFileName))
