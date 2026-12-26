@@ -1360,6 +1360,16 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
         #expect(try harness.status(of: id).message == "swift test ran no tests")
     }
 
+    @Test func packageTestsThatExitWithAFailureAndCountNoTestsAreFailed() throws {
+        let harness = try makePackageHarness(testExitStatus: 1, xunit: emptyXunit)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let id = try harness.submit(action: .test, kind: .package)
+
+        #expect(harness.runner.run(id) == 1)
+
+        #expect(try harness.status(of: id).outcome == .testsFailed)
+    }
+
     @Test func packageTestsTakeTheSecondSlotWhenTheFirstIsTaken() throws {
         let harness = try makePackageHarness(xunit: passingXunit)
         defer { try? FileManager.default.removeItem(at: harness.root) }
@@ -1515,7 +1525,17 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
         }
         leftover(501)
         let id = try harness.submit(action: .test, kind: .package)
+        let fileOfTheRun = harness.paths.userTemporaryDirectory.appending(path: "mn-p/written-by-tests")
+        let observations = Observations()
+        harness.desktop.setQuitObserver { [locks = harness.locks] pid in
+            guard pid == 502 else { return }
+            let isSlotHeld = LockAcquisition.isHeld(locks.lock(for: .packageSlot1))
+            observations.note("slot held \(isSlotHeld), file \(FileManager.default.fileExists(atPath: fileOfTheRun.path))")
+        }
         duringTestRun.action = {
+            try? FileManager.default.createDirectory(
+                at: fileOfTheRun.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data().write(to: fileOfTheRun)
             leftover(502)
             if ending == .cancelled { try? harness.store.requestCancel(id) }
         }
@@ -1524,6 +1544,7 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
 
         let stopsAndRuns = harness.events.events.filter { $0.hasPrefix("quit") || $0 == "xcodebuild swift" }
         #expect(stopsAndRuns == ["quit 501", "xcodebuild swift", "xcodebuild swift", "quit 502"])
+        #expect(observations.facts == ["slot held true, file true"])
     }
 }
 

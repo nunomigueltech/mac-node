@@ -48,6 +48,7 @@ final class FakeDesktop: @unchecked Sendable {
     private var processes: [RunningProcess] = []
     private var unquittablePIDs: Set<Int32> = []
     private var launchArguments: [Int32: [String]] = [:]
+    private var quitObserver: (@Sendable (Int32) -> Void)?
     private let eventLog: EventLog
 
     init(apps: [DesktopApp] = [], eventLog: EventLog) {
@@ -64,6 +65,8 @@ final class FakeDesktop: @unchecked Sendable {
         }
     }
     func setLaunchArguments(_ arguments: [Int32: [String]]) { stateLock.withLock { launchArguments = arguments } }
+    /// `observer` runs when a process is asked to quit, before it leaves.
+    func setQuitObserver(_ observer: @escaping @Sendable (Int32) -> Void) { stateLock.withLock { quitObserver = observer } }
     func setSystemDialogs(_ newDialogs: [Frame]) { stateLock.withLock { dialogs = newDialogs } }
     /// The next `count` checks for a window on screen answer no.
     func setWindowlessAnswers(_ count: Int) { stateLock.withLock { windowlessAnswers = count } }
@@ -108,6 +111,7 @@ final class FakeDesktop: @unchecked Sendable {
             readLaunchArguments: { pid in self.stateLock.withLock { self.launchArguments[pid] ?? [] } },
             requestQuit: { pid in
                 self.eventLog.append("quit \(pid)")
+                self.stateLock.withLock { self.quitObserver }?(pid)
                 self.stateLock.withLock {
                     if !self.unquittablePIDs.contains(pid) { self.processes.removeAll { $0.pid == pid } }
                 }

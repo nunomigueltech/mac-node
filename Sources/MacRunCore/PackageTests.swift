@@ -69,7 +69,8 @@ extension JobExecution {
         }
         let xunit = try ResultParsing.xunitSummary(from: documents)
         let summary = ResultSummary(counts: xunit.counts, failures: xunit.failures)
-        guard xunit.counts.total > 0 else {
+        // With a non-zero exit, no counted test may be a crash, which the verdict below reports as failed.
+        guard exitStatus != 0 || xunit.counts.total > 0 else {
             return JobVerdict(outcome: .error, message: "swift test ran no tests", summary: summary)
         }
         return makeTestVerdict(exitStatus: exitStatus, summary: summary)

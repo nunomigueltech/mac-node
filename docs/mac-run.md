@@ -121,7 +121,7 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 
 The test run has a limit of 10 minutes. After it `mac-run` kills `swift test`, and the job ends `tests_failed` with `Package tests were stopped after 10 minutes`. A cancel wins over the limit. The compile has no limit.
 
-`swift test` does not end its test processes when it is killed. Before compiling, and after every test run, `mac-run` stops each process that has a path inside the workspace's scratch folder (`DerivedData/SwiftPM`) in its launch arguments: SIGTERM, then SIGKILL after 5 s. It signals only those processes. A process that a test started, with no such path in its arguments, keeps running. When the runner itself is killed or crashes, the test processes stay until the workspace's next package test job.
+`swift test` does not end its test processes when it is killed. Before compiling, and after every test run, `mac-run` stops each process that has a path inside the workspace's scratch folder (`DerivedData/SwiftPM`) in its launch arguments: SIGTERM, then SIGKILL after 5 s. It signals only those processes. A process that a test started, with no such path in its arguments, keeps running. When the runner itself is killed or crashes, the test processes stay until the workspace's next package test job, and the next package test job in the same slot, also from another workspace, empties and shares their temp folder.
 
 #### Cleaning the build folder
 
