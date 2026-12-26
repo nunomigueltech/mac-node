@@ -11,8 +11,9 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 const serverPath = path.resolve(import.meta.dirname, "../src/mcp/main.ts");
 const jobId = "20260101-000000-abcdef";
-const jobJson = (state: string) =>
-  JSON.stringify({ job_id: jobId, state, message: state, log: "", log_offset: 0, log_truncated: false });
+const openId = "20260101-000000-0000ff";
+const jobJson = (state: string, id = jobId) =>
+  JSON.stringify({ job_id: id, state, message: state, log: "", log_offset: 0, log_truncated: false });
 const resultsJson = (extra: object) =>
   JSON.stringify({ job_id: jobId, workspace_id: "0123456789abcdef", state: "finished", outcome: "passed", summary: null, ...extra });
 
@@ -27,6 +28,7 @@ const fakeSsh = () => `#!/bin/sh
 echo $$ >> '${file("ssh-pids")}'
 echo "$*" >> '${file("ssh-words")}'
 case "$*" in
+  *"'job'"*${openId}*) sleep 1; echo '${jobJson("testing", openId)}' ;;
   *"'job'"*) if [ -f '${file("finished")}' ]; then echo '${jobJson("finished")}'; else sleep 1; echo '${jobJson("testing")}'; fi ;;
   *"'results'"*) cat '${file("results")}' ;;
   *"'status'"*) echo '{"resources":[],"jobs":[],"sessions":[],"disk_free_bytes":0}' ;;
@@ -82,6 +84,17 @@ describe("mac_wait", () => {
 
     assert.equal(waited.next, undefined);
     assert.deepEqual(waited.items, [{ id: jobId, kind: "job", done: true, ...results }]);
+  });
+
+  it("listsOnlyTheOpenIdInNextAndHasNoTopLevelDone", async () => {
+    await fs.writeFile(file("finished"), "");
+    await fs.writeFile(file("results"), resultsJson({}));
+
+    const response = await client.callTool({ name: "mac_wait", arguments: { ids: [jobId, openId] } });
+
+    const output = response.structuredContent as Record<string, unknown>;
+    assert.deepEqual(output.next, [openId]);
+    assert.equal("done" in output, false);
   });
 
   it("reportsResultsPendingWithTheReasonWhenTheDownloadFails", async () => {
