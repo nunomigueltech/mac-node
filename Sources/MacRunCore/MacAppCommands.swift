@@ -7,6 +7,7 @@ import XCDriverCore
 struct MacAppAnswer: Decodable, Equatable {
     var window: Frame?
     var tree: [AccessibilityNode]?
+    var menu: [MenuEntry]?
 }
 
 /// Runs one target-bound `macui` argument list (the command's name, `--pid --bundle-id --app-path`, then the
@@ -16,6 +17,24 @@ protocol MacAppCommandRunning {
     func run(_ arguments: [String]) throws -> MacAppAnswer
     /// Only the XCTest driver can drag; `macui` refuses.
     func drag(_ drag: DriverDrag) throws
+    /// Only the hidden copy of a live session takes these.
+    func click(at target: DragEndpoint, button: MouseButton, count: Int) throws
+    func hover(at target: DragEndpoint) throws
+    func listMenu(path: [String]) throws -> [MenuEntry]
+}
+
+extension MacAppCommandRunning {
+    func click(at target: DragEndpoint, button: MouseButton, count: Int) throws {
+        preconditionFailure("A click with another button or count is refused before the driver outside live sessions")
+    }
+
+    func hover(at target: DragEndpoint) throws {
+        preconditionFailure("hover is refused before the driver outside live sessions")
+    }
+
+    func listMenu(path: [String]) throws -> [MenuEntry] {
+        preconditionFailure("menu-list is refused before the driver outside live sessions")
+    }
 }
 
 extension AppControl: MacAppCommandRunning {
@@ -92,9 +111,7 @@ struct LiveCommandRunner: MacAppCommandRunning {
         var text: String?
         if case .type(let textFilePath) = action { text = try String(contentsOfFile: textFilePath, encoding: .utf8) }
 
-        let response = try pipe.exchange(
-            .macui(arguments: arguments), text: text, timeoutSeconds: Self.replyTimeoutSeconds)
-        guard response.exitCode == 0 else { throw Self.makeError(for: response) }
+        let response = try exchange(.macui(arguments: arguments), text: text)
         if case .capture(let outputPath) = action, try !response.writePNG(to: outputPath) {
             throw CommandLineError.internalFailure("The hidden copy's capture has no picture")
         }
@@ -103,6 +120,24 @@ struct LiveCommandRunner: MacAppCommandRunning {
 
     func drag(_ drag: DriverDrag) throws {
         preconditionFailure("drag is refused for live sessions before the driver")
+    }
+
+    func click(at target: DragEndpoint, button: MouseButton, count: Int) throws {
+        _ = try exchange(.click(at: target, button: button, count: count))
+    }
+
+    func hover(at target: DragEndpoint) throws {
+        _ = try exchange(.hover(at: target))
+    }
+
+    func listMenu(path: [String]) throws -> [MenuEntry] {
+        try exchange(.menuList(path: path)).menu ?? []
+    }
+
+    private func exchange(_ command: DriverCommand, text: String? = nil) throws -> DriverResponse {
+        let response = try pipe.exchange(command, text: text, timeoutSeconds: Self.replyTimeoutSeconds)
+        guard response.exitCode == 0 else { throw Self.makeError(for: response) }
+        return response
     }
 
     private static func makeError(for response: DriverResponse) -> CommandLineError {

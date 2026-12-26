@@ -7,7 +7,7 @@ import XCDriverCore
 @MainActor
 enum Commands {
     static var lastPoint: NSPoint?
-    private static var server: Server { .shared }
+    static var server: Server { .shared }
     private static let windowWaitSeconds: TimeInterval = 20
 
     static func run(_ line: String, _ done: @escaping () -> Void) {
@@ -51,6 +51,14 @@ enum Commands {
                 }
             case .drag:
                 throw MacUIError.invalidInput("drag is not supported in a live session")
+            case .click(let target, let button, let count):
+                try click(target, button: button, count: count)
+                answerWhenQuiet(ok)
+            case .hover(let target):
+                try hover(target)
+                answerWhenQuiet(ok)
+            case .menuList(let path):
+                answer(DriverResponse(id: request.id, window: canvasFrame, menu: try listMenu(path)))
             case .macui(let arguments):
                 guard case .targetBound(_, let action) = try MacUICommandLine.parse(arguments) else {
                     throw MacUIError.invalidInput("\(arguments.first ?? "") is not supported in a live session")
@@ -104,10 +112,24 @@ enum Commands {
 
     // MARK: pointer
 
-    private static func press(_ query: ElementQuery) throws {
+    static func findElement(_ query: ElementQuery) throws -> Elements.Element {
         let elements = Elements.read()
         let nodes = elements.roots.flatMap { $0.flattened() }
-        let element = elements.elements[try query.indexOfSingleMatch(in: nodes)]
+        return elements.elements[try query.indexOfSingleMatch(in: nodes)]
+    }
+
+    /// The point a click on the element goes to, after scrolling it into view.
+    static func centre(of element: Elements.Element, _ query: ElementQuery) throws -> NSPoint {
+        if let window = element.window { server.reveal(element.object, in: window) }
+        let frame = server.frame(of: element.object)
+        guard frame.width > 0, frame.height > 0 else {
+            throw MacUIError.invalidInput("The element with \(query.description) has no place on screen")
+        }
+        return NSPoint(x: frame.midX, y: frame.midY)
+    }
+
+    static func press(_ query: ElementQuery, button: MouseButton = .left, count: Int = 1) throws {
+        let element = try findElement(query)
         if let item = element.object as? NSMenuItem {
             guard let menu = item.menu, item.isEnabled, item.submenu == nil, let index = menu.items.firstIndex(of: item) else {
                 throw MacUIError.invalidInput("Menu item \(query.description) is disabled or has a submenu")
@@ -117,27 +139,25 @@ enum Commands {
             menu.performActionForItem(at: index)
             return
         }
-        if let window = element.window { server.reveal(element.object, in: window) }
-        let frame = server.frame(of: element.object)
-        guard frame.width > 0, frame.height > 0 else {
-            throw MacUIError.invalidInput("The element with \(query.description) has no place on screen")
-        }
-        try press(at: NSPoint(x: frame.midX, y: frame.midY))
+        try press(at: try centre(of: element, query), button: button, count: count)
     }
 
-    private static func press(at point: NSPoint) throws {
+    static func press(at point: NSPoint, button: MouseButton = .left, count: Int = 1) throws {
         guard let window = VirtualMouse.topWindow(at: point) else { throw MacUIError.invalidInput("No window at that point") }
         capturedMenu = nil
         VirtualMouse.move(to: point)
         lastPoint = point
         let local = window.convertPoint(fromScreen: point)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            guard let event = NSEvent.mouseEvent(
-                with: type, location: local, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
-                pressure: type == .leftMouseDown ? 1 : 0)
-            else { continue }
-            server.post(event)
+        let types: [NSEvent.EventType] = button == .right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
+        for click in 1...count {
+            for type in types {
+                guard let event = NSEvent.mouseEvent(
+                    with: type, location: local, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: click, clickCount: click,
+                    pressure: type == types[0] ? 1 : 0)
+                else { continue }
+                server.post(event)
+            }
         }
     }
 
@@ -197,10 +217,27 @@ enum Commands {
 
     // MARK: menus
 
-    /// The action is replaced in any case; this tells the caller why nothing happens.
+    /// Told by action and by the system's Services menu, never by title, which is translated.
+    static func isAvailable(_ item: NSMenuItem) -> Bool {
+        if let servicesMenu = NSApp.servicesMenu, item.menu === servicesMenu { return false }
+        guard let action = item.action.map(NSStringFromSelector) else { return true }
+        return !desktopChangingActions.contains(action) && !otherProcessActions.contains(action)
+    }
+
+    /// Choosing such an item would change what the owner of the desktop sees or hears, or nothing at all would
+    /// happen where the action is replaced; this tells the caller why.
     private static func checkStaysHidden(_ item: NSMenuItem) throws {
-        guard let action = item.action, desktopChangingActions.contains(NSStringFromSelector(action)) else { return }
+        guard !isAvailable(item) else { return }
         throw MacUIError.refused("\(item.title.debugDescription) is not available in a live session")
+    }
+
+    static func findItem(_ title: String, in menu: NSMenu?) throws -> (item: NSMenuItem, index: Int) {
+        guard let menu else { throw MacUIError.invalidInput("The app has no menu bar") }
+        guard let index = menu.items.firstIndex(where: { $0.title == title || $0.submenu?.title == title }) else {
+            let titles = menu.items.filter { !$0.isSeparatorItem && !$0.isHidden }.map { $0.submenu?.title ?? $0.title }
+            throw MacUIError.invalidInput("No menu item \(title.debugDescription) among: \(titles.joined(separator: ", "))")
+        }
+        return (menu.items[index], index)
     }
 
     private static func choose(_ path: [String]) throws {
@@ -208,11 +245,7 @@ enum Commands {
         for (depth, title) in path.enumerated() {
             guard let here = menu else { throw MacUIError.invalidInput("\(path[depth - 1]) has no submenu") }
             if depth > 0 { server.refresh(here) }
-            guard let index = here.items.firstIndex(where: { $0.title == title || $0.submenu?.title == title }) else {
-                let titles = here.items.filter { !$0.isSeparatorItem && !$0.isHidden }.map { $0.submenu?.title ?? $0.title }
-                throw MacUIError.invalidInput("No menu item \(title.debugDescription) among: \(titles.joined(separator: ", "))")
-            }
-            let item = here.items[index]
+            let (item, index) = try findItem(title, in: here)
             if depth == path.count - 1 {
                 guard item.submenu == nil else { throw MacUIError.invalidInput("\(title) is a submenu; name an item in it") }
                 guard item.isEnabled else { throw MacUIError.invalidInput("Menu item \(title.debugDescription) is disabled") }

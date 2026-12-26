@@ -1,5 +1,6 @@
 import Foundation
 import UICore
+import XCDriverCore
 
 /// A JPEG screenshot, one image pixel per point unless the long edge was capped (see `ScreenshotGeometry`).
 struct UIScreenshot: Encodable, Equatable {
@@ -39,6 +40,7 @@ struct UIResult: Equatable {
     var tree: [AccessibilityNode]?
     var treeScale: Double?
     var logs: AppLogChunk?
+    var menu: [MenuEntry]?
 }
 
 /// The JSON object `mac-run ui` prints.
@@ -50,11 +52,12 @@ struct UIOutput: Encodable {
     var scale: Double?
     var logs: String?
     var truncated: Bool?
+    var menu: [MenuEntry]?
     var screenshot: UIScreenshot?
 
     private enum CodingKeys: String, CodingKey {
         case sessionID = "session_id"
-        case action, tree, scale, logs, truncated, screenshot
+        case action, tree, scale, logs, truncated, menu, screenshot
         case coordinateSpace = "coordinate_space"
     }
 }
@@ -115,6 +118,13 @@ extension MacRun {
             throw CommandLineError.invalidInput(
                 "\(request.action.rawValue) is not supported in a live session; end the session and start a new one")
         }
+        switch request.operation {
+        case .hover, .menuList:
+            throw CommandLineError.invalidInput("\(request.action.rawValue) is for live sessions only")
+        case .tap:
+            throw CommandLineError.invalidInput("\(request.action.rawValue) --button right and --count 2 are for live sessions only")
+        default: break
+        }
         let supportedPlatform = target == .mac ? "iOS" : "macOS"
         let hint =
             switch request.action {
@@ -141,6 +151,7 @@ extension MacRun {
         output.scale = result.treeScale
         output.logs = result.logs?.text
         output.truncated = result.logs?.truncated
+        output.menu = result.menu
         if request.operation.capturesScreenshot {
             output.screenshot = try driver.captureScreenshot()
         }

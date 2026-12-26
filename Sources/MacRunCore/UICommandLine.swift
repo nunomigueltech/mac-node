@@ -41,7 +41,10 @@ enum UIOperation: Equatable {
     case screenshot
     case tree(maxDepth: Int?)
     case logs(maxBytes: Int)
-    case tap(UITarget)
+    case tap(UITarget, button: MouseButton = .left, count: Int = 1)
+    case hover(UITarget)
+    /// An empty path asks for the open menu, or the menu bar's titles when none is open.
+    case menuList(path: [String])
     case type(text: String)
     case key(Key, modifiers: [Modifier])
     case drag(from: UITarget, to: UITarget, modifiers: [Modifier], holdSeconds: Double)
@@ -61,11 +64,13 @@ enum UIOperation: Equatable {
     func isSupported(on target: SessionTarget) -> Bool {
         if target == .live {
             return switch self {
-            case .screenshot, .tree, .tap, .type, .key, .waitFor, .menuSelect: true
+            case .screenshot, .tree, .tap, .type, .key, .waitFor, .menuSelect, .hover, .menuList: true
             default: false
             }
         }
         return switch self {
+        case .hover, .menuList: false
+        case .tap(_, let button, let count): button == .left && count == 1
         case .menuSelect, .windowResize, .drag: target == .mac
         case .swipe, .openURL, .setLocation, .push, .grant, .device, .appearance: target == .ios
         default: true
@@ -75,7 +80,7 @@ enum UIOperation: Equatable {
     /// Tree and logs read state; every other action ends with a screenshot of the result.
     var capturesScreenshot: Bool {
         switch self {
-        case .tree, .logs: false
+        case .tree, .logs, .menuList: false
         default: true
         }
     }
@@ -91,6 +96,8 @@ struct UIRequest: Equatable {
 enum UIAction: String, CaseIterable {
     case launch, terminate, reset, screenshot, tree, logs, tap, type, key, drag, scroll, swipe
     case waitFor = "wait-for"
+    case hover
+    case menuList = "menu-list"
     case menuSelect = "menu-select"
     case windowResize = "window-resize"
     case openURL = "open-url"
@@ -103,7 +110,9 @@ enum UIAction: String, CaseIterable {
         case .terminate, .reset, .screenshot: OptionSpec()
         case .tree: OptionSpec(valued: ["--max-depth"])
         case .logs: OptionSpec(valued: ["--max-bytes"])
-        case .tap: OptionSpec(valued: ["--id", "--label", "--x", "--y"])
+        case .tap: OptionSpec(valued: ["--id", "--label", "--x", "--y", "--button", "--count"])
+        case .hover: OptionSpec(valued: ["--id", "--label", "--x", "--y"])
+        case .menuList: OptionSpec(valued: ["--item"], repeatable: ["--item"])
         case .type: OptionSpec(valued: ["--text"])
         case .key: OptionSpec(valued: ["--key", "--modifier"], repeatable: ["--modifier"])
         case .drag:
@@ -129,6 +138,7 @@ enum UIAction: String, CaseIterable {
 
 extension CommandParser {
     static let uiLogsMaxBytesRange = 1...262_144
+    static let clickCountRange = 1...2
     static let waitTimeoutSecondsRange = 1...30
     static let defaultWaitTimeoutSeconds = 10
     static let maxURLLength = 2048
@@ -159,7 +169,18 @@ extension CommandParser {
         case .logs:
             return .logs(
                 maxBytes: try arguments.integer("--max-bytes", in: uiLogsMaxBytesRange) ?? defaultMaxLogBytes)
-        case .tap: return .tap(try parseRequiredTarget(arguments))
+        case .tap:
+            return .tap(
+                try parseRequiredTarget(arguments),
+                button: try arguments.enumCase(MouseButton.self, "--button") ?? .left,
+                count: try arguments.integer("--count", in: clickCountRange) ?? 1)
+        case .hover: return .hover(try parseRequiredTarget(arguments))
+        case .menuList:
+            let path = try arguments.freeFormValues("--item")
+            guard path.count <= UIRules.menuItemCountRange.upperBound else {
+                throw CommandLineError.usage(UIRules.menuItemCountMessage(command: "menu-list", count: path.count))
+            }
+            return .menuList(path: path)
         case .type: return .type(text: try parseText(arguments))
         case .key: return try parseKey(arguments)
         case .drag: return try parseDrag(arguments)
@@ -358,7 +379,9 @@ extension Usage {
           terminate | reset | screenshot
           tree [--max-depth 1..50]       the accessibility tree; no screenshot
           logs [--max-bytes 1..262144]   what the app wrote to stdout and stderr since the last call (default 65536)
-          tap (--id I | --label L | --x N --y N)
+          tap (--id I | --label L | --x N --y N) [--button left|right] [--count 1|2]   right and 2: live only
+          hover (--id I | --label L | --x N --y N)   live only; the pointer stays there
+          menu-list [--item A]...        live only; a menu's items, else the open menu's, else the bar's titles; no screenshot
           type --text T                  no line breaks; press return with key
           key --key K [--modifier M]...  M is cmd, shift, option or control
           drag (--from-id I | --from-label L | --from-x N --from-y N) (--to-id I | --to-label L | --to-x N --to-y N)
@@ -376,7 +399,7 @@ extension Usage {
         Values of --arg may start with "-" but must not be empty or contain line breaks.
         Coordinates are pixels of the latest screenshot (0..10000). --service is one of: \
         \(PrivacyService.allCases.map(\.rawValue).joined(separator: ", ")).
-        Prints one JSON object with session_id, action, the action's result and, except for tree and logs,
+        Prints one JSON object with session_id, action, the action's result and, except for tree, logs and menu-list,
         a JPEG screenshot as base64 under "screenshot". logs shows only what the app launched by the session
         writes to stdout and stderr (including os_log messages), not system logs or crash reports.
         """

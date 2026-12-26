@@ -284,6 +284,14 @@ private func blockDesktopChanges() {
     if !unblocked.isEmpty { say("FATAL desktop changes not blocked: \(unblocked)"); _exit(94) }
 }
 
+/// Menu actions that another process serves, on the real desktop or through its speakers: Look Up and Translate,
+/// web search, sharing, Writing Tools, speech, AutoFill, dictation, the character viewer and Help.
+let otherProcessActions = [
+    "_rvMenuItemAction", "_searchWithGoogleFromMenu:", "_performStandardShareMenuItem:", "showWritingTools:",
+    "startSpeaking:", "stopSpeaking:", "_handleInsertFromContactsCommand:", "_handleInsertFromPasswordsCommand:",
+    "_handleInsertFromCreditCardsCommand:", "startDictation:", "orderFrontCharacterPalette:", "showHelp:",
+]
+
 nonisolated(unsafe) var capturedMenu: NSMenu?
 
 /// Every way NSMenu has to put itself on screen hands the menu to the harness instead. Nothing is ever drawn.
