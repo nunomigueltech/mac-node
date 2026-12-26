@@ -22,6 +22,8 @@ final class HiddenCopy {
     /// The element clicked last: XCUITest lists an open menu under the control that opened it.
     private var menuOpener: HiddenElementNode?
     private var openBarMenu: String?
+    /// The message of the alert that waited for an answer at the last look, or nil.
+    private var openAlert: String?
     /// The test asked the app to quit and it did, cleanly. It then has no windows, and its end is no failure.
     private(set) var hasQuit = false
     private static let quitWaitSeconds: TimeInterval = 5
@@ -112,6 +114,7 @@ final class HiddenCopy {
     func tree(withMenuBar: Bool) -> [HiddenElementNode] {
         if hasQuit { return [] }
         guard let response = send(macui("tree", ["--max-depth", "50"])) else { return [] }
+        openAlert = response.openAlert
         if let problem = findTreeProblem(response) {
             XCTFail(problem)
             return []
@@ -323,6 +326,9 @@ final class HiddenCopy {
             // A last look, which fails for a dialog that the app asked for since the test's last one. It answers
             // also when no window is left, which a picture does not.
             _ = tree(withMenuBar: false)
+            if let openAlert {
+                XCTFail("The test ended with an alert that nobody answered: \(openAlert.debugDescription)")
+            }
             if let png = picture() {
                 try? png.write(to: HiddenTestRun.folder.appending(path: HiddenTestReport.pictureFileName))
             }

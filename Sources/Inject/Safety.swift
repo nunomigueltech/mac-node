@@ -149,15 +149,47 @@ private func noteBlockedDialog(_ what: String, _ dialog: AnyObject?) {
 @MainActor
 func blockExits() {
     func blocked(_ what: String) { say("BLOCKED \(what)") }
-    for cls in [NSAlert.self, NSSavePanel.self, NSOpenPanel.self] as [AnyClass] {
+    // An NSAlert is drawn by this process, so AppKit runs it itself, in a window that stays hidden like every other.
+    // Open and save panels are drawn by another process.
+    for cls in [NSSavePanel.self, NSOpenPanel.self] as [AnyClass] {
         replace(cls, "runModal", { (dialog: AnyObject) -> Int in noteBlockedDialog("runModal", dialog); return 0 } as @convention(block) (AnyObject) -> Int)
         replace(cls, "beginSheetModalForWindow:completionHandler:", { (dialog: AnyObject, _: AnyObject?, _: AnyObject?) in noteBlockedDialog("panel sheet", dialog) } as @convention(block) (AnyObject, AnyObject?, AnyObject?) -> Void)
         replace(cls, "beginWithCompletionHandler:", { (dialog: AnyObject, _: AnyObject?) in noteBlockedDialog("panel begin", dialog) } as @convention(block) (AnyObject, AnyObject?) -> Void)
     }
-    replace(NSApplication.self, "runModalForWindow:", { (_: AnyObject, window: AnyObject?) -> Int in noteBlockedDialog("runModalForWindow", window); return -1001 } as @convention(block) (AnyObject, AnyObject?) -> Int)
+    blockModalLoopsButAlerts()
     replace(NSPrintOperation.self, "runOperation", { (_: AnyObject) -> Bool in blocked("print"); return false } as @convention(block) (AnyObject) -> Bool)
     blockOtherProcesses()
     blockDesktopChanges()
+}
+
+/// An alert's modal loop runs, so that the app gets the answer given to it. Any other stays blocked and reported.
+@MainActor
+private func blockModalLoopsButAlerts() {
+    let selector = NSSelectorFromString("runModalForWindow:")
+    guard let method = class_getInstanceMethod(NSApplication.self, selector) else { say("FATAL no runModalForWindow:"); _exit(94) }
+    typealias Fn = @convention(c) (AnyObject, Selector, NSWindow) -> Int
+    let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
+    let block: @convention(block) (AnyObject, NSWindow) -> Int = { app, window in
+        guard NSStringFromClass(type(of: window)) == alertWindowClass else {
+            noteBlockedDialog("runModalForWindow \(type(of: window))", window)
+            return NSApplication.ModalResponse.abort.rawValue
+        }
+        return original(app, selector, window)
+    }
+    method_setImplementation(method, imp_implementationWithBlock(block))
+}
+
+/// The message of an alert that waits for an answer, or nil when none does.
+@MainActor
+func findOpenAlert() -> String? {
+    // The modal one first: a sheet whose answer opened it may still be up behind it.
+    let alerts = ([NSApp.modalWindow].compactMap { $0 } + NSApp.windows)
+        .filter { $0.isVisible && NSStringFromClass(type(of: $0)) == alertWindowClass }
+    guard let alert = alerts.first else { return nil }
+    func texts(_ view: NSView) -> [String] {
+        (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap(texts)
+    }
+    return alert.contentView.map(texts)?.first { !$0.isEmpty } ?? ""
 }
 
 /// Replaces the method and checks that a message to the class now reaches the block.
@@ -299,10 +331,16 @@ func interceptAllPopUps() {
     }
 }
 
+/// AppKit's window for an `NSAlert`, SwiftUI's alerts and confirmation dialogs among them.
+let alertWindowClass = "_NSAlertPanel"
+
 /// The block at the source. A tooltip has been seen to become visible although its alpha was forced to 0 (the window
 /// server fades it in), so forcing alpha is not enough: a window is ordered in only if its class is one the app is
-/// known to use, and then only transparent. Tooltips, drag images, menus, system panels and unknown classes never are.
+/// known to use, and then only transparent. Tooltips, drag images, menus, other system panels and unknown classes never are.
 let shownClasses: Set<String> = [
+    alertWindowClass,
+    // Drawn by this process; the words in it come from the spell server, which only reads them.
+    "NSSpellingPanel",
     "NSWindow", "NSPanel", "SwiftUI.AppKitWindow", "AppKitWindow", "_NSPopoverWindow", "SwiftUI.SheetWindow",
     "SheetPresentationWindow", "SwiftUI.SheetPresentationWindow",
 ]

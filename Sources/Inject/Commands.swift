@@ -33,6 +33,7 @@ enum Commands {
                     error: MacUIError.invalidInput("The app asked something in a dialog that a live session cannot show\(named). "
                         + "The app may show no further dialog: start a new session"))
             }
+            response.openAlert = findOpenAlert()
             server.reply(response)
             done()
         }
@@ -255,6 +256,7 @@ enum Commands {
 
     static func press(at point: NSPoint, button: MouseButton = .left, count: Int = 1) throws {
         guard let window = VirtualMouse.topWindow(at: point) else { throw MacUIError.invalidInput("No window at that point") }
+        try checkIsNotBehindModalDialog(window)
         let hit = window.accessibilityHitTest(point) as? NSObject
         if let hit { try checkIsEnabled(hit) }
         wasLastClickOnPopUpButton = hit.map { Elements.node(of: $0).role == "AXPopUpButton" } ?? false
@@ -275,6 +277,13 @@ enum Commands {
                 server.post(event)
             }
         }
+    }
+
+    /// A modal dialog is the only window the app hears until it is answered; `window` is what the action is for, nil
+    /// for the menu bar.
+    static func checkIsNotBehindModalDialog(_ window: NSWindow?) throws {
+        guard let dialog = NSApp.modalWindow, window !== dialog else { return }
+        throw MacUIError.invalidInput("A dialog is open and waits for an answer: click one of its buttons")
     }
 
     static func checkIsEnabled(_ object: NSObject) throws {
@@ -472,6 +481,7 @@ enum Commands {
         guard item.submenu == nil else { throw MacUIError.invalidInput("\(title) is a submenu; name an item in it") }
         guard item.isEnabled else { throw MacUIError.invalidInput("Menu item \(title.debugDescription) is disabled") }
         try checkStaysHidden(item)
+        try checkIsNotBehindModalDialog(nil)
         capturedMenu = nil
         perform(menu, itemAt: index)
     }
