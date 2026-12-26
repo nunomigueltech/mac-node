@@ -213,6 +213,8 @@ enum Commands {
             perform(menu, itemAt: index)
             return
         }
+        // XCUITest brings a window that it is asked to click to the front first.
+        if let target = element.object as? NSWindow { makeKey(target) }
         guard let standIn else {
             return try press(at: centre(of: element, standInFrame: nil, query), button: button, count: count)
         }

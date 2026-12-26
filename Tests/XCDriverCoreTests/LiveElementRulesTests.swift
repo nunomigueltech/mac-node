@@ -35,4 +35,11 @@ struct LiveElementRulesTests {
         let group = Frame(x: 10, y: 20, width: 300, height: 30)
         #expect(group.equalShare(at: 2, of: 3) == Frame(x: 210, y: 20, width: 100, height: 30))
     }
+
+    @Test func aPointJustInsideAnEdgeIsPulledOntoIt() {
+        let frame = Frame(x: 0, y: 0, width: 100, height: 50)
+        #expect(frame.pullingToEdges(Point(x: 99, y: 25), within: 4) == Point(x: 100, y: 25))
+        #expect(frame.pullingToEdges(Point(x: 2, y: 48), within: 4) == Point(x: 0, y: 50))
+        #expect(frame.pullingToEdges(Point(x: 90, y: 25), within: 4) == Point(x: 90, y: 25))
+    }
 }
