@@ -301,8 +301,11 @@ struct MacRun {
             return false
         }
         // A runner that was killed, now or before, stopped none of its package tests.
-        if !jobStore.isRunnerAlive(id), try jobStore.readRequest(id).kind == .package {
-            try stopOrphanedPackageTests()
+        if !jobStore.isRunnerAlive(id) {
+            let request = try jobStore.readRequest(id)
+            if request.kind == .package, let workspaceID = WorkspaceID(validating: request.workspaceID) {
+                stopOrphanedPackageTests(inWorkspace: workspaceID)
+            }
         }
         return CancelOutput(jobID: id.rawValue, status: status)
     }
@@ -432,9 +435,10 @@ struct MacRun {
 
     private func reap() throws -> ReapOutput {
         let endedSessions = try makeDeadSessionSweeper().sweepAll()
-        try stopOrphanedPackageTests()
+        let removedSimulatorCopies = try simulatorPool.removeStaleCopies()
+        stopOrphanedPackageTests()
         return ReapOutput(
-            endedSessions: endedSessions.map(\.rawValue), removedSimulatorCopies: try simulatorPool.removeStaleCopies())
+            endedSessions: endedSessions.map(\.rawValue), removedSimulatorCopies: removedSimulatorCopies)
     }
 
     // MARK: helpers

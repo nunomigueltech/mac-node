@@ -35,6 +35,7 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
     private var outputOfNextTestRuns: [[String]] = []
     private var testRunCount = 0
     private var enumeratedTests: [String]?
+    private var enumerationAction: (() -> Void)?
     private var numberOfTestRunThatThrows: Int?
     private var isPackageTestRunTimingOut = false
 
@@ -61,6 +62,11 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
     /// Makes the test enumeration list these tests instead of the default two.
     func stubEnumeratedTests(_ identifiers: [String]) {
         stateLock.withLock { enumeratedTests = identifiers }
+    }
+
+    /// Runs `action` while the tests are enumerated.
+    func runDuringEnumeration(_ action: @escaping () -> Void) {
+        stateLock.withLock { enumerationAction = action }
     }
 
     /// Makes the `number`th `test-without-building` run fail to start.
@@ -131,6 +137,11 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
         onLaunch: (@Sendable (Int32) -> Void)?
     ) throws -> Int32 {
         record(executablePath, arguments, environment: additionalEnvironment, timeoutSeconds: timeoutSeconds)
+        if arguments.contains("-enumerate-tests") {
+            writeEnumeration(to: argument(after: "-test-enumeration-output-path", in: arguments))
+            stateLock.withLock { enumerationAction }?()
+            return 0
+        }
         if arguments.first == "test-without-building" {
             for line in takeOutputOfNextTestRun() { try LogFile.appendLine(line, to: logFile) }
             if isTestRunThatThrows() { throw ProcessRunnerError.timedOut(executablePath: executablePath, arguments: arguments, seconds: 1) }
@@ -177,10 +188,6 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
         if arguments.contains("-list") {
             let quotedSchemes = schemes.map { "\"\($0)\"" }.joined(separator: ",")
             return "{\"project\":{\"schemes\":[\(quotedSchemes)]}}"
-        }
-        if arguments.contains("-enumerate-tests") {
-            writeEnumeration(to: argument(after: "-test-enumeration-output-path", in: arguments))
-            return ""
         }
         if arguments.starts(with: ["xcresulttool", "export"]) {
             write("[]", toPathAfter: "--output-path", in: arguments, fileName: "manifest.json")
@@ -1646,7 +1653,7 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
         let id = try harness.submit(action: .test, kind: .package)
         duringTestRun.action = {
             try? LogFile.appendLine("◇ Test run started.", to: harness.store.files(for: id).log)
-            try? LogFile.appendLine("◇ Test opensTheEditor() started.", to: harness.store.files(for: id).log)
+            try? LogFile.appendLine("◇ Test keepsTheSelection() started.", to: harness.store.files(for: id).log)
             harness.desktop.setFootprints([700: footprint])
             harness.desktop.setLaunchArguments([700: ["swiftpm-testing-helper", bundle]])
             if unkillable { harness.desktop.setUnkillablePIDs([700]) }
@@ -1670,7 +1677,7 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
         #expect(run.status.outcome == .testsFailed)
         #expect(run.status.message
             == "swiftpm-testing-helper (pid 700) held 5.0 GB of memory, over the limit of 4 GB for a test process, "
-            + "and was stopped; the test running was opensTheEditor()")
+            + "and was stopped; the test running was keepsTheSelection()")
         #expect(run.events.contains("force 700"))
         #expect(run.log.contains("Stopped swiftpm-testing-helper (pid 700) at the test memory limit"))
     }
@@ -1689,32 +1696,110 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
         #expect(run.log.contains("test memory limit") == false)
     }
 
-    @Test(arguments: [true, false])
-    func testmanagerdIsKilledOnlyWhileTheJobWatchesIt(isWatchingTestDaemon: Bool) {
-        let events = EventLog()
-        let desktop = FakeDesktop(eventLog: events)
-        desktop.setProcesses([RunningProcess(name: "testmanagerd", pid: 9461, executablePath: TestMemoryGuard.testDaemonPath)])
-        desktop.setFootprints([9461: 5 * Self.gigabyte])
-        let memoryGuard = TestMemoryGuard(
-            desktop: desktop.preparation, directories: [URL(filePath: "/scratch")],
-            isWatchingTestDaemon: isWatchingTestDaemon, interval: 0.01, readToolProcessID: { 800 })
+    private static let testDaemon = RunningProcess(
+        name: "testmanagerd", pid: 9461, executablePath: TestMemoryGuard.testDaemonPath)
 
-        memoryGuard.start()
-        Thread.sleep(forTimeInterval: 0.2)
-        let breach = memoryGuard.stop()
-
-        #expect((breach?.process.pid == 9461) == isWatchingTestDaemon)
-        #expect(events.events.filter { $0.hasPrefix("force") } == (isWatchingTestDaemon ? ["force 800", "force 9461"] : []))
+    /// An Xcode job's harness in which `duringTests` runs when the tests start.
+    private func makeXcodeHarness(platform: Platform = .macos, duringTests: DeferredAction = DeferredAction()) throws -> Harness {
+        try Harness(appendBehavior: { arguments, paths in
+            if isBuildForTesting(arguments) { paths.writeXctestrun(platform: platform) }
+            if arguments.first == "test-without-building" { duringTests.run() }
+            return 0
+        })
     }
 
-    @Test func namesTheLastTestThatStartedAndDidNotEnd() {
-        let log = """
-            Test Case '-[UITests.AuditTests testAudit]' started.
-            Test Case '-[UITests.AuditTests testOther]' started.
-            Test Case '-[UITests.AuditTests testOther]' passed (1.0 seconds).
-            """
+    /// Gives the guard up to two seconds to kill `pid`.
+    private func waitForKill(of pid: Int32, in harness: Harness, seconds: TimeInterval = 2) {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline && !harness.events.events.contains("force \(pid)") {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+    }
 
-        #expect(TestMemoryGuard.runningTest(inLog: log) == "-[UITests.AuditTests testAudit]")
-        #expect(TestMemoryGuard.runningTest(inLog: "Compiling") == nil)
+    @Test func aTestProcessOverTheLimitFailsAMacOSUITestJob() throws {
+        let duringTests = DeferredAction()
+        let harness = try makeXcodeHarness(duringTests: duringTests)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let app = harness.paths.stageRoot.appending(path: "\(harness.workspaceID.rawValue)/Debug/App").path
+        duringTests.action = {
+            harness.desktop.setFootprints([700: 5 * Self.gigabyte])
+            harness.desktop.setProcesses([RunningProcess(name: "App", pid: 700, executablePath: app)])
+            waitForKill(of: 700, in: harness)
+        }
+        let id = try harness.submit(action: .test, platform: .macos, kind: .ui)
+
+        _ = harness.runner.run(id)
+
+        #expect(try harness.status(of: id).outcome == .testsFailed)
+        #expect(try harness.status(of: id).message.hasPrefix("App (pid 700) held 5.0 GB"))
+    }
+
+    @Test func aBreachWhileTheTestsAreEnumeratedEndsTheJobBeforeTheyRun() throws {
+        let harness = try makeXcodeHarness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let loader = harness.layout.derivedDataDirectory.appending(path: "Build/Products/Loader").path
+        harness.tools.runDuringEnumeration {
+            harness.desktop.setFootprints([700: 5 * Self.gigabyte])
+            harness.desktop.setProcesses([RunningProcess(name: "Loader", pid: 700, executablePath: loader)])
+            waitForKill(of: 700, in: harness)
+        }
+        let id = try harness.submit(action: .test, platform: .macos, kind: .unit)
+
+        _ = harness.runner.run(id)
+
+        #expect(try harness.status(of: id).outcome == .testsFailed)
+        #expect(!harness.events.events.contains("xcodebuild test-without-building"))
+    }
+
+    @Test(arguments: [Platform.macos, Platform.iosSimulator])
+    func testmanagerdThatGrowsDuringTheTestsIsKilledOnlyByAJobThatHoldsTheDesktop(platform: Platform) throws {
+        let duringTests = DeferredAction()
+        let harness = try makeXcodeHarness(platform: platform, duringTests: duringTests)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        duringTests.action = {
+            harness.desktop.setProcesses([Self.testDaemon])
+            harness.desktop.setFootprints([9461: 5 * Self.gigabyte])
+            waitForKill(of: 9461, in: harness, seconds: platform == .macos ? 2 : 0.3)
+        }
+        let id = try harness.submit(action: .test, platform: platform, kind: .unit)
+
+        _ = harness.runner.run(id)
+
+        #expect(harness.events.events.contains("force 9461") == (platform == .macos))
+        #expect(try harness.status(of: id).outcome == (platform == .macos ? .testsFailed : .passed))
+    }
+
+    @Test func testmanagerdOverTheLimitBeforeTheTestsIsStoppedWithoutFailingTheJob() throws {
+        let harness = try makeXcodeHarness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        harness.desktop.setProcesses([Self.testDaemon])
+        harness.desktop.setFootprints([9461: 5 * Self.gigabyte])
+        let id = try harness.submit(action: .test, platform: .macos, kind: .unit)
+
+        _ = harness.runner.run(id)
+
+        #expect(try harness.status(of: id).outcome == .passed)
+        let events = harness.events.events
+        let stopIndex = try #require(events.firstIndex(of: "force 9461"))
+        let testIndex = try #require(events.firstIndex(of: "xcodebuild test-without-building"))
+        #expect(stopIndex < testIndex)
+        #expect(try harness.log(of: id).contains(
+            "[mac-run] Stopped testmanagerd (pid 9461), over the test memory limit before the tests\n"))
+    }
+
+    @Test func aJobOfAnotherKindFirstStopsItsWorkspacesLeftoverPackageTests() throws {
+        let harness = try Harness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let bundle = harness.layout.packageScratchDirectory.appending(path: "Tests.xctest").path(percentEncoded: false)
+        harness.desktop.setProcesses([RunningProcess(name: "helper", pid: 700, executablePath: "/usr/bin/helper")])
+        harness.desktop.setLaunchArguments([700: ["helper", bundle]])
+        let id = try harness.submit()
+
+        _ = harness.runner.run(id)
+
+        let events = harness.events.events
+        let quitIndex = try #require(events.firstIndex(of: "quit 700"))
+        let buildIndex = try #require(events.firstIndex(of: "xcodebuild build"))
+        #expect(quitIndex < buildIndex)
     }
 }

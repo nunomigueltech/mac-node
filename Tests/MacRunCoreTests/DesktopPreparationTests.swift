@@ -113,11 +113,13 @@ import UICore
         }
 
         let dialogs = DesktopPreparation.chooseSystemDialogs(from: [
-            window("loginwindow", 0, 500, 500), window("loginwindow", 8, 64, 64), window("Finder", 8, 392, 458),
-            window("loginwindow", 8, 392, 458),
+            window("loginwindow", 8, 500, 500), window("loginwindow", 8, 64, 64), window("Finder", 8, 392, 458),
+            window("loginwindow", 8, 392, 458), window("loginwindow", 0, 390, 460),
         ])
 
-        #expect(dialogs == [SystemDialog(ownerName: "loginwindow", frame: Frame(x: 299, y: 408, width: 392, height: 458))])
+        #expect(dialogs.map(\.frame) == [
+            Frame(x: 299, y: 408, width: 392, height: 458), Frame(x: 299, y: 408, width: 390, height: 460),
+        ])
     }
 
     @Test func failsNamingTheOutOfMemoryWindowAndThatTheOwnerMustCloseIt() {

@@ -121,7 +121,7 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 
 The test run has a limit of 10 minutes. After it `mac-run` kills `swift test`, and the job ends `tests_failed` with `Package tests were stopped after 10 minutes`. A cancel wins over the limit. The compile has no limit.
 
-`swift test` does not end its test processes when it is killed. Before compiling, and after every test run, `mac-run` [stops](#stopping-processes) each process that has a path inside the workspace's scratch folder (`DerivedData/SwiftPM`) in its launch arguments. It stops only those processes. A process that a test started, with no such path in its arguments, keeps running. When the runner itself is killed or crashes, `cancel` stops them, and so does `reap`, within 10 minutes.
+`swift test` does not end its test processes when it is killed. As soon as a job of any kind holds its workspace lock, and after every package test run, `mac-run` [stops](#stopping-processes) each process that has a path inside the workspace's scratch folder (`DerivedData/SwiftPM`) in its launch arguments. The match is on that path alone, so a shell or a `tail` that names it is stopped too. A process that a test started, with no such path in its arguments, keeps running. When the runner itself is killed or crashes, `cancel` stops them, and so does `reap`, within 10 minutes.
 
 #### Stopping processes
 
@@ -129,9 +129,18 @@ To stop a process `mac-run` asks it to quit (`terminate()` for an app, SIGTERM o
 
 #### Memory limit
 
-While a job's tests run (`swift test`, `xcodebuild test-without-building`), `mac-run` reads every second the physical footprint of the job's test processes: those whose executable is in, or whose arguments name, the workspace's scratch folder (package jobs) or its `DerivedData`, the test stage and the app containers of the job's simulator copy (Xcode jobs). In a `macos` Xcode job, which holds `mac-desktop`, it also reads `testmanagerd`'s. The limit is 4 GB for each process; compilers and the build phase are not covered.
+While a job's tests are listed (`-enumerate-tests`) and run (`swift test`, `xcodebuild test-without-building`), `mac-run` reads every second the physical footprint of the job's test processes:
 
-A process over the limit ends the job: `mac-run` kills `xcodebuild` or `swift test`, then the job's test processes (`testmanagerd`, which macOS starts again, only when it is the one over the limit). The outcome is `tests_failed`, with a message such as `swiftpm-testing-helper (pid 86249) held 4.3 GB of memory, over the limit of 4 GB for a test process, and was stopped; the test running was opensTheEditor()`. The test is named when the log shows one. Nothing is re-run, and results of tests that had passed are not reported. UI sessions have no memory limit.
+- Those whose executable is in, or whose arguments name a path in, the workspace's scratch folder (package jobs) or its `DerivedData`, the test stage and the app containers of the job's simulator copy (Xcode jobs). As above, a shell or a `tail` that names such a path counts.
+- Those `xcodebuild` or `swift test` started, directly or through others, except compilers, linkers and Swift's build tools. A unit test bundle without a host app runs on macOS in an `xctest` that names none of those folders.
+- In a simulator, the `xctest` processes under the `launchd_sim` of the job's copy, which is what starts them there.
+- In a `macos` Xcode job, which holds `mac-desktop`, also `testmanagerd`. Once such a job holds `mac-desktop` and before its tests are listed, a `testmanagerd` that is already over the limit is stopped and logged (`Stopped testmanagerd (pid <n>), over the test memory limit before the tests`), and the job goes on.
+
+The limit is 4 GB for each process; the build phase is not covered.
+
+A process over the limit ends the job: `mac-run` kills `xcodebuild` or `swift test`, then the job's test processes (`testmanagerd`, which macOS starts again, only when it is the one over the limit). The outcome is `tests_failed`, with a message such as `swiftpm-testing-helper (pid 86249) held 4.3 GB of memory, over the limit of 4 GB for a test process, and was stopped; the test running was keepsTheSelection()`. The test is named when the log shows one. Nothing is re-run, and results of tests that had passed are not reported. The one exception is the [screen lookup re-run](#screen-lookup-re-run): a process over the limit there still ends the job, and the results reported are the first run's. UI sessions have no memory limit.
+
+The output of the test listing goes to `enumeration.log` in the results folder.
 
 #### Cleaning the build folder
 
@@ -215,7 +224,7 @@ Output:
 
 ### `cancel <id>`
 
-A terminal job is returned unchanged and nothing else happens. Otherwise: create `cancel-requested`, send SIGTERM to the runner's process group (only while its `runner.lock` is held), then wait up to 25 s (polling 0.5 s) for a terminal state. If the job is still not terminal after 20 s and the runner lock is still held, send SIGKILL to the process group once. If the runner is not alive (its `runner.lock` is not held) and the job is still not terminal, `mac-run` writes status `cancelled` (outcome `cancelled`, exit code 5, message "Cancelled before the runner finished") and a `result.json`. When the runner of a package job is gone at the end of `cancel`, the workspace's leftover test processes are stopped, as `reap` does.
+A terminal job is returned unchanged and nothing else happens. Otherwise: create `cancel-requested`, send SIGTERM to the runner's process group (only while its `runner.lock` is held), then wait up to 25 s (polling 0.5 s) for a terminal state. If the job is still not terminal after 20 s and the runner lock is still held, send SIGKILL to the process group once. If the runner is not alive (its `runner.lock` is not held) and the job is still not terminal, `mac-run` writes status `cancelled` (outcome `cancelled`, exit code 5, message "Cancelled before the runner finished") and a `result.json`. When the runner of a package job is gone at the end of `cancel`, the leftover package test processes of that job's workspace are stopped, unless another job holds the workspace.
 
 Output (the state when the command returns, which may still be non-terminal after 25 s):
 
@@ -585,8 +594,8 @@ The only thing `drain --resume` removes is the one file `<root>/drain`, with `un
 Housekeeping the VM runs every 10 minutes. It takes no options.
 
 1. Sweeps dead sessions of every session (see UI sessions, Dead sessions): marks each one whose keeper died as `ended` / `keeper_died`, stops its macOS app when it is certainly the session's and deletes its folder on the internal disk.
-2. Removes stale simulator copies (see Simulator pool, Stale copies). This runs `simctl`, like an iOS checkout does; a stuck simulator service makes `reap` exit 70 after the sessions were swept.
-3. Between those two, [stops](#stopping-processes) the package test processes of every workspace that no job holds, holding its workspace lock meanwhile; what it stops goes to standard error. Processes of a running job are never touched.
+2. Removes stale simulator copies (see Simulator pool, Stale copies). This runs `simctl`, like an iOS checkout does; a stuck simulator service makes `reap` exit 70 after the sessions were swept, without step 3.
+3. [Stops](#stopping-processes) the package test processes of every workspace that no job holds, holding its workspace lock meanwhile; what it stops goes to standard error. A workspace that cannot be swept is reported there and the others are still swept. Processes of a running job are never touched.
 
 ```json
 { "sessions_ended": ["20260131-141000-d4e5f6"], "simulator_copies_removed": ["mac-node copy sim-slot-1 job 20260131-140309-a1b2c3"] }
@@ -938,7 +947,7 @@ macOS UI work runs on builder's real desktop, so other apps and their windows ca
 - Windows left open, in a macOS UI test run: `mac-run` reads how many normal windows (layer 0) each app owns, with `CGWindowListCopyWindowInfo` and `.optionAll` (no permission needed), once before it hides the other apps and once after the tests, after the app under test was stopped. `.optionAll` also lists the windows of hidden apps and minimized windows, which `.optionOnScreenOnly` would not; windows under 100 points on a side are ignored because the system keeps menu-bar strips and 64x64 helpers off screen. An app that owns more windows after than before is named with the difference, one entry per app, sorted by name: `Windows left open by the tests: Finder +2`. The line goes to the job log and to `warnings` in `summary.json`. Window titles are not readable without Screen Recording, so only the app and the count are known. `mac-run` never closes another app's windows, and a run that ends by an error before the tests finish reports nothing.
 - Never: apart from that, an app is never quit, and nothing is unhidden afterwards. Hiding apps never fails a job or a session; what goes wrong there is logged. Only a system dialog or the out-of-memory window fails the work, as described next.
 - A system dialog (a privacy prompt shown by `UserNotificationCenter`) cannot be hidden, and `mac-run` never clicks or dismisses it. It swallows clicks meant for the app, so work fails fast instead: before the desktop is prepared in a macOS UI test run, and before every `macui launch` of a session (start, `ui launch`, `ui reset`), a `UserNotificationCenter` window on screen fails the job with outcome `error` (exit 70, tests not started), or the session start or the action (exit 70), with `A system dialog (UserNotificationCenter) is on builder's desktop at <x>,<y> <w>x<h>; someone at the Mac must answer it (for macui's screen-capture alert: Allow). Nothing was clicked.` Nothing is launched. Someone at the Mac must answer it; `doctor` warns about it too.
-- The out-of-memory window "Force Quit Applications" fails the same work the same way, and `doctor` warns about it. It is a `loginwindow` window on the modal panel level (layer 8), at least 100 points on a side; other `loginwindow` windows do not count. The message is `A loginwindow dialog, normally the out-of-memory window "Force Quit Applications", is on builder's desktop at <x>,<y> <w>x<h>; the owner must close it at the Mac. Nothing was clicked.`
+- The out-of-memory window "Force Quit Applications" fails the same work the same way, and `doctor` warns about it. It counts as that window when `loginwindow` owns it, it is on screen and it is 392 by 458 points (within 4), on any window level; other `loginwindow` windows, such as those for restart, log out and the lock screen, do not count. The size comes from earlier test logs; the match has not been checked against the open window. The message is `A loginwindow dialog, normally the out-of-memory window "Force Quit Applications", is on builder's desktop at <x>,<y> <w>x<h>; the owner must close it at the Mac. Nothing was clicked.`
 
 ## Temporary files
 

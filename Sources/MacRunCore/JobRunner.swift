@@ -216,10 +216,6 @@ final class TerminationSignal: @unchecked Sendable {
     private var isTerminationRequested = false
     private var signalSource: DispatchSourceSignal?
 
-    var runningChildProcessID: Int32? {
-        stateLock.withLock { childProcessID }
-    }
-
     var wasRequested: Bool {
         stateLock.withLock { isTerminationRequested }
     }
@@ -347,6 +343,8 @@ final class JobExecution {
 
         let workspaceLock = try acquireLock([locks.workspaceLock(workspaceID: workspaceID.rawValue)])
         defer { workspaceLock.release() }
+        // A package job that was killed left its test processes running, which can fail a job of any kind.
+        stopLeftoverPackageTests()
         try workspaces.recordJobStarted(workspaceID, at: now())
         if request.clean == true { try moveDerivedDataToTrash() }
         try setState(.building, "Resolving project")
@@ -472,18 +470,11 @@ final class JobExecution {
 
     // MARK: - Running tools
 
-    func makeTestMemoryGuard(watching directories: [URL], isWatchingTestDaemon: Bool) -> TestMemoryGuard {
-        TestMemoryGuard(
-            desktop: desktop, directories: directories, isWatchingTestDaemon: isWatchingTestDaemon,
-            interval: memoryCheckInterval,
-            readToolProcessID: { [termination] in termination.runningChildProcessID })
-    }
-
-    /// Appends the tool's output to the job log and returns its exit status. A cancel wins over the memory
-    /// limit of `memoryGuard`, which wins over the time limit.
+    /// Appends the tool's output to the job log, or to `outputFile`, and returns its exit status. A cancel wins
+    /// over the memory limit of `memoryGuard`, which wins over the time limit.
     func runLogged(
         _ executablePath: String, _ arguments: [String], in directory: URL?, timeoutSeconds: TimeInterval? = nil,
-        memoryGuard: TestMemoryGuard? = nil
+        memoryGuard: TestMemoryGuard? = nil, outputFile: URL? = nil
     ) throws -> Int32 {
         let toolName = URL(filePath: executablePath).lastPathComponent
         log("Running \(toolName) \(arguments.first ?? "")")
@@ -493,10 +484,13 @@ final class JobExecution {
                 executablePath,
                 arguments,
                 currentDirectory: directory,
-                logFile: store.files(for: id).log,
+                logFile: outputFile ?? store.files(for: id).log,
                 timeoutSeconds: timeoutSeconds,
                 additionalEnvironment: temporaryFolder?.environment ?? [:],
-                onLaunch: { [termination] in termination.childDidLaunch(processID: $0) }
+                onLaunch: { [termination] in
+                    termination.childDidLaunch(processID: $0)
+                    memoryGuard?.toolDidLaunch(processID: $0)
+                }
             )
         }
         let breach = memoryGuard?.stop()

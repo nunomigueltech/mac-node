@@ -37,9 +37,11 @@ struct DesktopPreparation: Sendable {
     static let hideSettleSeconds: TimeInterval = 1
     static let finderBundleID = "com.apple.finder"
     static let privacyDialogOwnerName = "UserNotificationCenter"
-    /// loginwindow draws the out-of-memory window "Force Quit Applications" on the modal panel level.
+    /// loginwindow draws the out-of-memory window "Force Quit Applications". Its size is the one thing known of it
+    /// while it is open, and tells it from loginwindow's restart, log out and lock windows.
     static let outOfMemoryDialogOwnerName = "loginwindow"
-    static let modalPanelWindowLayer = 8
+    static let outOfMemoryDialogSize = CGSize(width: 392, height: 458)
+    static let outOfMemoryDialogSizeTolerance: CGFloat = 4
     static let quitGraceSeconds: TimeInterval = 5
     static let quitPollSeconds: TimeInterval = 0.1
     static let forceStopSeconds: TimeInterval = 5
@@ -67,6 +69,8 @@ struct DesktopPreparation: Sendable {
     var isProcessRunning: @Sendable (Int32) -> Bool
     /// The physical memory the process holds, compressed memory included; nil when it cannot be read.
     var readFootprintBytes: @Sendable (Int32) -> UInt64?
+    /// nil when the process is gone.
+    var readParentPID: @Sendable (Int32) -> Int32?
 
     /// Fails when a system dialog or the out-of-memory window is on screen: it swallows clicks meant for the
     /// app, and mac-node must not answer it. Never clicks or dismisses anything.
@@ -133,8 +137,25 @@ struct DesktopPreparation: Sendable {
         waitWhile(Self.quitGraceSeconds) { leftRunning.contains { isProcessRunning($0.pid) } }
         let survivors = Set(forceStop(leftRunning, findProcesses: findProcesses))
         for process in leftRunning {
-            let outcome = survivors.contains(process) ? "Could not stop" : "Stopped"
-            log("\(outcome) \(process.name) (pid \(process.pid)), still running from \(directory.lastPathComponent)")
+            log("\(Self.describeStop(of: process, survivors: survivors)), still running from \(directory.lastPathComponent)")
+        }
+    }
+
+    /// `Stopped <name> (pid <n>)`, or `Could not stop ...` for one of the `survivors`.
+    static func describeStop(of process: RunningProcess, survivors: Set<RunningProcess>) -> String {
+        "\(survivors.contains(process) ? "Could not stop" : "Stopped") \(process.name) (pid \(process.pid))"
+    }
+
+    /// Those of `processes` that `ancestorPID` started, directly or through others.
+    func findDescendants(of ancestorPID: Int32, among processes: [RunningProcess]) -> [RunningProcess] {
+        processes.filter { process in
+            var visitedPIDs: Set<Int32> = []
+            var parentPID = readParentPID(process.pid)
+            while let pid = parentPID, pid > 1, visitedPIDs.insert(pid).inserted {
+                if pid == ancestorPID { return true }
+                parentPID = readParentPID(pid)
+            }
+            return false
         }
     }
 
@@ -239,7 +260,7 @@ struct DesktopPreparation: Sendable {
     }
 
     /// The dialogs among the on-screen `windows`, as `CGWindowListCopyWindowInfo` lists them. loginwindow owns
-    /// other windows too, so only those on the modal panel level count.
+    /// other windows too, so only one of the out-of-memory window's size counts, on any level.
     static func chooseSystemDialogs(from windows: [[String: Any]]) -> [SystemDialog] {
         windows.compactMap { window in
             guard let owner = window[kCGWindowOwnerName as String] as? String,
@@ -247,8 +268,8 @@ struct DesktopPreparation: Sendable {
                 let bounds = CGRect(dictionaryRepresentation: boundsEntry as CFDictionary)
             else { return nil }
             let isOutOfMemoryDialog = owner == outOfMemoryDialogOwnerName
-                && window[kCGWindowLayer as String] as? Int == modalPanelWindowLayer
-                && min(bounds.width, bounds.height) >= minimumWindowSide
+                && abs(bounds.width - outOfMemoryDialogSize.width) <= outOfMemoryDialogSizeTolerance
+                && abs(bounds.height - outOfMemoryDialogSize.height) <= outOfMemoryDialogSizeTolerance
             guard owner == privacyDialogOwnerName || isOutOfMemoryDialog else { return nil }
             return SystemDialog(
                 ownerName: owner,
@@ -283,7 +304,8 @@ extension DesktopPreparation {
         // Not NSRunningApplication.forceTerminate(), which returns true and leaves a hung test process alive.
         forceQuit: { kill($0, SIGKILL) },
         isProcessRunning: { kill($0, 0) == 0 || errno != ESRCH },
-        readFootprintBytes: readPhysicalFootprint)
+        readFootprintBytes: readPhysicalFootprint,
+        readParentPID: { readBSDInfo(of: $0).map { Int32(bitPattern: $0.pbi_ppid) } })
 
     private static func readPhysicalFootprint(of pid: Int32) -> UInt64? {
         var usage = rusage_info_v4()
@@ -294,9 +316,13 @@ extension DesktopPreparation {
     }
 
     private static func readStartTime(of pid: Int32) -> UInt64 {
+        readBSDInfo(of: pid).map { $0.pbi_start_tvsec * 1_000_000 + $0.pbi_start_tvusec } ?? 0
+    }
+
+    private static func readBSDInfo(of pid: Int32) -> proc_bsdinfo? {
         var info = proc_bsdinfo()
-        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size)) > 0 else { return 0 }
-        return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size)) > 0 else { return nil }
+        return info
     }
 
     private static func readAllProcesses() -> [RunningProcess] {
