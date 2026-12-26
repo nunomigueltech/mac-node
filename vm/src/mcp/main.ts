@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-import { McpServer } from "@modelcontextprotocol/server";
+import { McpServer, type ServerContext } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod";
-import * as fs from "node:fs/promises";
 import { MacUnreachableError } from "../core/errors.ts";
 import {
   cancelJob,
@@ -16,7 +15,8 @@ import {
 } from "../core/jobs.ts";
 import { runCleanup } from "../core/maintenance.ts";
 import { jobCallMarginSeconds, type JobState } from "../core/mac-run.ts";
-import { respondTo, toolSuccess, type ImageContent } from "./results.ts";
+import { fetchResultsWithin, waitForAny, waitLimitsFor } from "../core/wait.ts";
+import { describeResults, readPreviewImages, respondTo, toolSuccess, type JobResultsOutput } from "./results.ts";
 import { registerUiTools } from "./ui-tools.ts";
 
 const startCallBudgetMs = 60_000;
@@ -31,7 +31,7 @@ const minLogBytesPerPoll = 1;
 const pathDescription =
   "Absolute path of a folder under ~/.paseo/worktrees, ~/dev or ~/projects. The whole git repository containing it is synced to the Mac; the folder is the project or package directory to build or test.";
 
-const followJobAdvice = `follow the job with mac-test wait, which prints the results when the job ends, so mac_results is not needed. A subagent's prompt cache expires after 5 minutes. If you are a subagent (started by another agent with its Agent tool), run "mac-test wait <job_id> --timeout 270" in the foreground with a command timeout of 330000 ms; on exit 6 run it again at once, until it exits with another code. Otherwise run "mac-test wait <job_id>" once as a background command. Use mac_job only when you cannot run mac-test: call it until the state is finished, failed or cancelled, then read mac_results.`;
+const followJobAdvice = "then call mac_wait with it, and again while the result has next. Never use sleep, mac_job or screenshot to wait.";
 const retryAdvice =
   'If the result says the Mac is unreachable or the workspace is busy, that is not a build or test failure: wait and retry, or do other work. Jobs keep running on the Mac if the connection drops.';
 
@@ -55,6 +55,8 @@ interface PollMemory {
 export function createMacNodeServer(node: MacNode): McpServer {
   const server = new McpServer({ name: "mac-node-mcp", version: "0.0.0" });
   const pollMemoryByJobId = new Map<string, PollMemory>();
+  server.server.oninitialized = () =>
+    console.error(`mac-node-mcp: client ${JSON.stringify(server.server.getClientVersion()?.name ?? "unknown")}`);
 
   server.registerTool(
     "mac_status",
@@ -118,7 +120,7 @@ export function createMacNodeServer(node: MacNode): McpServer {
   server.registerTool(
     "mac_job",
     {
-      description: `Prefer following a job with mac-test wait, as mac_build and mac_test describe: it takes far fewer turns than this tool. Use this tool only when you cannot run mac-test. Waits up to wait_seconds (default 30, 0 to 60; waits above ${maxEffectiveWaitSeconds} are shortened to ${maxEffectiveWaitSeconds} so the call returns within about ${maxEffectiveWaitSeconds + jobCallMarginSeconds} s) for a job to change, then returns its state, message, outcome and timestamps. The log is left out unless include_log is true; then it returns the new log text since the last call with include_log true for this job. Ask for the log when a job fails or to follow its progress; do not ask on every poll, it fills your context. Call it repeatedly until state is finished, failed or cancelled. state unreachable_retrying means the connection to the Mac dropped: the job keeps running there, so just call mac_job again later. ${retryAdvice}`,
+      description: `Shows one job's state and log. To wait for a job to end, use mac_wait, not this tool. Waits up to wait_seconds (default 30, 0 to 60; waits above ${maxEffectiveWaitSeconds} are shortened to ${maxEffectiveWaitSeconds} so the call returns within about ${maxEffectiveWaitSeconds + jobCallMarginSeconds} s) for a job to change, then returns its state, message, outcome and timestamps. The log is left out unless include_log is true; then it returns the new log text since the last call with include_log true for this job. Ask for the log when a job fails or to follow its progress; do not ask on every poll, it fills your context. state unreachable_retrying means the connection to the Mac dropped: the job keeps running there. ${retryAdvice}`,
       inputSchema: z.object({
         job_id: jobIdSchema,
         wait_seconds: z.number().int().min(0).max(60).default(30).describe("How long to wait for a change before returning."),
@@ -172,23 +174,52 @@ export function createMacNodeServer(node: MacNode): McpServer {
       description: `Returns the results of a finished, failed or cancelled job: outcome, message (the job's final message, which says why a job ended with an error), a summary (test counts, failures with file and line, build errors, log excerpt, and warnings such as windows a UI test left open on the Mac) and failure_screenshots. Screenshots are returned as absolute local file paths (often .mp4 screen recordings for UI tests); open image files with your file-reading tool. For UI test failures, small JPEG previews of up to 4 failure screenshots (the last frame of a recording) are attached inline as images; their paths are in failure_previews. ${retryAdvice}`,
       inputSchema: z.object({ job_id: jobIdSchema }),
     },
-    respondTo(async ({ job_id: jobId }) => {
-      const fetched = await fetchResults(node, jobId, { deadlineMs: node.now() + finishCallBudgetMs });
-      const { results } = fetched;
-      return {
-        job_id: results.job_id,
-        workspace_id: results.workspace_id,
-        state: results.state,
-        outcome: results.outcome,
-        exit_code: results.exit_code,
-        message: results.message,
-        summary: results.summary,
-        local_results_dir: fetched.localResultsDirectory,
-        failure_screenshots: fetched.failureScreenshots,
-        failure_previews: fetched.failurePreviews,
-      };
-    }, async (output) =>
-      toolSuccess(output, await readPreviewImages(output.failure_previews)),
+    respondTo(
+      async ({ job_id: jobId }) => describeResults(await fetchResults(node, jobId, { deadlineMs: node.now() + finishCallBudgetMs })),
+      async (output) => toolSuccess(output, await readPreviewImages(output)),
+    ),
+  );
+
+  async function waitAndReport(ids: string[], signal: AbortSignal) {
+    const startedMs = node.now();
+    const { stepMs, resultsMs } = waitLimitsFor(server.server.getClientVersion()?.name);
+    const waited = await waitForAny(node, ids, { stepMs, signal });
+    const finishedResults: JobResultsOutput[] = [];
+    const items = await Promise.all(
+      waited.map(async (item) => {
+        if (item.kind !== "job" || !item.done || signal.aborted) return item;
+        const attempt = await fetchResultsWithin(node, item.id, { budgetMs: resultsMs, signal });
+        if ("pendingReason" in attempt) {
+          const message = `${item.message}. The results are not downloaded (${attempt.pendingReason}): call mac_results.`;
+          return { ...item, results_pending: true, message };
+        }
+        const results = describeResults(attempt.fetched);
+        finishedResults.push(results);
+        return { id: item.id, kind: item.kind, done: true, ...results };
+      }),
+    );
+    const openIds = items.filter((item) => !item.done).map((item) => item.id);
+    return {
+      waited_seconds: Math.round((node.now() - startedMs) / 1000),
+      items,
+      ...(openIds.length > 0 && { next: openIds }),
+      finishedResults,
+    };
+  }
+
+  server.registerTool(
+    "mac_wait",
+    {
+      description: "Waits for Mac jobs or queued UI sessions: returns as soon as one ends (or a session becomes active), or after one step. While the result has next, call it again with those ids. Use it after mac_build, mac_test, or a session that is waiting; never use sleep, mac_job or screenshot to wait. A finished job's item carries everything mac_results returns.",
+      inputSchema: z.object({
+        ids: z.array(z.string()).min(1).max(4).describe("Job ids from mac_build or mac_test, and/or session ids from ui_session_start."),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    respondTo(
+      async ({ ids }, context: ServerContext) => waitAndReport(ids, context.mcpReq.signal),
+      async ({ finishedResults, ...output }) =>
+        toolSuccess(output, (await Promise.all(finishedResults.map(readPreviewImages))).flat()),
     ),
   );
 
@@ -217,20 +248,6 @@ export function createMacNodeServer(node: MacNode): McpServer {
 
   registerUiTools(server, node);
   return server;
-}
-
-/** Unreadable preview files are skipped: the text result still lists their paths. */
-async function readPreviewImages(previewPaths: string[]): Promise<ImageContent[]> {
-  const images: ImageContent[] = [];
-  for (const previewPath of previewPaths) {
-    try {
-      const bytes = await fs.readFile(previewPath);
-      images.push({ type: "image", data: bytes.toString("base64"), mimeType: "image/jpeg" });
-    } catch {
-      continue;
-    }
-  }
-  return images;
 }
 
 async function runStdioServer(): Promise<void> {

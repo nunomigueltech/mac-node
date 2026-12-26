@@ -100,12 +100,12 @@ after(async () => {
 });
 
 describe("mac-node-mcp server", () => {
-  it("lists the seven job and cleanup tools and the twenty-four UI tools", async () => {
+  it("lists the eight job and cleanup tools and the twenty-four UI tools", async () => {
     const { tools } = await client.listTools();
 
     assert.deepEqual(tools.map((tool) => tool.name).sort(), [
       "app_launch", "app_reset", "app_terminate", "click", "device", "drag", "grant_permission", "hover", "logs",
-      "mac_build", "mac_cancel", "mac_gc", "mac_job", "mac_results", "mac_status", "mac_test",
+      "mac_build", "mac_cancel", "mac_gc", "mac_job", "mac_results", "mac_status", "mac_test", "mac_wait",
       "menu_list", "menu_select", "open_url", "press_key", "push_notification", "screenshot", "scroll", "set_appearance",
       "set_location", "swipe", "tap", "type_text", "ui_session_end", "ui_session_start", "ui_tree",
       "wait_for", "window_resize",

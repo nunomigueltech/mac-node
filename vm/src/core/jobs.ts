@@ -1,5 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import { InternalError, MacUnreachableError, WorkspaceBusyError } from "./errors.ts";
 import { requireJobId } from "./ids.ts";
 import {
@@ -37,7 +38,8 @@ export interface MacNode {
   resultsRoot: string;
   runProcess: typeof runProcess;
   now: () => number;
-  sleep: (ms: number) => Promise<void>;
+  /** Resolves early when `signal` aborts. */
+  sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   home: string;
 }
 
@@ -49,7 +51,7 @@ export function createMacNodeFromEnvironment(env = process.env, home = os.homedi
     resultsRoot: resultsRootFromEnvironment(env, home),
     runProcess,
     now: Date.now,
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    sleep: (ms, signal) => delay(ms, undefined, { signal }).catch(() => {}),
     home,
   };
 }
@@ -72,6 +74,11 @@ export interface CallOptions {
   /** Epoch milliseconds after which an unreachable Mac is reported instead of retried. */
   deadlineMs: number;
   onUnreachable?: (error: MacUnreachableError) => void;
+}
+
+export interface FetchResultsOptions extends CallOptions {
+  /** Epoch milliseconds at which a download still running is killed; absent, it may take rsync's full time limit. */
+  downloadDeadlineMs?: number;
 }
 
 export interface FetchedResults {
@@ -122,7 +129,7 @@ async function requireIdleWorkspace(node: MacNode, workspaceId: string, options:
   if (runningJob !== undefined) {
     throw new WorkspaceBusyError(
       runningJob.job_id,
-      `Job ${runningJob.job_id} (${runningJob.state}) is still running in this workspace; wait for it with mac_job or cancel it with mac_cancel`,
+      `Job ${runningJob.job_id} (${runningJob.state}) is still running in this workspace; wait for it with mac_wait or cancel it with mac_cancel`,
     );
   }
 }
@@ -142,8 +149,8 @@ async function submitOnce(node: MacNode, request: Parameters<MacRunClient["submi
   }
 }
 
-async function runRsync(node: MacNode, argv: string[]): Promise<void> {
-  const result = await node.runProcess(argv, { timeoutMs: rsyncTimeoutMs });
+async function runRsync(node: MacNode, argv: string[], timeoutMs = rsyncTimeoutMs): Promise<void> {
+  const result = await node.runProcess(argv, { timeoutMs });
   switch (classifyRsyncExit(result.exitCode, result.timedOut)) {
     case "success":
       return;
@@ -168,7 +175,7 @@ export async function pollJob(
   });
 }
 
-export async function fetchResults(node: MacNode, jobId: string, options: CallOptions): Promise<FetchedResults> {
+export async function fetchResults(node: MacNode, jobId: string, options: FetchResultsOptions): Promise<FetchedResults> {
   requireJobId(jobId);
   const results = await retryWhileMacUnreachable(node, options, () => node.macRun.results(jobId));
   if (!isTerminalState(results.state) || results.results_directory === undefined) {
@@ -183,7 +190,12 @@ export async function fetchResults(node: MacNode, jobId: string, options: CallOp
     jobId,
     destination: directory,
   });
-  await retryWhileMacUnreachable(node, options, () => runRsync(node, downloadArgv));
+  await retryWhileMacUnreachable(node, options, () => {
+    if (options.downloadDeadlineMs === undefined) return runRsync(node, downloadArgv);
+    const timeLeftMs = options.downloadDeadlineMs - node.now();
+    if (timeLeftMs <= 0) throw new MacUnreachableError("no time left to download the results");
+    return runRsync(node, downloadArgv, timeLeftMs);
+  });
 
   const resolveAll = (relativePaths: string[] = []) =>
     relativePaths

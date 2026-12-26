@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -7,6 +8,7 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import type { MacNode } from "../src/core/jobs.ts";
 import { createMacRunClient } from "../src/core/mac-run.ts";
 import { createMacNodeServer } from "../src/mcp/main.ts";
+import { readPreviewImages, type JobResultsOutput } from "../src/mcp/results.ts";
 
 const workspaceId = "0123456789abcdef";
 const jobId = "20260101-000000-abcdef";
@@ -61,4 +63,24 @@ it("macResultsAttachesReadablePreviewsAsImagesAndSkipsMissingOnes", async () => 
   assert.equal(structured.message, "A system dialog is on the desktop");
   assert.equal(structured.failure_previews.length, 2);
   await client.close();
+});
+
+it("readPreviewImagesSkipsLinksFifosAndFilesOutsideTheResultsFolder", async () => {
+  const directory = path.join(home, "previews");
+  const outside = path.join(home, "outside");
+  await fs.mkdir(directory);
+  await fs.mkdir(outside);
+  const preview = (name: string) => path.join(directory, name);
+  await fs.writeFile(path.join(outside, "secret"), "secret");
+  await fs.writeFile(preview("1.jpg"), Buffer.from(jpegBase64, "base64"));
+  await fs.symlink(path.join(outside, "secret"), preview("link.jpg"));
+  await fs.symlink(outside, preview("linked-folder"));
+  execFileSync("mkfifo", [preview("fifo.jpg")]);
+
+  const images = await readPreviewImages({
+    local_results_dir: directory,
+    failure_previews: [preview("link.jpg"), preview("linked-folder/secret"), preview("fifo.jpg"), path.join(outside, "secret"), preview("1.jpg")],
+  } as JobResultsOutput);
+
+  assert.deepEqual(images.map((image) => image.data), [jpegBase64]);
 });
