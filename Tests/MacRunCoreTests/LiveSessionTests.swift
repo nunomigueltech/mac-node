@@ -146,6 +146,25 @@ struct LiveSessionTests {
         #expect(LiveCopy.findEntitlementsProblem(entitlements)?.contains(entitlement) == true)
     }
 
+    private let readEverything = "com.apple.security.temporary-exception.files.absolute-path.read-only"
+
+    @Test func acceptsTheExceptionsThatXcodeAddsToABuildForTesting() {
+        let entitlements: [String: Any] = [
+            "com.apple.security.app-sandbox": true, readEverything: ["/"],
+            "com.apple.security.temporary-exception.mach-lookup.global-name": ["com.apple.testmanagerd"],
+        ]
+
+        #expect(LiveCopy.findEntitlementsProblem(entitlements) == nil)
+    }
+
+    @Test func refusesAnotherValueOfAnExceptionThatXcodeAdds() {
+        let entitlements: [String: Any] = [
+            "com.apple.security.app-sandbox": true, readEverything: ["/Users/writer/Library/"],
+        ]
+
+        #expect(LiveCopy.findEntitlementsProblem(entitlements) != nil)
+    }
+
     @Test func refusesAProofThatDidNotEndWell() {
         #expect(LiveCopy.findBlockProofProblem(log: passingLog, exitStatus: "signal 9") != nil)
         #expect(!LiveCopy.isWatchdogProven(log: "HARNESS FIRED visible-window", exitStatus: "exit 0"))

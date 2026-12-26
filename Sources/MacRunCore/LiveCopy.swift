@@ -57,7 +57,7 @@ struct LiveCopy {
             return "has app groups, which a live app would share with the installed app"
         }
         let sharing = entitlements.keys.sorted().first { key in
-            sharingEntitlementPrefixes.contains(where: key.hasPrefix)
+            sharingEntitlementPrefixes.contains(where: key.hasPrefix) && !isAddedForTesting(key, entitlements[key])
         }
         if let sharing {
             return "has the entitlement \(sharing), which reaches outside the copy's own container"
@@ -69,6 +69,20 @@ struct LiveCopy {
         "com.apple.security.temporary-exception.", "keychain-access-groups", "com.apple.developer.icloud-",
         "com.apple.developer.ubiquity-",
     ]
+
+    /// The exceptions that Xcode itself adds to an app it builds for testing, which `mac_test` jobs and `hidden-ui`
+    /// copies are.
+    private static let testingExceptions: [String: Set<String>] = [
+        "com.apple.security.temporary-exception.files.absolute-path.read-only": ["/"],
+        "com.apple.security.temporary-exception.mach-lookup.global-name": [
+            "com.apple.testmanagerd", "com.apple.dt.testmanagerd.runner", "com.apple.coresymbolicationd",
+        ],
+    ]
+
+    private static func isAddedForTesting(_ key: String, _ value: Any?) -> Bool {
+        guard let added = testingExceptions[key], let values = value as? [String] else { return false }
+        return added.isSuperset(of: values)
+    }
 
     /// Why the log of the block proof does not show that the harness keeps this build invisible, or nil when it does.
     /// An exit status alone says nothing: a harness that blocked nothing also ends well.
