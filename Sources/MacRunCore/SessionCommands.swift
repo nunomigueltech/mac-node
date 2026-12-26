@@ -42,9 +42,10 @@ extension MacRun {
         #if DEBUG
             try Self.requireDevelopmentRoot(paths)
         #endif
-        guard app.bundleID == LiveCopy.supportedBundleID else {
+        guard LiveCopy.supportsLive(app.bundleID) else {
             throw CommandLineError.invalidInput(
-                "--target live supports only \(LiveCopy.supportedBundleID), and this job built \(app.bundleID)")
+                "--target live supports only \(LiveCopy.supportedBundleID) and its trial builds "
+                    + "(\(LiveCopy.supportedBundleID).trial.<name>), and this job built \(app.bundleID)")
         }
     }
 

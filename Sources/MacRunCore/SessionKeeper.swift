@@ -158,7 +158,7 @@ struct SessionKeeper {
         case .giveUp(.nobodyPolled): throw SessionKeeperError.nobodyPolled(lockLabel: lockLabel)
         }
         var message = place.waitingMessage(for: candidates)
-        if session.request.target == .mac && session.status.app.bundleID == LiveCopy.supportedBundleID {
+        if session.request.target == .mac && LiveCopy.supportsLive(session.status.app.bundleID) {
             message += " For Carrel Writer, end this and start target live unless you need the real desktop."
         }
         if message != session.status.message {
@@ -206,8 +206,9 @@ struct SessionKeeper {
         session.status.app = try appControl.copyMacApp(builtApp, to: copyPath)
         log("Copied \(builtApp.path) to \(copyPath.path)", session)
         if session.request.target == .live {
+            // A trial build runs under the app's own id too, so it gets no container of its own.
             session.status.app = try liveCopies.prepare(
-                session.status.app, bundleID: LiveCopy.bundleID(of: builtApp.bundleID, for: .live, in: resource))
+                session.status.app, bundleID: LiveCopy.bundleID(of: LiveCopy.supportedBundleID, for: .live, in: resource))
         }
     }
 

@@ -34,6 +34,11 @@ struct LiveCopy {
     static let supportedBundleID = "com.carrelwriter"
     static let harnessFileName = "libInject.dylib"
 
+    /// Whether a build with this bundle id may run as a live app: the app, or a trial build of it.
+    static func supportsLive(_ appBundleID: String) -> Bool {
+        appBundleID == supportedBundleID || appBundleID.wholeMatch(of: /com\.carrelwriter\.trial\.[a-z0-9-]+/) != nil
+    }
+
     /// One bundle id, and so one app container, for each use and slot: `.live-1` to `-8` and `.uitest-1` to `-8`,
     /// the shared slots being 5 to 8.
     static func bundleID(of appBundleID: String, for use: CopyUse, in slot: Resource) -> String {
@@ -51,8 +56,19 @@ struct LiveCopy {
         guard entitlements["com.apple.security.application-groups"] == nil else {
             return "has app groups, which a live app would share with the installed app"
         }
+        let sharing = entitlements.keys.sorted().first { key in
+            sharingEntitlementPrefixes.contains(where: key.hasPrefix)
+        }
+        if let sharing {
+            return "has the entitlement \(sharing), which reaches outside the copy's own container"
+        }
         return nil
     }
+
+    private static let sharingEntitlementPrefixes = [
+        "com.apple.security.temporary-exception.", "keychain-access-groups", "com.apple.developer.icloud-",
+        "com.apple.developer.ubiquity-",
+    ]
 
     /// Why the log of the block proof does not show that the harness keeps this build invisible, or nil when it does.
     /// An exit status alone says nothing: a harness that blocked nothing also ends well.
@@ -60,6 +76,10 @@ struct LiveCopy {
         let lines = log.split(separator: "\n")
         let verdict = lines.last { $0.hasPrefix("HARNESS PROVE block alive") }
         let appWindow = lines.first { $0.hasPrefix("HARNESS PROVE block appWindow class=") }
+        let databasePrefix = "HARNESS PROVE block database "
+        let databases = lines.filter { $0.hasPrefix(databasePrefix) }
+        let outsideDatabase = databases.first { !$0.hasPrefix(databasePrefix + "temporary=true ") }
+        let outsidePath = outsideDatabase?.split(separator: "path=", maxSplits: 1).last.map(String.init) ?? ""
         let checks: [(Bool, String)] = [
             (exitStatus == Self.proofPassedExit, "the proof copy ended with \(exitStatus)"),
             (verdict?.contains("onScreenInServer=false") == true, "a window of an unknown class reached the screen"),
@@ -69,6 +89,9 @@ struct LiveCopy {
             // Without the app's own window in the window server, an empty window list would pass every check.
             (appWindow?.contains("visible=true onScreenInServer=true") == true, "the app's own window was not on screen"),
             (log.contains("childAdded parent=") && !log.contains("childAdded parent=none"), "no child window was tried"),
+            // A build that ignores the empty store argument would open the data kept in its container.
+            (!databases.isEmpty, "the app opened no database, so where it keeps its data is not known"),
+            (outsideDatabase == nil, "the app opened a database outside its temporary folder: \(outsidePath)"),
         ]
         return checks.first { !$0.0 }?.1
     }
