@@ -55,7 +55,7 @@ before(async () => {
   tempDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "mcp-wait-test-")));
   await fs.mkdir(file("bin"));
   await fs.writeFile(file("bin/ssh"), fakeSsh(), { mode: 0o755 });
-  await fs.writeFile(file("bin/rsync"), "#!/bin/sh\nexec sleep 60\n", { mode: 0o755 });
+  await fs.writeFile(file("bin/rsync"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   env = { PATH: `${file("bin")}${path.delimiter}${process.env.PATH}`, HOME: file("home") };
   client = new Client({ name: "mcp-wait-test", version: "0.0.0" });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [serverPath], env }));
@@ -77,24 +77,22 @@ describe("mac_wait", () => {
     await fs.writeFile(file("finished"), "");
     await fs.writeFile(file("results"), resultsJson({ message: "Tests passed: 2" }));
 
-    const waited = (await callWait()).structuredContent as { done: boolean; items: object[] };
+    const waited = (await callWait()).structuredContent as { next?: string[]; items: object[] };
     const results = (await client.callTool({ name: "mac_results", arguments: { job_id: jobId } })).structuredContent as object;
 
-    assert.equal(waited.done, true);
+    assert.equal(waited.next, undefined);
     assert.deepEqual(waited.items, [{ id: jobId, kind: "job", done: true, ...results }]);
   });
 
-  it("reportsResultsPendingWhenTheDownloadDoesNotEnd", async () => {
+  it("reportsResultsPendingWithTheReasonWhenTheDownloadFails", async () => {
     await fs.writeFile(file("finished"), "");
     await fs.writeFile(file("results"), resultsJson({ results_directory: "results" }));
-    const startedMs = Date.now();
 
     const { structuredContent } = await callWait();
 
     const [item] = (structuredContent as { items: { results_pending?: boolean; message: string }[] }).items;
     assert.equal(item?.results_pending, true);
-    assert.match(item?.message ?? "", /call mac_results/);
-    assert.equal(Date.now() - startedMs < 15_000, true);
+    assert.match(item?.message ?? "", /rsync failed with exit code 1.*call mac_results/);
   });
 
   it("letsMacStatusAnswerWhileItBlocks", async () => {

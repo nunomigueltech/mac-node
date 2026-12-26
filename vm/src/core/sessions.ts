@@ -195,7 +195,7 @@ function describeStartMessage(session: SessionStateResult): string {
     case "starting":
       return `${session.message}. Call screenshot shortly to see the app.`;
     case "waiting":
-      return `Session ${session.session_id} is waiting in line: ${session.message} Call mac_wait with this session_id until done, then call screenshot. A session loses its place 120 s after the last poll.`;
+      return `Session ${session.session_id} is waiting in line: ${session.message} Call mac_wait with this session_id, and again while the result has next; then call screenshot. A session loses its place 120 s after the last poll.`;
     default:
       return session.message;
   }

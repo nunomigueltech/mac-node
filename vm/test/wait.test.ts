@@ -182,14 +182,17 @@ describe("waitForAny", () => {
     assert.equal(item?.message, "Tests passed");
   });
 
-  it("failsAsUnreachableWhenTheMacNeverAnswersInTheStep", async () => {
+  it("returnsTheIdsAsUnreachableWhenTheMacNeverAnswersInTheStep", async () => {
     const { node, clock } = createFakeNode(() => ({
       job: async () => {
         throw new MacUnreachableError("Network is unreachable");
       },
     }));
 
-    await assert.rejects(wait(node, [firstId]), /Network is unreachable.*call mac_wait again/);
+    const [item] = await wait(node, [firstId]);
+
+    assert.equal(item?.state, "unreachable_retrying");
+    assert.equal(item?.done, false);
     assert.equal(clock.now(), stepMs);
   });
 
@@ -208,6 +211,30 @@ describe("waitForAny", () => {
       assert.equal(item?.done, done);
     });
   }
+
+  it("pollsAWaitingSessionAtMostEveryTenSeconds", async () => {
+    const polls: { atMs: number; waitSeconds: number }[] = [];
+    const { node } = createFakeNode((clock) => ({
+      session: async (id, waitSeconds) => {
+        polls.push({ atMs: clock.now(), waitSeconds });
+        await clock.sleep(waitSeconds * 1000);
+        return { session_id: id, state: "waiting", message: "Waiting for mac-desktop", target: "mac" };
+      },
+    }));
+
+    await wait(node, [firstId]);
+
+    assert.equal(Math.max(...polls.map((poll) => poll.waitSeconds)), 10);
+    const gapsMs = polls.slice(1).map((poll, index) => poll.atMs - (polls[index]?.atMs ?? 0));
+    assert.equal(Math.max(...gapsMs), 10_000);
+  });
+
+  it("rejectsAMalformedIdWithoutAskingTheMac", async () => {
+    const { node, calls } = createFakeNode(() => ({}));
+
+    await assert.rejects(wait(node, ["../x"]), /is not a job id or session id/);
+    assert.deepEqual(calls, []);
+  });
 
   it("rejectsAnIdThatIsNeitherAJobNorASession", async () => {
     const { node } = createFakeNode(() => ({}));
@@ -288,17 +315,39 @@ describe("fetchResultsWithin", () => {
     }
   }
 
-  async function fetchTimed(budgetMs: number, signal: AbortSignal) {
+  async function fetchTimed(budgetMs: number, signal: AbortSignal, node = createNodeWithEndlessDownload()) {
     const startedMs = Date.now();
-    const fetched = await fetchResultsWithin(createNodeWithEndlessDownload(), firstId, { budgetMs, signal });
-    return { fetched, tookMs: Date.now() - startedMs };
+    const fetch = await fetchResultsWithin(node, firstId, { budgetMs, signal });
+    return { fetch, tookMs: Date.now() - startedMs };
   }
 
+  const notFetched = (seconds: number) => ({ pendingReason: `not fetched within ${seconds} s` });
+
+  it("givesUpOnAResultsCallThatHangs", async () => {
+    const node = createNodeWithEndlessDownload();
+    node.macRun.results = () => never;
+
+    const { fetch, tookMs } = await fetchTimed(500, new AbortController().signal, node);
+
+    assert.deepEqual(fetch, notFetched(0.5));
+    assert.equal(tookMs < 1_500, true, `took ${tookMs} ms`);
+  });
+
+  it("givesTheReasonWhenTheLocalResultsFolderCannotBeMade", async () => {
+    const notAFolder = path.join(directory, "a-file");
+    await fs.writeFile(notAFolder, "");
+    const node = { ...createNodeWithEndlessDownload(), resultsRoot: notAFolder };
+
+    const { fetch } = await fetchTimed(500, new AbortController().signal, node);
+
+    assert.match("pendingReason" in fetch ? fetch.pendingReason : "", /ENOTDIR/);
+  });
+
   it("givesUpAndKillsTheDownloadWhenTheBudgetEnds", async () => {
-    const { fetched, tookMs } = await fetchTimed(500, new AbortController().signal);
+    const { fetch, tookMs } = await fetchTimed(500, new AbortController().signal);
     await delay(100);
 
-    assert.equal(fetched, undefined);
+    assert.equal("pendingReason" in fetch, true);
     assert.equal(tookMs < 1_500, true, `took ${tookMs} ms`);
     assert.equal(await isRsyncRunning(), false);
   });
@@ -307,9 +356,9 @@ describe("fetchResultsWithin", () => {
     const abort = new AbortController();
     setTimeout(() => abort.abort(), 300);
 
-    const { fetched, tookMs } = await fetchTimed(2_000, abort.signal);
+    const { fetch, tookMs } = await fetchTimed(2_000, abort.signal);
 
-    assert.equal(fetched, undefined);
+    assert.equal("pendingReason" in fetch, true);
     assert.equal(tookMs < 1_000, true, `took ${tookMs} ms`);
     assert.equal(await isRsyncRunning(), true);
     await delay(2_000);

@@ -81,7 +81,7 @@ describe("startSession", () => {
     assert.equal(started.state, "waiting");
     assert.equal(started.screenshot, undefined);
     assert.ok(started.message.startsWith(`Session ${sessionId} is waiting in line: ${place} `));
-    assert.ok(started.message.endsWith("Call mac_wait with this session_id until done, then call screenshot. A session loses its place 120 s after the last poll."));
+    assert.ok(started.message.endsWith("Call mac_wait with this session_id, and again while the result has next; then call screenshot. A session loses its place 120 s after the last poll."));
     assert.ok(fake.calls.every((words) => words[0] !== "ui"));
   });
 

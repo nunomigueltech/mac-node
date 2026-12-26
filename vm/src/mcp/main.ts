@@ -3,7 +3,6 @@ import { McpServer, type ServerContext } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod";
 import { MacUnreachableError } from "../core/errors.ts";
-import { requireJobOrSessionId } from "../core/ids.ts";
 import {
   cancelJob,
   createMacNodeFromEnvironment,
@@ -17,7 +16,7 @@ import {
 import { runCleanup } from "../core/maintenance.ts";
 import { jobCallMarginSeconds, type JobState } from "../core/mac-run.ts";
 import { fetchResultsWithin, waitForAny, waitLimitsFor } from "../core/wait.ts";
-import { describeResults, readPreviewImages, respondTo, toolSuccess } from "./results.ts";
+import { describeResults, readPreviewImages, respondTo, toolSuccess, type JobResultsOutput } from "./results.ts";
 import { registerUiTools } from "./ui-tools.ts";
 
 const startCallBudgetMs = 60_000;
@@ -32,7 +31,7 @@ const minLogBytesPerPoll = 1;
 const pathDescription =
   "Absolute path of a folder under ~/.paseo/worktrees, ~/dev or ~/projects. The whole git repository containing it is synced to the Mac; the folder is the project or package directory to build or test.";
 
-const followJobAdvice = "then call mac_wait with it until done. Never use sleep or mac_job to wait.";
+const followJobAdvice = "then call mac_wait with it, and again while the result has next. Never use sleep, mac_job or screenshot to wait.";
 const retryAdvice =
   'If the result says the Mac is unreachable or the workspace is busy, that is not a build or test failure: wait and retry, or do other work. Jobs keep running on the Mac if the connection drops.';
 
@@ -177,14 +176,41 @@ export function createMacNodeServer(node: MacNode): McpServer {
     },
     respondTo(
       async ({ job_id: jobId }) => describeResults(await fetchResults(node, jobId, { deadlineMs: node.now() + finishCallBudgetMs })),
-      async (output) => toolSuccess(output, await readPreviewImages(output.failure_previews)),
+      async (output) => toolSuccess(output, await readPreviewImages(output)),
     ),
   );
+
+  async function waitAndReport(ids: string[], signal: AbortSignal) {
+    const startedMs = node.now();
+    const { stepMs, resultsMs } = waitLimitsFor(server.server.getClientVersion()?.name);
+    const waited = await waitForAny(node, ids, { stepMs, signal });
+    const finishedResults: JobResultsOutput[] = [];
+    const items = await Promise.all(
+      waited.map(async (item) => {
+        if (item.kind !== "job" || !item.done || signal.aborted) return item;
+        const attempt = await fetchResultsWithin(node, item.id, { budgetMs: resultsMs, signal });
+        if ("pendingReason" in attempt) {
+          const message = `${item.message}. The results are not downloaded (${attempt.pendingReason}): call mac_results.`;
+          return { ...item, results_pending: true, message };
+        }
+        const results = describeResults(attempt.fetched);
+        finishedResults.push(results);
+        return { id: item.id, kind: item.kind, done: true, ...results };
+      }),
+    );
+    const openIds = items.filter((item) => !item.done).map((item) => item.id);
+    return {
+      waited_seconds: Math.round((node.now() - startedMs) / 1000),
+      items,
+      ...(openIds.length > 0 && { next: openIds }),
+      finishedResults,
+    };
+  }
 
   server.registerTool(
     "mac_wait",
     {
-      description: "Waits for Mac jobs or queued UI sessions: returns as soon as one ends (or a session becomes active), or after one step. After mac_build, mac_test, or a session that is waiting, call it until done, with the ids in next; never use sleep, mac_job or screenshot to wait. A finished job's item carries everything mac_results returns.",
+      description: "Waits for Mac jobs or queued UI sessions: returns as soon as one ends (or a session becomes active), or after one step. While the result has next, call it again with those ids. Use it after mac_build, mac_test, or a session that is waiting; never use sleep, mac_job or screenshot to wait. A finished job's item carries everything mac_results returns.",
       inputSchema: z.object({
         ids: z.array(z.string()).min(1).max(4).describe("Job ids from mac_build or mac_test, and/or session ids from ui_session_start."),
       }),
@@ -192,36 +218,10 @@ export function createMacNodeServer(node: MacNode): McpServer {
     },
     respondTo(
       async ({ ids }, context: ServerContext) => waitAndReport(ids, context.mcpReq.signal),
-      async ({ previewPaths, ...output }) => toolSuccess(output, await readPreviewImages(previewPaths)),
+      async ({ finishedResults, ...output }) =>
+        toolSuccess(output, (await Promise.all(finishedResults.map(readPreviewImages))).flat()),
     ),
   );
-
-  async function waitAndReport(ids: string[], signal: AbortSignal) {
-    ids.forEach(requireJobOrSessionId);
-    const startedMs = node.now();
-    const { stepMs, resultsMs } = waitLimitsFor(server.server.getClientVersion()?.name);
-    const waited = await waitForAny(node, ids, { stepMs, signal });
-    const previewPaths: string[] = [];
-    const items = await Promise.all(
-      waited.map(async (item) => {
-        if (item.kind !== "job" || !item.done || signal.aborted) return item;
-        const fetched = await fetchResultsWithin(node, item.id, { budgetMs: resultsMs, signal });
-        if (fetched === undefined) {
-          return { ...item, results_pending: true, message: `${item.message}. The results are not downloaded yet: call mac_results.` };
-        }
-        previewPaths.push(...fetched.failurePreviews);
-        return { id: item.id, kind: item.kind, done: true, ...describeResults(fetched) };
-      }),
-    );
-    const openIds = items.filter((item) => !item.done).map((item) => item.id);
-    return {
-      done: items.some((item) => item.done),
-      waited_seconds: Math.round((node.now() - startedMs) / 1000),
-      items,
-      ...(openIds.length > 0 && { next: `Call mac_wait again with ${JSON.stringify(openIds)}` }),
-      previewPaths,
-    };
-  }
 
   server.registerTool(
     "mac_cancel",

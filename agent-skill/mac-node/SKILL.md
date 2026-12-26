@@ -27,7 +27,7 @@ A UI test that runs longer than its time limit (300 s by default) fails by name;
 ## Follow a job
 
 1. `mac_build` or `mac_test` syncs your files and returns a `job_id` at once.
-2. Call `mac_wait` with the `job_id`, and call it again until `done` is true. It takes up to 4 job and session ids and returns when one of them ends; pass the ids it names in `next`. Never use `sleep`, `mac_job` or `screenshot` to wait.
+2. Call `mac_wait` with the `job_id`. While the result has `next`, call `mac_wait` again with those ids. It takes up to 4 job and session ids and returns when one of them ends. Never use `sleep`, `mac_job` or `screenshot` to wait.
 3. The finished item carries what `mac_results` returns, with the failure previews. `outcome` is `passed`, `tests_failed`, `build_failed`, `lock_timeout` (the job waited too long for the Mac), `cancelled` or `error`. If it says `results_pending`, call `mac_results`.
 4. `mac_job` shows one job's state and, with `include_log: true`, the new log lines. Use it when you want the log, not to wait.
 5. `mac_cancel` stops a job you no longer need. `mac_status` shows who holds the Mac's resources and how long the queue is.
@@ -93,8 +93,7 @@ Use a session to look at your work as you go, on macOS and on the iOS Simulator,
 2. `ui_session_start` with `target` `mac`, `live` or `ios`, the job's id as `app_job_id`, and optionally `device` (iOS), `driver` (`mac`) or `fixture` (`live`). A macOS session uses the XCTest driver (`driver` `xctest`, the default). It needs no grants at the Mac and takes about 1 s per tap. `macui` is the fallback.
    - `live` (Carrel Writer only) is a hidden copy of the macOS Debug app that does not take the desktop; prefer it for a look or a simple interaction. It starts with an empty store or the `fixture` you name. It has only `screenshot`, `ui_tree`, `tap`, `click`, `type_text`, `press_key`, `wait_for` and `menu_select`; to start the app again, start a new session. It also runs while others use the desktop. It ends after 15 minutes without a call or 2 hours.
 3. If the desktop, the simulator slots or the live slots are taken, the session waits in line and `ui_session_start` returns the state `waiting` with your place. It waits in the same line as jobs, for up to 60 minutes.
-   - Call `mac_wait` with the `session_id` until `done` is true, then call `screenshot`. Never use `sleep` or `screenshot` to wait.
-   - The session gives up its place 120 s after the last poll, so call `mac_wait` again at once while you wait.
+   - Call `mac_wait` with the `session_id`, and again while the result has `next`; then call `screenshot`. The session gives up its place 120 s after the last poll, so call again at once.
 4. If the session ends with `start_failed` and a message about the XCTest driver, or an action fails with `The XCTest driver failed`, call `ui_session_end` and start a new session with `driver` `macui`. That driver needs macui's Accessibility and Screen Recording grants, given at the Mac; if it fails for a missing grant, follow "A step for the owner at the Mac is not a failure". Under the XCTest driver a click is refused (77) when another window or a notification banner lies over the point; a screenshot is a crop of the screen, so such a window shows in it.
 5. Act with `app_launch`, `app_terminate`, `app_reset`, `screenshot`, `ui_tree`, `logs`, `tap`, `click`, `type_text`, `press_key`, `scroll`, `swipe`, and `wait_for`. macOS only: `menu_select`, `window_resize`. iOS only: `open_url`, `set_location`, `push_notification`, `grant_permission`, `device`, `set_appearance` (to test dark mode on macOS, have the app read a launch argument and set its own appearance). Target elements by accessibility identifier or label; use coordinates (pixels of the latest screenshot) only as a fallback.
 6. On macOS `app_reset` only gives the app a fresh home directory. It does not clear a sandboxed app's container (`~/Library/Containers/<bundle id>`), so have the app clear its own data, for example on a launch argument.
@@ -123,7 +122,7 @@ Paste this into the AGENTS.md of a repo that builds on the Mac, and adjust the l
 - Every new feature gets an XCUITest. Use accessibility identifiers, and a launch argument that starts the app with a clean, empty data store.
 - Every new screen's UI test runs the accessibility audit (`performAccessibilityAudit()`), and its findings are fixed in the app.
 - Always end UI sessions with `ui_session_end`.
-- After `mac_build`, `mac_test`, or a UI session in the state `waiting`, call `mac_wait` until `done`. Never use `sleep`, `mac_job` or `screenshot` to wait. This includes implementation agents.
+- After `mac_build`, `mac_test`, or a UI session in the state `waiting`, call `mac_wait`, and again with the ids in `next` while the result has it. Never use `sleep`, `mac_job` or `screenshot` to wait. This includes implementation agents.
 - Wait on CI with your harness's PR watch or a background `gh run watch <run-id> --exit-status`, never `sleep` loops.
 - "Mac unreachable" or "busy" means wait and retry, or do other work in the meantime. It is not a test failure.
 ```

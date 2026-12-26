@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import { MacNodeError, WorkspaceBusyError } from "../core/errors.ts";
 import type { FetchedResults } from "../core/jobs.ts";
 
@@ -17,6 +18,8 @@ export function toolSuccess(output: object, images: ImageContent[] = []) {
 
 type ToolSuccess = ReturnType<typeof toolSuccess>;
 
+export type JobResultsOutput = ReturnType<typeof describeResults>;
+
 /** A job's results as mac_results and mac_wait report them. */
 export function describeResults({ results, ...downloaded }: FetchedResults) {
   return {
@@ -33,11 +36,17 @@ export function describeResults({ results, ...downloaded }: FetchedResults) {
   };
 }
 
-/** Unreadable preview files are skipped: the text result still lists their paths. */
-export async function readPreviewImages(previewPaths: string[]): Promise<ImageContent[]> {
+/**
+ * The failure previews as images. The test job wrote the results folder, so only a regular file that really is inside
+ * it is read: a link or a FIFO there must not make the server return another file or hang. Others are skipped; the
+ * text result still lists their paths.
+ */
+export async function readPreviewImages({ local_results_dir: directory, failure_previews: previewPaths }: JobResultsOutput) {
   const images: ImageContent[] = [];
+  if (directory === undefined) return images;
   for (const previewPath of previewPaths) {
     try {
+      if (!(await isRegularFileInside(directory, previewPath))) continue;
       const bytes = await fs.readFile(previewPath);
       images.push({ type: "image", data: bytes.toString("base64"), mimeType: "image/jpeg" });
     } catch {
@@ -45,6 +54,12 @@ export async function readPreviewImages(previewPaths: string[]): Promise<ImageCo
     }
   }
   return images;
+}
+
+async function isRegularFileInside(directory: string, filePath: string): Promise<boolean> {
+  const stats = await fs.lstat(filePath);
+  if (!stats.isFile()) return false;
+  return (await fs.realpath(filePath)).startsWith(`${await fs.realpath(directory)}${path.sep}`);
 }
 
 export function toolFailure(error: unknown) {

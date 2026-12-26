@@ -1,10 +1,13 @@
-import { InvalidInputError, MacNodeError, MacUnreachableError } from "./errors.ts";
+import { InvalidInputError, MacUnreachableError } from "./errors.ts";
+import { requireJobOrSessionId } from "./ids.ts";
 import { fetchResults, retryWhileMacUnreachable, type FetchedResults, type MacNode } from "./jobs.ts";
 import { isTerminalState, type JobResult, type SessionStateResult } from "./mac-run.ts";
 
 /** Clients whose tool calls are known to last more than 5 minutes; any other may time a call out after 60 s. */
 const longCallClients: readonly string[] = ["claude-code", "codex-mcp-client"];
-const maxPollWaitSeconds = 30;
+const maxJobPollWaitSeconds = 30;
+/** `mac-run session` answers early only on a change during the call, so one made between two polls is seen this much later. */
+const maxSessionPollWaitSeconds = 10;
 
 export interface WaitLimits {
   /** How long one call waits for a job or session to end. */
@@ -93,7 +96,8 @@ async function watchItem(node: MacNode, id: string, { deadlineMs, stopped, onAns
       item = await retryWhileMacUnreachable(stoppableNode, { deadlineMs, onUnreachable }, () => {
         stopped.throwIfAborted();
         const secondsLeft = Math.max(0, Math.ceil((deadlineMs - node.now()) / 1000));
-        const waitSeconds = item === undefined ? 0 : Math.min(maxPollWaitSeconds, secondsLeft);
+        const maxWaitSeconds = item?.kind === "session" ? maxSessionPollWaitSeconds : maxJobPollWaitSeconds;
+        const waitSeconds = item === undefined ? 0 : Math.min(maxWaitSeconds, secondsLeft);
         return pollItem(node, id, waitSeconds, item?.kind);
       });
       onAnswer(item);
@@ -124,6 +128,7 @@ export async function waitForAny(
   { stepMs, signal }: { stepMs: number; signal: AbortSignal },
 ): Promise<WaitItem[]> {
   const uniqueIds = [...new Set(ids)];
+  uniqueIds.forEach(requireJobOrSessionId);
   const stop = new AbortController();
   const stopped = AbortSignal.any([signal, stop.signal]);
   const itemsById = new Map<string, WaitItem>();
@@ -148,30 +153,31 @@ export async function waitForAny(
     stop.abort();
   }
 
-  if (itemsById.size === 0) {
-    const reason = unreachableReasonById.values().next().value ?? "no answer";
-    throw new MacUnreachableError(reason, `Mac unreachable (${reason}). Jobs keep running on the Mac: call mac_wait again.`);
-  }
   return uniqueIds.map((id) => describeLatest(id, itemsById.get(id), unreachableReasonById.get(id)));
 }
 
+export type ResultsFetch = { fetched: FetchedResults } | { pendingReason: string };
+
 /**
- * The results of a finished job, or nothing when they could not be fetched within `budgetMs` or `signal` aborted.
- * A download still running then is killed when the budget ends.
+ * The results of a finished job, or why they are not there: the fetch failed, did not end within `budgetMs`, or
+ * `signal` aborted. It never throws, so one job's fetch cannot lose another's. A download still running then is
+ * killed when the budget ends.
  */
 export async function fetchResultsWithin(
   node: MacNode,
   jobId: string,
   { budgetMs, signal }: { budgetMs: number; signal: AbortSignal },
-): Promise<FetchedResults | undefined> {
+): Promise<ResultsFetch> {
   const deadlineMs = node.now() + budgetMs;
   const stop = new AbortController();
-  const fetched = fetchResults(node, jobId, { deadlineMs, downloadDeadlineMs: deadlineMs }).catch((error: unknown) => {
-    if (error instanceof MacNodeError) return undefined;
-    throw error;
-  });
+  const fetched = fetchResults(node, jobId, { deadlineMs, downloadDeadlineMs: deadlineMs }).then(
+    (results) => ({ fetched: results }),
+    (error: unknown) => ({ pendingReason: error instanceof Error ? error.message : String(error) }),
+  );
   try {
-    const gaveUp = node.sleep(budgetMs, AbortSignal.any([signal, stop.signal])).then(() => undefined);
+    const gaveUp = node
+      .sleep(budgetMs, AbortSignal.any([signal, stop.signal]))
+      .then(() => ({ pendingReason: `not fetched within ${budgetMs / 1000} s` }));
     return await Promise.race([fetched, gaveUp]);
   } finally {
     stop.abort();
