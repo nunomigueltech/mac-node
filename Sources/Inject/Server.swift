@@ -21,6 +21,7 @@ enum Harness {
 
 @MainActor
 func flushViews() {
+    updateFullScreenTitleBars()
     for window in NSApp.windows where window.isVisible {
         window.contentView?.layoutSubtreeIfNeeded()
         window.displayIfNeeded()

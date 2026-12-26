@@ -151,8 +151,9 @@ func blockExits() {
     func blocked(_ what: String) { say("BLOCKED \(what)") }
     // An NSAlert is drawn by this process, so AppKit runs it itself, in a window that stays hidden like every other.
     // Open and save panels are drawn by another process.
+    // A save panel's `runModal` gets a stand-in (see `standInForSavePanels`).
+    replace(NSOpenPanel.self, "runModal", { (dialog: AnyObject) -> Int in noteBlockedDialog("runModal", dialog); return 0 } as @convention(block) (AnyObject) -> Int)
     for cls in [NSSavePanel.self, NSOpenPanel.self] as [AnyClass] {
-        replace(cls, "runModal", { (dialog: AnyObject) -> Int in noteBlockedDialog("runModal", dialog); return 0 } as @convention(block) (AnyObject) -> Int)
         replace(cls, "beginSheetModalForWindow:completionHandler:", { (dialog: AnyObject, _: AnyObject?, _: AnyObject?) in noteBlockedDialog("panel sheet", dialog) } as @convention(block) (AnyObject, AnyObject?, AnyObject?) -> Void)
         replace(cls, "beginWithCompletionHandler:", { (dialog: AnyObject, _: AnyObject?) in noteBlockedDialog("panel begin", dialog) } as @convention(block) (AnyObject, AnyObject?) -> Void)
     }
@@ -165,7 +166,8 @@ func blockExits() {
     imitateFullScreen()
 }
 
-/// An alert's modal loop runs, so that the app gets the answer given to it. Any other stays blocked and reported.
+/// The modal loop of an alert and of a save panel's stand-in runs, so that the app gets the answer given to it. Any
+/// other stays blocked and reported.
 @MainActor
 private func blockModalLoopsButAlerts() {
     let selector = NSSelectorFromString("runModalForWindow:")
@@ -173,7 +175,8 @@ private func blockModalLoopsButAlerts() {
     typealias Fn = @convention(c) (AnyObject, Selector, NSWindow) -> Int
     let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
     let block: @convention(block) (AnyObject, NSWindow) -> Int = { app, window in
-        guard NSStringFromClass(type(of: window)) == alertWindowClass else {
+        let isSavePanelStandIn = MainActor.assumeIsolated { window.delegate is SavePanelStandIn }
+        guard NSStringFromClass(type(of: window)) == alertWindowClass || isSavePanelStandIn else {
             noteBlockedDialog("runModalForWindow \(type(of: window))", window)
             return NSApplication.ModalResponse.abort.rawValue
         }
@@ -182,27 +185,16 @@ private func blockModalLoopsButAlerts() {
     method_setImplementation(method, imp_implementationWithBlock(block))
 }
 
-/// The message of an alert that waits for an answer, or nil when none does.
-@MainActor
-func findOpenAlert() -> String? {
-    // The modal one first: a sheet whose answer opened it may still be up behind it.
-    let alerts = ([NSApp.modalWindow].compactMap { $0 } + NSApp.windows)
-        .filter { $0.isVisible && NSStringFromClass(type(of: $0)) == alertWindowClass }
-    guard let alert = alerts.first else { return nil }
-    func texts(_ view: NSView) -> [String] {
-        (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap(texts)
-    }
-    return alert.contentView.map(texts)?.first { !$0.isEmpty } ?? ""
-}
-
-/// The Spelling panel's controls that change or open something outside the copy: the user's dictionary (Learn),
-/// Dictionary (Define) and the spelling language of every app.
-let sharedSpellingActions = ["_learn:", "_define:", "_changeLanguage:"]
+/// The actions of the Spelling panel's controls that change or open something outside the copy: the user's dictionary
+/// (Learn), Dictionary (Define) and the spelling language of every app.
+let spellingPanelActions = ["_learn:", "_define:", "_changeLanguage:"]
+/// Also the text view's own "Learn Spelling".
+let sharedSpellingActions = spellingPanelActions + ["learnSpelling:"]
 
 /// `learnWord:` and `unlearnWord:` write the user's dictionary also for the app and its text views.
 @MainActor
 private func blockSharedSpelling() {
-    let unblocked = (sharedSpellingActions + ["learnWord:", "unlearnWord:"]).filter { name in
+    let unblocked = (spellingPanelActions + ["learnWord:", "unlearnWord:"]).filter { name in
         let block: @convention(block) (AnyObject, AnyObject?) -> Void = { _, _ in say("BLOCKED \(name)") }
         return !replaceAndProve(NSSpellChecker.self, name, block)
     }
@@ -262,6 +254,10 @@ private func blockOtherProcesses() {
         answer { done?(nil, error) }
     } as @convention(block) (AnyObject, AnyObject?, AnyObject?, AnyObject?, Opened?) -> Void)
 
+    // The Help button of an alert opens Help Viewer.
+    put(NSHelpManager.self, "openHelpAnchor:inBook:", { (_: AnyObject, _: AnyObject?, _: AnyObject?) in say("BLOCKED openHelpAnchor:inBook:") } as @convention(block) (AnyObject, AnyObject?, AnyObject?) -> Void)
+    put(NSApplication.self, "showHelp:", { (_: AnyObject, _: AnyObject?) in say("BLOCKED showHelp:") } as @convention(block) (AnyObject, AnyObject?) -> Void)
+
     // Only an app that loads the framework has the class, and the harness does not link it.
     let notifications: AnyClass? = NSClassFromString("UNUserNotificationCenter")
     if let notifications {
@@ -316,7 +312,7 @@ private func blockDesktopChanges() {
 let otherProcessActions = [
     "_rvMenuItemAction", "_searchWithGoogleFromMenu:", "_performStandardShareMenuItem:", "showWritingTools:",
     "startSpeaking:", "stopSpeaking:", "_handleInsertFromContactsCommand:", "_handleInsertFromPasswordsCommand:",
-    "_handleInsertFromCreditCardsCommand:", "startDictation:", "orderFrontCharacterPalette:", "showHelp:", "learnSpelling:",
+    "_handleInsertFromCreditCardsCommand:", "startDictation:", "orderFrontCharacterPalette:", "showHelp:",
 ]
 
 nonisolated(unsafe) var capturedMenu: NSMenu? { didSet { highlightedMenuPath = [] } }
@@ -390,9 +386,11 @@ func blockReport(_ cls: AnyClass) -> String {
 
 /// Wraps the method a message to this class actually reaches, each one once: an inherited method is the same
 /// `Method` as its owner's, and a list of declared methods can hold a second, unused entry for a selector.
-private func wrapReached(_ cls: AnyClass, _ name: String, _ make: (IMP, Selector) -> Any) -> Bool {
+@discardableResult
+func wrapReached(_ cls: AnyClass, _ name: String, _ make: (IMP, Selector) -> Any) -> Bool {
     let selector = NSSelectorFromString(name)
-    guard let method = class_getInstanceMethod(cls, selector), wrappedOnce.insert(method).inserted else { return false }
+    guard let method = class_getInstanceMethod(cls, selector) else { say("missing \(cls) \(name)"); return false }
+    guard wrappedOnce.insert(method).inserted else { return false }
     let ours = imp_implementationWithBlock(make(method_getImplementation(method), selector))
     method_setImplementation(method, ours)
     installed.insert(Int(bitPattern: UnsafeRawPointer(ours)))
@@ -431,7 +429,7 @@ func blockOrderingAtTheSource() {
     }
     var wrapped = 0
     for cls in classes {
-        _ = wrapReached(cls, "setAlphaValue:", { imp, selector in
+        wrapReached(cls, "setAlphaValue:", { imp, selector in
             typealias Fn = @convention(c) (AnyObject, Selector, CGFloat) -> Void
             let original = unsafeBitCast(imp, to: Fn.self)
             return { window, _ in original(window, selector, 0) } as @convention(block) (AnyObject, CGFloat) -> Void

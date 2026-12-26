@@ -4,13 +4,18 @@ import XCDriverCore
 
 /// Clicks with another button or twice, the resting pointer, and the lists of menus.
 extension Commands {
-    static func click(_ target: DragEndpoint, button: MouseButton, count: Int, modifiers: [Modifier]) throws {
+    static func click(
+        _ target: DragEndpoint, button: MouseButton, count: Int, modifiers: [Modifier],
+        _ done: @escaping (Error?) -> Void
+    ) throws {
         // Held until the reply: the app reads them when it takes the events from its queue.
         VirtualMouse.modifiers = flags(of: modifiers)
         switch target {
-        case .elementIdentifier(let identifier): try press(.identifier(identifier), button: button, count: count)
-        case .elementLabel(let label): try press(.label(label), button: button, count: count)
-        case .windowPoint(let point): try press(at: screenPoint(of: point), button: button, count: count)
+        case .elementIdentifier(let identifier): try press(.identifier(identifier), button: button, count: count, done)
+        case .elementLabel(let label): try press(.label(label), button: button, count: count, done)
+        case .windowPoint(let point):
+            try press(at: screenPoint(of: point), button: button, count: count)
+            done(nil)
         }
     }
 

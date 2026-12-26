@@ -183,8 +183,6 @@ public struct DriverResponse: Equatable, Codable, Sendable {
     public var menu: [MenuEntry]?
     /// One for each node of `tree`, in flattened order; only a live session's copy sends them.
     public var facts: [NodeFacts]?
-    /// The message of an alert that waits for an answer; only a live session's copy sends it.
-    public var openAlert: String?
 
     public init(
         id: String, exitCode: Int32 = 0, message: String? = nil, window: Frame? = nil,

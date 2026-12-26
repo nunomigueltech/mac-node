@@ -1,30 +1,36 @@
 import AppKit
 import ObjectiveC
+import Security
 import UniformTypeIdentifiers
 import XCDriverCore
 
 /// Stands in for a save panel, which another process would draw: a hidden window of the app with a name field and
-/// two buttons, under the identifiers that XCUITest gives the panel's. The panel is never shown. The URL it hands the
-/// app lies in a new folder in the temporary folder of the copy's own container, and the app writes the file itself.
-/// The harness deletes none of these files.
+/// two buttons, under the identifiers that XCUITest gives the panel's, run as a modal session like the panel. The panel
+/// is never shown. The URL it hands the app lies in a new folder in the temporary folder of the copy's own container,
+/// and the app writes the file itself. The harness deletes none of these files.
 @MainActor
-final class SavePanelStandIn: NSObject {
+final class SavePanelStandIn: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     static let identifier = "save-panel"
-    private(set) static var open: SavePanelStandIn?
     /// The key under which a panel keeps the URL chosen for it.
     nonisolated(unsafe) static var chosenURLKey: UInt8 = 0
+    /// Without it, the file that a save panel chooses cannot be written.
+    private static let writeEntitlement = "com.apple.security.files.user-selected.read-write"
 
-    let window: NSPanel
+    private let window: NSPanel
     private let nameField: NSTextField
     private let folder: URL
     private let allowedExtensions: [String]
-    private var response: NSApplication.ModalResponse?
     private var chosenURL: URL?
 
-    /// Waits for the test's answer. Nil where no file could stay in the copy's container, or a panel is open already.
+    /// Waits for the test's answer. Nil where the app could not save on a desktop, or no file could stay in the copy's
+    /// container.
     static func run(_ panel: NSSavePanel) -> NSApplication.ModalResponse? {
+        guard hasEntitlement(writeEntitlement) else {
+            say("no save panel: the app lacks \(writeEntitlement)")
+            return nil
+        }
         // Outside a container the temporary folder is the user's own.
-        guard open == nil, NSHomeDirectory().contains("/Library/Containers/") else { return nil }
+        guard NSHomeDirectory().contains("/Library/Containers/") else { return nil }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("harness-saved/\(UUID().uuidString)")
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -33,16 +39,17 @@ final class SavePanelStandIn: NSObject {
             return nil
         }
         let standIn = SavePanelStandIn(panel: panel, folder: folder)
-        open = standIn
-        defer {
-            open = nil
-            standIn.window.orderOut(nil)
-        }
+        defer { standIn.window.orderOut(nil) }
         standIn.window.makeKeyAndOrderFront(nil)
         standIn.window.makeFirstResponder(standIn.nameField)
-        while standIn.response == nil { Harness.pump() }
+        let response = NSApp.runModal(for: standIn.window)
         objc_setAssociatedObject(panel, &chosenURLKey, standIn.chosenURL, .OBJC_ASSOCIATION_RETAIN)
-        return standIn.response
+        return response
+    }
+
+    private static func hasEntitlement(_ name: String) -> Bool {
+        guard let task = SecTaskCreateFromSelf(nil) else { return false }
+        return SecTaskCopyValueForEntitlement(task, name as CFString, nil) as? Bool == true
     }
 
     private init(panel: NSSavePanel, folder: URL) {
@@ -53,6 +60,8 @@ final class SavePanelStandIn: NSObject {
             contentRect: NSRect(x: 0, y: 0, width: 480, height: 160), styleMask: [.titled], backing: .buffered,
             defer: false)
         super.init()
+        window.delegate = self
+        nameField.delegate = self
         window.title = "Save"
         window.isReleasedWhenClosed = false
         window.setAccessibilityIdentifier(Self.identifier)
@@ -85,10 +94,17 @@ final class SavePanelStandIn: NSObject {
     @objc private func save() {
         guard let name = SavedFileName.resolve(nameField.stringValue, allowedExtensions: allowedExtensions) else { return }
         chosenURL = folder.appendingPathComponent(name)
-        response = .OK
+        NSApp.stopModal(withCode: .OK)
     }
 
-    @objc private func cancel() { response = .cancel }
+    /// Escape in the name field cancels the panel; the field would else offer completions.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        guard command == #selector(NSResponder.cancelOperation(_:)) else { return false }
+        cancel()
+        return true
+    }
+
+    @objc private func cancel() { NSApp.stopModal(withCode: .cancel) }
 }
 
 /// Only a save panel run with `runModal` is answered; an open panel and the other ways to show a save panel stay

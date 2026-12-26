@@ -33,7 +33,6 @@ enum Commands {
                     error: MacUIError.invalidInput("The app asked something in a dialog that a live session cannot show\(named). "
                         + "The app may show no further dialog: start a new session"))
             }
-            response.openAlert = findOpenAlert()
             server.reply(response)
             done()
         }
@@ -53,6 +52,11 @@ enum Commands {
             server.after(0.05, tick)
         }
         func ok() -> DriverResponse { DriverResponse(id: request.id, window: canvasFrame) }
+        /// The end of an action that may go on after it returns.
+        func finish(_ error: Error?) {
+            if let error { return answer(DriverResponse(id: request.id, error: error)) }
+            answerWhenQuiet(ok)
+        }
         do {
             switch request.command {
             case .hello:
@@ -64,16 +68,11 @@ enum Commands {
                     server.after(0.3) { answerWhenQuiet(ok) }
                 }
             case .drag(let gesture):
-                try drag(gesture) { error in
-                    if let error { return answer(DriverResponse(id: request.id, error: error)) }
-                    answerWhenQuiet(ok)
-                }
+                try drag(gesture, finish)
             case .click(let target, let button, let count, let modifiers):
-                try click(target, button: button, count: count, modifiers: modifiers)
-                answerWhenQuiet(ok)
+                try click(target, button: button, count: count, modifiers: modifiers, finish)
             case .clickElement(let element, let button):
-                try press(element, button: button)
-                answerWhenQuiet(ok)
+                try press(element, button: button, finish)
             case .hover(let target):
                 try hover(target)
                 answerWhenQuiet(ok)
@@ -97,8 +96,7 @@ enum Commands {
                     response.facts = elements.facts()
                     answer(response)
                 case .press(let query):
-                    try press(query)
-                    answerWhenQuiet(ok)
+                    try press(query, finish)
                 case .click(let windowPoint):
                     try press(at: screenPoint(of: windowPoint))
                     answerWhenQuiet(ok)
@@ -109,16 +107,11 @@ enum Commands {
                     guard !holdsFunction || key.name == "f" && modifiers.isEmpty else {
                         throw MacUIError.invalidInput("Of the fn shortcuts, only fn-F works in a live session")
                     }
-                    try send(key, modifiers, holdsFunction: holdsFunction)
-                    answerWhenQuiet(ok)
+                    try send(key, modifiers, holdsFunction: holdsFunction, finish)
                 case .menu(let items):
-                    try choose(items)
-                    answerWhenQuiet(ok)
+                    try choose(items, finish)
                 case .scroll(let direction, let amount, let windowPoint):
-                    try scroll(direction, amount: amount, at: windowPoint) { error in
-                        if let error { return answer(DriverResponse(id: request.id, error: error)) }
-                        answerWhenQuiet(ok)
-                    }
+                    try scroll(direction, amount: amount, at: windowPoint, finish)
                 case .terminate, .resize:
                     throw MacUIError.invalidInput("\(arguments.first ?? "") is not supported in a live session")
                 }
@@ -144,13 +137,35 @@ enum Commands {
         poll()
     }
 
+    /// Runs app code that may open a modal dialog, and then returns only when a later request has answered it.
+    /// `done` is called once: when `work` returns, or as soon as such a dialog is open.
+    static func runUntilModalOpens(_ work: () -> Error?, _ done: @escaping (Error?) -> Void) {
+        let dialogBefore = NSApp.modalWindow
+        var isDone = false
+        let watch = Timer(timeInterval: 0.05, repeats: true) { timer in
+            MainActor.assumeIsolated {
+                guard let dialog = NSApp.modalWindow, dialog !== dialogBefore, !isDone else { return }
+                isDone = true
+                timer.invalidate()
+                done(nil)
+            }
+        }
+        RunLoop.main.add(watch, forMode: .common)
+        let error = work()
+        watch.invalidate()
+        if !isDone {
+            isDone = true
+            done(error)
+        }
+    }
+
     // MARK: pointer
 
     /// An element with its node of the tree and, for a stand-in segment, its place in its group.
-    typealias Found = (element: Elements.Element, node: AccessibilityNode, standIn: Elements.StandInPlace?)
+    typealias ListedElement = (element: Elements.Element, node: AccessibilityNode, standIn: Elements.StandInPlace?)
 
     /// The element that `query` names, with its node of the tree.
-    static func findElement(_ query: ElementQuery) throws -> Found {
+    static func findElement(_ query: ElementQuery) throws -> ListedElement {
         let elements = Elements.read()
         let nodes = elements.roots.flatMap { $0.flattened() }
         // An open menu lies over the windows, so its items are meant first; it is the last root.
@@ -188,11 +203,13 @@ enum Commands {
         return point
     }
 
-    static func press(_ query: ElementQuery, button: MouseButton = .left, count: Int = 1) throws {
-        try press(findElement(query), query, button: button, count: count)
+    static func press(
+        _ query: ElementQuery, button: MouseButton = .left, count: Int = 1, _ done: @escaping (Error?) -> Void
+    ) throws {
+        try press(findElement(query), query, button: button, count: count, done)
     }
 
-    static func press(_ listed: ElementReference, button: MouseButton) throws {
+    static func press(_ listed: ElementReference, button: MouseButton, _ done: @escaping (Error?) -> Void) throws {
         let elements = Elements.read()
         let nodes = elements.roots.flatMap { $0.flattened() }
         let index = listed.index
@@ -202,13 +219,16 @@ enum Commands {
         let element = elements.elements[index]
         let name = ElementQuery.identifier(nodes[index].identifier ?? nodes[index].label ?? nodes[index].role)
         let standIn = elements.standInSegments[ObjectIdentifier(element.object)]
-        try press((element, nodes[index], standIn), name, button: button, count: 1)
+        try press((element, nodes[index], standIn), name, button: button, count: 1, done)
     }
 
-    private static func press(_ found: Found, _ query: ElementQuery, button: MouseButton, count: Int) throws {
-        let (element, node, standIn) = found
+    private static func press(
+        _ listed: ListedElement, _ query: ElementQuery, button: MouseButton, count: Int,
+        _ done: @escaping (Error?) -> Void
+    ) throws {
+        let (element, _, standIn) = listed
         if let item = element.object as? NSMenuItem {
-            guard let menu = item.menu, item.isEnabled, item.submenu == nil, let index = menu.items.firstIndex(of: item) else {
+            guard let menu = item.menu, item.isEnabled, item.submenu == nil else {
                 throw MacUIError.invalidInput("Menu item \(query.description) is disabled or has a submenu")
             }
             guard VirtualMouse.modifiers.isEmpty else {
@@ -216,43 +236,54 @@ enum Commands {
             }
             try checkStaysHidden(item)
             capturedMenu = nil
-            perform(menu, itemAt: index)
-            return
+            return perform(item, in: menu, done)
         }
         // XCUITest brings a window that it is asked to click to the front first.
         if let target = element.object as? NSWindow { makeKey(target) }
         guard let standIn else {
-            return try press(at: centre(of: element, standInFrame: nil, query), button: button, count: count)
+            try press(at: centre(of: element, standInFrame: nil, query), button: button, count: count)
+            return done(nil)
         }
         if button != .left || count != 1 || !VirtualMouse.modifiers.isEmpty { throw makeStandInError(query) }
-        try pressStandIn(found, standIn, query)
+        try pressStandIn(listed, standIn, query, done)
     }
 
     /// A stand-in segment does not say where it is drawn. The pointer clicks its equal share of the group and, where
     /// that does not select it, the centre of its own frame, as XCUITest does: the app's own gesture runs, with the
     /// focus it may give. Where neither selects the segment the click fails, so that the segment's press action cannot
-    /// stand in for the app's gesture.
-    private static func pressStandIn(_ found: Found, _ place: Elements.StandInPlace, _ query: ElementQuery) throws {
-        let group = found.node.frame
-        for frame in [group.equalShare(at: place.index, of: place.count), place.ownFrame] {
-            try press(at: centre(of: found.element, standInFrame: frame, query))
+    /// stand in for the app's gesture. It waits on later turns of the run loop: the gesture may open a modal dialog.
+    private static func pressStandIn(
+        _ listed: ListedElement, _ place: Elements.StandInPlace, _ query: ElementQuery,
+        _ done: @escaping (Error?) -> Void
+    ) throws {
+        let dialogBefore = NSApp.modalWindow
+        var frames = [listed.node.frame.equalShare(at: place.index, of: place.count), place.ownFrame]
+        func clickNextFrame() throws {
+            let frame = frames.removeFirst()
+            try press(at: centre(of: listed.element, standInFrame: frame, query))
             let end = Date(timeIntervalSinceNow: 0.5)
-            repeat {
-                Harness.pump(0.1)
-                if isSelectedStandIn(found.node) { return }
-            } while Date() < end
+            func look() {
+                let hasOpenedDialog = NSApp.modalWindow != nil && NSApp.modalWindow !== dialogBefore
+                if hasOpenedDialog || isSelectedStandIn(listed.node, in: listed.element.window) { return done(nil) }
+                if Date() < end { return server.after(0.1, look) }
+                guard !frames.isEmpty else {
+                    return done(MacUIError.invalidInput(
+                        "The segment with \(query.description) has no frame of its own, and a click where it should be "
+                            + "drawn did not select it"))
+                }
+                do { try clickNextFrame() } catch { done(error) }
+            }
+            server.after(0.1, look)
         }
-        throw MacUIError.invalidInput(
-            "The segment with \(query.description) has no frame of its own, and a click where it should be drawn "
-                + "did not select it")
+        try clickNextFrame()
     }
 
-    /// Whether the stand-in segment with this node's label and identifier is selected now. Selecting a segment may
-    /// move its group, so the frame does not tell the segment.
-    private static func isSelectedStandIn(_ segment: AccessibilityNode) -> Bool {
+    /// Whether the stand-in segment with this node's label and identifier is selected now in `window`. Selecting a
+    /// segment may move its group, so the frame does not tell the segment.
+    private static func isSelectedStandIn(_ segment: AccessibilityNode, in window: NSWindow?) -> Bool {
         let elements = Elements.read()
         return zip(elements.elements, elements.roots.flatMap { $0.flattened() }).contains { element, node in
-            node.label == segment.label && node.identifier == segment.identifier
+            element.window === window && node.label == segment.label && node.identifier == segment.identifier
                 && elements.standInSegments[ObjectIdentifier(element.object)] != nil && Elements.isSelected(element.object)
         }
     }
@@ -267,7 +298,7 @@ enum Commands {
     static func press(at point: NSPoint, button: MouseButton = .left, count: Int = 1) throws {
         guard let window = VirtualMouse.topWindow(at: point) else { throw MacUIError.invalidInput("No window at that point") }
         try checkIsNotBehindModalDialog(window)
-        try checkStaysInCopy(window, at: point)
+        try checkIsNotSharedSpellingControl(in: window, at: point)
         let hit = window.accessibilityHitTest(point) as? NSObject
         if let hit { try checkIsEnabled(hit) }
         wasLastClickOnPopUpButton = hit.map { Elements.node(of: $0).role == "AXPopUpButton" } ?? false
@@ -293,13 +324,16 @@ enum Commands {
     /// A modal dialog is the only window the app hears until it is answered; `window` is what the action is for, nil
     /// for the menu bar.
     static func checkIsNotBehindModalDialog(_ window: NSWindow?) throws {
-        // A save panel's stand-in waits without a modal loop of AppKit's.
-        guard let dialog = NSApp.modalWindow ?? SavePanelStandIn.open?.window, window !== dialog else { return }
-        throw MacUIError.invalidInput("A dialog is open and waits for an answer: click one of its buttons")
+        guard let dialog = NSApp.modalWindow, window !== dialog else { return }
+        throw makeModalDialogError()
+    }
+
+    private static func makeModalDialogError() -> MacUIError {
+        .invalidInput("A dialog is open and waits for an answer: click one of its buttons")
     }
 
     /// A click on such a control would do nothing, because its action is replaced; this tells the caller why.
-    private static func checkStaysInCopy(_ window: NSWindow, at point: NSPoint) throws {
+    private static func checkIsNotSharedSpellingControl(in window: NSWindow, at point: NSPoint) throws {
         let hit = window.contentView?.superview?.hitTest(window.convertPoint(fromScreen: point))
         guard let control = sequence(first: hit, next: { $0?.superview }).lazy.compactMap({ $0 as? NSControl }).first,
             let action = control.action, sharedSpellingActions.contains(NSStringFromSelector(action))
@@ -360,9 +394,11 @@ enum Commands {
         }
     }
 
-    private static func send(_ key: Key, _ modifiers: [Modifier], holdsFunction: Bool) throws {
+    private static func send(
+        _ key: Key, _ modifiers: [Modifier], holdsFunction: Bool, _ done: @escaping (Error?) -> Void
+    ) throws {
         // While a menu is open it gets the keys, not the window behind it; a shortcut still goes to the app.
-        if let menu = capturedMenu, !modifiers.contains(.cmd) { return try press(key, inOpen: menu) }
+        if let menu = capturedMenu, !modifiers.contains(.cmd) { return try press(key, inOpen: menu, done) }
         var flags = flags(of: modifiers)
         if holdsFunction { flags.insert(.function) }
         if ["up", "down", "left", "right"].contains(key.name) { flags.formUnion([.numericPad, .function]) }
@@ -379,17 +415,35 @@ enum Commands {
         }
         let events = server.makeKeyEvents(characters, code: key.macKeyCode, modifiers: flags)
         // The keyboard layout gives a shortcut's event its characters, which need not be the ones named here.
-        if let event = events.first { try checkStaysInApp(event.charactersIgnoringModifiers ?? "", flags) }
+        if let event = events.first {
+            let typed = chord(event.charactersIgnoringModifiers ?? "", flags)
+            try checkStaysInApp(typed, flags)
+            if flags.contains(.command) || flags.contains(.control) || holdsFunction {
+                try checkIsNotHeldBackByModalDialog(typed)
+            }
+        }
         events.forEach(server.post)
+        done(nil)
+    }
+
+    private static func chord(_ key: String, _ flags: NSEvent.ModifierFlags) -> KeyChord {
+        let held = Modifier.allCases.filter { flags.rawValue & UInt($0.eventFlagMask) != 0 }
+        return KeyChord(key: key, modifiers: Set(held))
+    }
+
+    /// The item of `menu` or of its submenus whose key equivalent is this chord.
+    private static func findItem(withShortcut typed: KeyChord, in menu: NSMenu) -> NSMenuItem? {
+        for item in menu.items {
+            if !item.keyEquivalent.isEmpty, chord(item.keyEquivalent, item.keyEquivalentModifierMask) == typed {
+                return item
+            }
+            if let found = item.submenu.flatMap({ findItem(withShortcut: typed, in: $0) }) { return found }
+        }
+        return nil
     }
 
     /// Refuses what would put a window of another process, or a menu, on the desktop.
-    private static func checkStaysInApp(_ characters: String, _ flags: NSEvent.ModifierFlags) throws {
-        func chord(_ key: String, _ flags: NSEvent.ModifierFlags) -> KeyChord {
-            let held = Modifier.allCases.filter { flags.rawValue & UInt($0.eventFlagMask) != 0 }
-            return KeyChord(key: key, modifiers: Set(held))
-        }
-        let typed = chord(characters, flags)
+    private static func checkStaysInApp(_ typed: KeyChord, _ flags: NSEvent.ModifierFlags) throws {
         guard !typed.opensSystemWindow else {
             throw MacUIError.refused("This shortcut opens a system window; it is not allowed in a live session")
         }
@@ -399,20 +453,28 @@ enum Commands {
         // A service is another process, and its key equivalent would run it without its menu item being chosen.
         guard flags.contains(.command) || flags.contains(.control), let servicesMenu = NSApp.servicesMenu else { return }
         server.refresh(servicesMenu)
-        func items(of menu: NSMenu) -> [NSMenuItem] {
-            menu.items.flatMap { [$0] + ($0.submenu.map(items) ?? []) }
-        }
-        let service = items(of: servicesMenu).first {
-            !$0.keyEquivalent.isEmpty && chord($0.keyEquivalent, $0.keyEquivalentModifierMask) == typed
-        }
-        if let service { try checkStaysHidden(service) }
+        if let service = findItem(withShortcut: typed, in: servicesMenu) { try checkStaysHidden(service) }
+    }
+
+    /// The menu actions that AppKit leaves to the text of a modal dialog.
+    private static let textEditingActions: Set<String> = [
+        "cut:", "copy:", "paste:", "pasteAsPlainText:", "delete:", "selectAll:", "undo:", "redo:",
+    ]
+
+    /// While a modal dialog is open, a menu's shortcut does nothing unless it edits the dialog's text. A chord that no
+    /// menu item has goes to the dialog.
+    private static func checkIsNotHeldBackByModalDialog(_ typed: KeyChord) throws {
+        guard NSApp.modalWindow != nil, let menu = NSApp.mainMenu, let item = findItem(withShortcut: typed, in: menu),
+            !textEditingActions.contains(item.action.map(NSStringFromSelector) ?? "")
+        else { return }
+        throw makeModalDialogError()
     }
 
     // MARK: menus
 
     /// What the open menu does with a key: the arrows move its highlight (see `MenuArrows`), Return and Space choose
     /// the highlighted item or open its submenu, and Escape closes the menu.
-    private static func press(_ key: Key, inOpen menu: NSMenu) throws {
+    private static func press(_ key: Key, inOpen menu: NSMenu, _ done: @escaping (Error?) -> Void) throws {
         func submenu(after path: some Sequence<Int>) -> NSMenu? {
             path.reduce(menu as NSMenu?) { menu, index in menu?.items[index].submenu }
         }
@@ -436,11 +498,15 @@ enum Commands {
             guard current.items[index].submenu == nil else {
                 return highlightedMenuPath = MenuArrows.path(after: "right", from: path, choosableItems: choosableItems)
             }
-            try checkStaysHidden(current.items[index])
+            let item = current.items[index]
+            guard item.isEnabled else { throw makeDisabledItemError(item.title) }
+            try checkStaysHidden(item)
             capturedMenu = nil
-            perform(current, itemAt: index)
+            perform(item, in: current, done)
+            return
         default: throw makeOpenMenuError(key.name)
         }
+        done(nil)
     }
 
     /// A pop-up button's menu opens with its selected item highlighted. Any other menu opens with nothing highlighted,
@@ -464,6 +530,7 @@ enum Commands {
         }
         guard let action = item.action.map(NSStringFromSelector) else { return true }
         return !desktopChangingActions.contains(action) && !otherProcessActions.contains(action)
+            && !sharedSpellingActions.contains(action)
     }
 
     /// Choosing such an item would change what the owner of the desktop sees or hears, or nothing at all would
@@ -473,12 +540,12 @@ enum Commands {
         throw MacUIError.refused("\(item.title.debugDescription) is not available in a live session")
     }
 
-    static func findItem(_ title: String, in menu: NSMenu) throws -> (item: NSMenuItem, index: Int) {
-        guard let index = menu.items.firstIndex(where: { $0.title == title || $0.submenu?.title == title }) else {
+    static func findItem(_ title: String, in menu: NSMenu) throws -> NSMenuItem {
+        guard let item = menu.items.first(where: { $0.title == title || $0.submenu?.title == title }) else {
             let titles = menu.items.filter { !$0.isSeparatorItem && !$0.isHidden }.map { $0.submenu?.title ?? $0.title }
             throw MacUIError.invalidInput("No menu item \(title.debugDescription) among: \(titles.joined(separator: ", "))")
         }
-        return (menu.items[index], index)
+        return item
     }
 
     /// The menu that `path` leads to in the menu bar, brought up to date; with an empty path, the menu bar.
@@ -487,7 +554,7 @@ enum Commands {
         for title in path {
             // A menu may hold a plain or hidden item of the same title before the submenu.
             let namesake = menu.items.first { !$0.isHidden && ($0.title == title || $0.submenu?.title == title) && $0.hasSubmenu }
-            guard let submenu = try namesake?.submenu ?? findItem(title, in: menu).item.submenu else {
+            guard let submenu = try namesake?.submenu ?? findItem(title, in: menu).submenu else {
                 throw MacUIError.invalidInput("\(title) has no submenu")
             }
             server.refresh(submenu)
@@ -496,21 +563,33 @@ enum Commands {
         return menu
     }
 
-    private static func choose(_ path: [String]) throws {
-        guard let title = path.last else { return }
+    private static func choose(_ path: [String], _ done: @escaping (Error?) -> Void) throws {
+        guard let title = path.last else { return done(nil) }
         let menu = try findMenu(path.dropLast())
-        let (item, index) = try findItem(title, in: menu)
+        let item = try findItem(title, in: menu)
         guard item.submenu == nil else { throw MacUIError.invalidInput("\(title) is a submenu; name an item in it") }
-        guard item.isEnabled else { throw MacUIError.invalidInput("Menu item \(title.debugDescription) is disabled") }
+        guard item.isEnabled else { throw makeDisabledItemError(title) }
         try checkStaysHidden(item)
         try checkIsNotBehindModalDialog(nil)
         capturedMenu = nil
-        perform(menu, itemAt: index)
+        perform(item, in: menu, done)
     }
 
-    /// On a later turn of the run loop: the item's action may run a modal alert or save panel, which returns only
-    /// when a later request has answered it.
-    private static func perform(_ menu: NSMenu, itemAt index: Int) {
-        server.after(0) { menu.performActionForItem(at: index) }
+    private static func makeDisabledItemError(_ title: String) -> MacUIError {
+        .invalidInput("Menu item \(title.debugDescription) is disabled")
+    }
+
+    /// On a later turn of the run loop: the item's action may run a modal alert or save panel. The item's place is
+    /// looked up then, for the app may have rebuilt the menu since.
+    private static func perform(_ item: NSMenuItem, in menu: NSMenu, _ done: @escaping (Error?) -> Void) {
+        server.after(0) {
+            runUntilModalOpens({
+                guard let index = menu.items.firstIndex(of: item) else {
+                    return MacUIError.invalidInput("The menu changed before its item could be chosen; nothing was chosen")
+                }
+                menu.performActionForItem(at: index)
+                return nil
+            }, done)
+        }
     }
 }

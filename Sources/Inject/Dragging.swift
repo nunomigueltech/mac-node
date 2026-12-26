@@ -26,6 +26,7 @@ extension Commands {
                 + "Bring both ends into view, then drag again")
         }
         guard let window = VirtualMouse.topWindow(at: from) else { throw MacUIError.invalidInput("No window at that point") }
+        try checkIsNotBehindModalDialog(window)
         // AppKit resizes from the edge itself, so a resize that starts just inside it is moved out, both ends alike.
         let resizeStart = findResizeStart(of: window, near: from)
         if let resizeStart {
@@ -44,14 +45,15 @@ extension Commands {
         VirtualMouse.move(to: from)
         VirtualMouse.modifiers = flags(of: drag.modifiers)
         let mouseDown = VirtualMouse.event(.leftMouseDown, from, window)
-        let movesWindow = try !isResize && startsWindowDrag(window, on: mouseDown)
+        // The window to move: the pressed one, or the one the app asks for later (see `refusedDragStart`).
+        windowToDrag = try !isResize && startsWindowDrag(window, on: mouseDown) ? window : nil
         // The pointer may end outside the window only where the window's own edge or place follows it.
-        guard let endWindow = isResize || movesWindow ? window : VirtualMouse.topWindow(at: to) else {
+        guard let endWindow = isResize || windowToDrag != nil ? window : VirtualMouse.topWindow(at: to) else {
             throw MacUIError.invalidInput("No window at that point")
         }
+        try checkIsNotBehindModalDialog(endWindow)
         startedDrag = nil
         let blockedBefore = blockedDragStarts
-        windowTheAppAskedToDrag = nil
         var movedWindow: ServerWindowDrag?
 
         func place(_ point: NSPoint, isButtonDown: Bool) {
@@ -68,7 +70,7 @@ extension Commands {
             done(error)
         }
         func move(step: Int) {
-            if movedWindow == nil, let asked = windowTheAppAskedToDrag {
+            if movedWindow == nil, let asked = windowToDrag, !isInImitatedFullScreen(asked) {
                 movedWindow = ServerWindowDrag(of: asked, pointerDownAt: from)
             }
             // Once the window server drags a window, the app gets no more of the drag's moves.
@@ -94,9 +96,6 @@ extension Commands {
             }
             post(.leftMouseDragged, point(between: from, and: to, step: step))
             server.after(dragStepSeconds) { move(step: step + 1) }
-        }
-        if movesWindow {
-            movedWindow = ServerWindowDrag(of: window, pointerDownAt: from)
         }
         place(from, isButtonDown: true)
         server.post(mouseDown)
@@ -130,7 +129,7 @@ extension Commands {
     /// events, so the minimum size and live resize apply; no drag reaches the window server.
     private static func findResizeStart(of window: NSWindow, near point: NSPoint) -> NSPoint? {
         let selector = NSSelectorFromString("_resizeDirectionForMouseLocation:")
-        guard window.styleMask.contains(.resizable),
+        guard window.styleMask.contains(.resizable), !isInImitatedFullScreen(window),
             let method = class_getInstanceMethod(type(of: window), selector)
         else { return nil }
         typealias Fn = @convention(c) (AnyObject, Selector, NSPoint) -> Int
@@ -143,7 +142,7 @@ extension Commands {
     }
 
     private static func isOnResizeEdge(_ point: NSPoint, of window: NSWindow) -> Bool {
-        window.styleMask.contains(.resizable)
+        window.styleMask.contains(.resizable) && !isInImitatedFullScreen(window)
             && !window.frame.insetBy(dx: resizeEdgeWidth, dy: resizeEdgeWidth).contains(point)
     }
 
@@ -152,7 +151,7 @@ extension Commands {
     /// decides.
     private static func startsWindowDrag(_ window: NSWindow, on mouseDown: NSEvent) throws -> Bool {
         let selector = NSSelectorFromString("_shouldStartWindowDragForEvent:")
-        guard window.isMovable else { return false }
+        guard window.isMovable, !isInImitatedFullScreen(window) else { return false }
         let inWindow = mouseDown.locationInWindow
         let isOnBareTitleBar = inWindow.y > window.contentLayoutRect.maxY
             && window.contentView?.superview?.hitTest(inWindow)?.mouseDownCanMoveWindow == true
@@ -186,23 +185,24 @@ extension Commands {
         var destination: NSView?
         var operation: NSDragOperation = []
 
-        func end(_ error: Error?) {
-            source?.draggingSession?(started.session, endedAt: to, operation: error == nil ? operation : [])
-            done(error)
-        }
-        func drop() {
+        /// The app's own drop, which may open a modal dialog.
+        func performDrop() -> Error? {
             let refusal = MacUIError.invalidInput("Nothing at the end point accepts this drag; nothing was dropped")
-            guard let destination, !operation.isEmpty else { return end(refusal) }
-            guard destination.prepareForDragOperation(info), destination.performDragOperation(info) else {
-                destination.draggingExited(info)
-                return end(refusal)
+            var error: Error? = refusal
+            if let destination, !operation.isEmpty {
+                if destination.prepareForDragOperation(info), destination.performDragOperation(info) {
+                    destination.concludeDragOperation(info)
+                    // Optional, and a table view has none.
+                    if destination.responds(to: #selector(NSDraggingDestination.draggingEnded(_:))) {
+                        destination.draggingEnded(info)
+                    }
+                    error = nil
+                } else {
+                    destination.draggingExited(info)
+                }
             }
-            destination.concludeDragOperation(info)
-            // Optional, and a table view has none.
-            if destination.responds(to: #selector(NSDraggingDestination.draggingEnded(_:))) {
-                destination.draggingEnded(info)
-            }
-            end(nil)
+            source?.draggingSession?(started.session, endedAt: to, operation: error == nil ? operation : [])
+            return error
         }
         func moveOver(step: Int) {
             let over = point(between: from, and: to, step: step)
@@ -224,7 +224,9 @@ extension Commands {
             }
             if destination !== next { destination?.draggingExited(info) }
             destination = next
-            guard step < dragSteps else { return server.after(drag.holdSeconds) { drop() } }
+            guard step < dragSteps else {
+                return server.after(drag.holdSeconds) { runUntilModalOpens(performDrop, done) }
+            }
             server.after(dragStepSeconds) { moveOver(step: step + 1) }
         }
         moveOver(step: 1)
@@ -312,8 +314,8 @@ private struct StartedDrag {
 nonisolated(unsafe) private var startedDrag: StartedDrag?
 /// Every blocked start of a system drag, also the ones through which no drop can be delivered.
 nonisolated(unsafe) private var blockedDragStarts = 0
-/// The window of the latest `performDrag(with:)`, which the drag then moves.
-nonisolated(unsafe) private var windowTheAppAskedToDrag: NSWindow?
+/// The window that the current drag moves, also set by the app's own `performDrag(with:)`.
+nonisolated(unsafe) private var windowToDrag: NSWindow?
 nonisolated(unsafe) private var keptSessions: [AnyObject] = []
 
 /// Replaces every method that can start a system drag, or move or resize a window after the pointer. None calls
@@ -375,7 +377,7 @@ private func refusedDragStart(
     { me in
         say("BLOCKED drag \(what) by \(type(of: me))")
         if isSystemDrag { blockedDragStarts += 1 }
-        if isAskedByApp { windowTheAppAskedToDrag = me as? NSWindow }
+        if isAskedByApp { windowToDrag = me as? NSWindow }
         guard returnsSession else { return nil }
         let session = class_createInstance(NSDraggingSession.self, 0) as AnyObject
         keptSessions.append(session)

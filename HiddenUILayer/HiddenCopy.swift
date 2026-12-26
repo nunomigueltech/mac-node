@@ -22,8 +22,8 @@ final class HiddenCopy {
     /// The element clicked last: XCUITest lists an open menu under the control that opened it.
     private var menuOpener: HiddenElementNode?
     private var openBarMenu: String?
-    /// The message of the alert that waited for an answer at the last look, or nil.
-    private var openAlert: String?
+    /// The app answered a quit request with an alert, so the next click or key may be the answer that quits it.
+    private var isQuitAwaitingAnswer = false
     /// The test asked the app to quit and it did, cleanly. It then has no windows, and its end is no failure.
     private(set) var hasQuit = false
     private static let quitWaitSeconds: TimeInterval = 5
@@ -83,8 +83,26 @@ final class HiddenCopy {
         if response.exitCode != 0 { XCTFail(response.message ?? "exit \(response.exitCode)", file: file, line: line) }
     }
 
-    /// Sends the shortcut or the menu item that quits the app. Any other way for the app to end stays a failure.
+    /// Sends a click or a key press, which is what may answer an app that asks something before it quits.
+    private func actOnControl(_ command: DriverCommand, file: StaticString, line: UInt) {
+        guard isQuitAwaitingAnswer else { return act(command, file: file, line: line) }
+        isQuitAwaitingAnswer = false
+        sendThatMayQuit(command, file: file, line: line)
+    }
+
+    /// Sends the shortcut or the menu item that quits the app.
     private func quit(_ command: DriverCommand, file: StaticString, line: UInt) {
+        // A dialog that is open already is not the quit's own question, so an app that ends now left it unanswered.
+        let unanswered = findUnansweredDialog()
+        sendThatMayQuit(command, file: file, line: line)
+        if hasQuit, let unanswered {
+            XCTFail("The app quit with \(unanswered) that nobody answered", file: file, line: line)
+        }
+        isQuitAwaitingAnswer = !hasQuit && isRunning && findUnansweredDialog() != nil
+    }
+
+    /// An app that ends cleanly while it answers has quit. Any other way for the app to end stays a failure.
+    private func sendThatMayQuit(_ command: DriverCommand, file: StaticString, line: UInt) {
         // The app ends while it answers, so there may be no reply.
         let reply = Result { try pipe.exchange(command, timeoutSeconds: 20) }
         switch process.waitForExit(seconds: Self.quitWaitSeconds) {
@@ -102,6 +120,19 @@ final class HiddenCopy {
         }
     }
 
+    /// The alert or save panel that still waits for an answer, in words, from a look at the tree.
+    private func findUnansweredDialog() -> String? {
+        let nodes = tree(withMenuBar: false)
+        if nodes.contains(where: { $0.identifier == "save-panel" }) { return "a save panel" }
+        // An alert is listed as the sheet or dialog that its window is.
+        guard let alert = nodes.indices.first(where: {
+            [.sheet, .dialog].contains(nodes[$0].type) && nodes[$0].label == "alert"
+        }) else { return nil }
+        let texts = descendants(nodes, of: alert).map { nodes[$0] }.filter { $0.type == .staticText }
+        let message = texts.map { $0.value.isEmpty ? $0.label : $0.value }.first { !$0.isEmpty } ?? ""
+        return "an alert (\(message.debugDescription))"
+    }
+
     static func isQuitShortcut(_ name: String, _ modifiers: XCUIElement.KeyModifierFlags) -> Bool {
         name == "q" && modifiers == .command
     }
@@ -114,7 +145,6 @@ final class HiddenCopy {
     func tree(withMenuBar: Bool) -> [HiddenElementNode] {
         if hasQuit { return [] }
         guard let response = send(macui("tree", ["--max-depth", "50"])) else { return [] }
-        openAlert = response.openAlert
         if let problem = findTreeProblem(response) {
             XCTFail(problem)
             return []
@@ -205,7 +235,7 @@ final class HiddenCopy {
         let point = Point(x: screenPoint.x - canvasOrigin.x, y: screenPoint.y - canvasOrigin.y)
         openBarMenu = nil
         menuOpener = nil
-        act(.click(at: .windowPoint(point: point), button: .left, count: 1, modifiers: []), file: file, line: line)
+        actOnControl(.click(at: .windowPoint(point: point), button: .left, count: 1, modifiers: []), file: file, line: line)
     }
 
     func click(_ node: HiddenElementNode, button: MouseButton = .left, file: StaticString, line: UInt) {
@@ -226,7 +256,9 @@ final class HiddenCopy {
         guard let element = node.reference else { return XCTFail("Cannot click \(node.description)", file: file, line: line) }
         openBarMenu = nil
         if node.type != .menuItem { menuOpener = node }
-        guard let response = send(.clickElement(element: element, button: button), file: file, line: line) else { return }
+        let click = DriverCommand.clickElement(element: element, button: button)
+        if isQuitAwaitingAnswer { return actOnControl(click, file: file, line: line) }
+        guard let response = send(click, file: file, line: line) else { return }
         if response.exitCode != 0 { XCTFail("click \(node.description): \(response.message ?? "")", file: file, line: line) }
     }
 
@@ -274,10 +306,6 @@ final class HiddenCopy {
         // "+" is Shift with the "=" key.
         let name = character == "+" ? "equal" : keyNamesByCharacter[character] ?? character
         let modifiers = character == "+" ? modifiers.union(.shift) : modifiers
-        let holdsFunction = modifiers.contains(.function)
-        if holdsFunction, name != "f" || modifiers != .function {
-            return HiddenTestRun.failUnsupported("the Function key, except in fn-F", file: file, line: line)
-        }
         // The menu bar's menu is open only here, so Escape closes it without reaching the app.
         if openBarMenu != nil {
             if name == "escape" { return openBarMenu = nil }
@@ -286,10 +314,11 @@ final class HiddenCopy {
             }
         }
         openBarMenu = nil
-        let held = modifiers.names + (holdsFunction ? ["fn"] : [])
+        // The copy refuses the shortcuts with the Function key that it cannot send.
+        let held = modifiers.names + (modifiers.contains(.function) ? ["fn"] : [])
         let press = macui("key", ["--key", name] + held.flatMap { ["--modifier", $0] })
         if Self.isQuitShortcut(name, modifiers) { return quit(press, file: file, line: line) }
-        act(press, file: file, line: line)
+        actOnControl(press, file: file, line: line)
     }
 
     /// The layer's open menu bar menu is not open in the app, so only a shortcut does there what it would do.
@@ -329,13 +358,7 @@ final class HiddenCopy {
         if process.findExit() == nil {
             // A last look, which fails for a dialog that the app asked for since the test's last one. It answers
             // also when no window is left, which a picture does not.
-            let nodes = tree(withMenuBar: false)
-            if let openAlert {
-                XCTFail("The test ended with an alert that nobody answered: \(openAlert.debugDescription)")
-            }
-            if nodes.contains(where: { $0.identifier == "save-panel" }) {
-                XCTFail("The test ended with a save panel that nobody answered")
-            }
+            if let unanswered = findUnansweredDialog() { XCTFail("The test ended with \(unanswered) that nobody answered") }
             if let png = picture() {
                 try? png.write(to: HiddenTestRun.folder.appending(path: HiddenTestReport.pictureFileName))
             }
