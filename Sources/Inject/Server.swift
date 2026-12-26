@@ -15,7 +15,7 @@ enum Harness {
         } while Date() < until
     }
     /// The SQLite files this process holds open, and whether each is under its own temporary folder.
-    static func openDatabases() -> [(path: String, isTemporary: Bool)] {
+    static func openDatabases() -> [OpenDatabase] {
         func resolved(_ path: String) -> String {
             var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
             return realpath(path, &buffer) == nil ? path : String(cString: buffer)
@@ -29,11 +29,12 @@ enum Harness {
             let isDatabase = [".sqlite", ".store", ".db"].contains { path.hasSuffix($0) }
             if isDatabase { paths.insert(path) }
         }
-        return paths.sorted().map { ($0, $0.hasPrefix(temporary)) }
+        return paths.sorted().map { OpenDatabase(path: $0, isTemporary: $0.hasPrefix(temporary)) }
     }
 
-    /// What this copy wrote under its own preferences suite goes with it.
-    static func removeCleanStorePreferences() {
+    /// What this copy wrote under its own preferences suite goes with it. Callable off the main thread, which
+    /// may hang while the copy has to end.
+    nonisolated static func removeCleanStorePreferences() {
         UserDefaults.standard.removePersistentDomain(forName: "com.carrelwriter.clean-store-harness\(getpid())")
     }
 
@@ -82,7 +83,7 @@ final class Server {
                 CFRunLoopWakeUp(CFRunLoopGetMain())
                 done.wait()
             }
-            DispatchQueue.main.sync { Harness.removeCleanStorePreferences() }
+            Harness.removeCleanStorePreferences()
             exit(0)
         }
     }
@@ -153,19 +154,24 @@ final class Server {
 
     func post(_ event: NSEvent) { NSApp.postEvent(event, atStart: false) }
 
-    func key(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags) {
-        makeKeyEvents(characters, code: code, modifiers: modifiers).forEach(post)
+    /// Types a character of a text. It is written into its event, so a pending dead key does not change it: the
+    /// app finishes the accent and then takes the character.
+    func type(_ characters: String, code: UInt16) {
+        makeKeyEvents(characters, code: code, modifiers: [], composesWithDeadKey: false).forEach(post)
     }
 
-    /// The key's down and up events, or none when no window could get them.
-    func makeKeyEvents(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags) -> [NSEvent] {
+    /// The key's down and up events, or none when no window could get them. With `composesWithDeadKey`, a key
+    /// pressed while a dead key's accent is pending composes with it.
+    func makeKeyEvents(
+        _ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags, composesWithDeadKey: Bool
+    ) -> [NSEvent] {
         // A menu's shortcut works with no window open; other keys need one to go to.
         let isCommandChord = modifiers.contains(.command)
         let window = keyWindow
         // With option too the keyboard layout decides what the key gives: a symbol, or a dead key. The key after a
         // dead key composes with it only when its event is made the same way.
         let isFromLayout = isCommandChord || modifiers.contains(.option)
-            || (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+            || composesWithDeadKey && (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
         guard isCommandChord || window != nil else { return [] }
         return [NSEvent.EventType.keyDown, .keyUp].compactMap { type in
             isFromLayout

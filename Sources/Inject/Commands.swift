@@ -9,6 +9,7 @@ enum Commands {
     static var lastPoint: NSPoint?
     static var server: Server { .shared }
     private static let windowWaitSeconds: TimeInterval = 20
+    private static let databaseWaitSeconds: TimeInterval = 3
 
     static func run(_ line: String, _ done: @escaping () -> Void) {
         let request: LiveRequest
@@ -52,14 +53,11 @@ enum Commands {
             server.after(0.05, tick)
         }
         func ok() -> DriverResponse { DriverResponse(id: request.id, window: canvasFrame) }
-        /// The answer to `hello`. A copy with a database outside its own temporary folder is refused: it may hold
-        /// data that is not a test's.
+        /// The answer to `hello`.
         func describeStartedCopy() -> DriverResponse {
             let databases = Harness.openDatabases()
-            if let outside = databases.first(where: { !$0.isTemporary }) {
-                return DriverResponse(
-                    id: request.id, exitCode: 70,
-                    message: "The app opened a database outside its temporary folder: \(outside.path)")
+            if let problem = OpenDatabase.findProblem(databases) {
+                return DriverResponse(id: request.id, exitCode: 70, message: problem)
             }
             var response = ok()
             response.openDatabases = databases.map(\.path)
@@ -73,7 +71,7 @@ enum Commands {
                         return answer(DriverResponse(id: request.id, exitCode: 70, message: "The app opened no window"))
                     }
                     Harness.switchOnAccessibility()
-                    server.after(0.3) { answerWhenQuiet(describeStartedCopy) }
+                    server.after(0.3) { waitForOpenDatabase { answerWhenQuiet(describeStartedCopy) } }
                 }
             case .quit:
                 answer(ok())
@@ -186,6 +184,16 @@ enum Commands {
             let shown = server.visible.contains { $0.styleMask.contains(.titled) }
             if shown, NSApp.keyWindow != nil || Date() > end { return done(true) }
             if Date() > end { return done(false) }
+            server.after(0.05, poll)
+        }
+        poll()
+    }
+
+    /// The store can open a moment after the window, so its file is waited for before it is looked at.
+    private static func waitForOpenDatabase(_ done: @escaping () -> Void) {
+        let end = Date(timeIntervalSinceNow: databaseWaitSeconds)
+        func poll() {
+            guard Harness.openDatabases().isEmpty, Date() < end else { return done() }
             server.after(0.05, poll)
         }
         poll()
@@ -338,7 +346,7 @@ enum Commands {
             // Several keys for each turn of the run loop: the app then lays out and counts once for all of them.
             for character in characters.prefix(keysPerTurn) {
                 let code: UInt16 = character == "\n" ? 36 : character == "\t" ? 48 : 0
-                server.key(character == "\n" ? "\r" : String(character), code: code, modifiers: [])
+                server.type(character == "\n" ? "\r" : String(character), code: code)
             }
             characters.removeFirst(min(keysPerTurn, characters.count))
             server.after(0.005, next)
@@ -380,7 +388,8 @@ enum Commands {
             // A real key equivalent validates the menu first; a background app's menus can be stale.
             for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] { server.refresh(menu) }
         }
-        let events = server.makeKeyEvents(characters, code: key.macKeyCode, modifiers: flags)
+        let events = server.makeKeyEvents(
+            characters, code: key.macKeyCode, modifiers: flags, composesWithDeadKey: true)
         // The keyboard layout gives a shortcut's event its characters, which need not be the ones named here.
         if let event = events.first { try checkStaysInApp(event.charactersIgnoringModifiers ?? "", flags) }
         events.forEach(server.post)
