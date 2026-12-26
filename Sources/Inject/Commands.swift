@@ -120,13 +120,18 @@ enum Commands {
         try checkIsEnabled(element.object)
         if let window = element.window { server.reveal(element.object, in: window) }
         if elements.standInSegments.contains(ObjectIdentifier(element.object)) {
+            if let window = element.window { makeKey(window) }
             return try pressThroughAccessibility(element.object, query)
         }
         let frame = server.frame(of: element.object)
         guard frame.width > 0, frame.height > 0 else {
             throw MacUIError.invalidInput("The element with \(query.description) has no place on screen")
         }
-        try press(at: NSPoint(x: frame.midX, y: frame.midY))
+        let centre = NSPoint(x: frame.midX, y: frame.midY)
+        guard VirtualMouse.topWindow(at: centre) === element.window else {
+            throw MacUIError.invalidInput("The element with \(query.description) is covered by another window or is off screen")
+        }
+        try press(at: centre)
     }
 
     private static func press(at point: NSPoint) throws {
