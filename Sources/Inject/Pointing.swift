@@ -21,6 +21,16 @@ extension Commands {
         }
         VirtualMouse.move(to: point)
         lastPoint = point
+        tellHostingView(at: point)
+    }
+
+    /// SwiftUI shows its hover effects only when the hosting view under the pointer is told directly: the events
+    /// that `VirtualMouse.move` makes for its tracking area do not reach them.
+    private static func tellHostingView(at point: NSPoint) {
+        guard let window = VirtualMouse.topWindow(at: point), let root = window.contentView?.superview else { return }
+        var view = root.hitTest(window.convertPoint(fromScreen: point))
+        while let here = view, !String(describing: Swift.type(of: here)).contains("HostingView") { view = here.superview }
+        view?.mouseMoved(with: VirtualMouse.event(.mouseMoved, point, window))
     }
 
     private static func screenPoint(of windowPoint: Point) -> NSPoint {
