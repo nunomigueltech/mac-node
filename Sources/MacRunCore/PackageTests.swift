@@ -14,7 +14,9 @@ extension JobExecution {
 
         let slot = try acquireLock(Resource.packageSlots.map { locks.lock(for: $0) })
         defer { slot.release() }
-        // Runs before the slot is released.
+        claimTemporaryFolder(slot.lock == locks.lock(for: .packageSlot1) ? .packageSlot1 : .packageSlot2)
+        defer { releaseTemporaryFolder() }
+        // Runs before the folder is emptied and the slot is released.
         defer { stopLeftoverPackageTests(in: scratchDirectory) }
         return try runBuiltPackageTests(in: packageDirectory, scratchDirectory: scratchDirectory)
     }

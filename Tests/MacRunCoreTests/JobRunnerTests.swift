@@ -1374,13 +1374,37 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
         #expect(try harness.log(of: id).contains("[mac-run] Took package-slot-2 at "))
     }
 
-    @Test func aPackageRunBuildsWithTheBuildFolderAndTestsWithoutOne() throws {
+    @Test(arguments: [(Resource.packageSlot1, "mn-p"), (.packageSlot2, "mn-q")])
+    func aPackageTestRunUsesTheFolderOfItsSlot(freeSlot: Resource, folderName: String) throws {
         let harness = try makePackageHarness(xunit: passingXunit)
         defer { try? FileManager.default.removeItem(at: harness.root) }
+        let takenSlot = try #require(Resource.packageSlots.first { $0 != freeSlot })
+        let holder = LockHolder(jobID: "20250101-000000-aaaaaa", client: .ci, since: Date())
+        let heldLock = try #require(try LockAcquisition.tryAcquire(harness.locks.lock(for: takenSlot), holder: holder))
+        defer { heldLock.release() }
+
+        _ = harness.runner.run(try harness.submit(action: .test, kind: .package) { $0.lockWaitSeconds = 1 })
+
+        #expect(harness.tools.calls(startingWith: "swift").map { $0.environment["DIRHELPER_USER_DIR_SUFFIX"] }
+            == ["mn-b", folderName])
+    }
+
+    @Test func thePackageTestFolderIsEmptiedBeforeAndAfterTheRun() throws {
+        let duringTestRun = DeferredAction()
+        let harness = try makePackageHarness(duringTestRun: duringTestRun, xunit: passingXunit)
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let folder = harness.paths.userTemporaryDirectory.appending(path: "mn-p")
+        try FileManager.default.createDirectory(at: folder.appending(path: "leftover"), withIntermediateDirectories: true)
+        let observations = Observations()
+        duringTestRun.action = {
+            observations.note("left over: \(FileManager.default.fileExists(atPath: folder.appending(path: "leftover").path))")
+            try? Data().write(to: folder.appending(path: "written-by-tests"))
+        }
 
         _ = harness.runner.run(try harness.submit(action: .test, kind: .package))
 
-        #expect(harness.tools.calls(startingWith: "swift").map(\.environment) == [TemporaryFolder.build.environment, [:]])
+        #expect(observations.facts == ["left over: false"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [".trash"])
     }
 
     @Test func packageThatDoesNotBuildIsABuildFailureAndNoTestRuns() throws {

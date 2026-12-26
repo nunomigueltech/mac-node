@@ -523,7 +523,7 @@ All of gc's deletion, and the `DerivedData` deletion of a job submitted with `--
 
 The stage root has its own instance of the routine with the same walk, rename and emptying; only its protected names differ: `.trash` is off limits and no folder is protected, because its entries are the workspace folders themselves. The owner approved this exception outside `/Volumes/Build`: a UI test runner built on the external volume asks macOS for access to a removable volume and hangs until someone answers, so macOS UI test products run from a copy on the internal disk (see The test stage), and that copy has to be pruned there. A real run empties the stage root's `.trash` at the same times as the mac-test one.
 
-The other places outside `/Volumes/Build` where `mac-run` deletes, also approved by the owner, are the two temp folders of its own tools and the folders of old test files (see [Temporary files](#temporary-files) for both). There the routine is confined to the one folder being cleaned: its trash is a `.trash` inside that folder, which stays, empty. It is never rooted at the home folder, whose `.trash` would be the user's own `~/.Trash`.
+The other places outside `/Volumes/Build` where `mac-run` deletes, also approved by the owner, are the four temp folders of its own tools and the folders of old test files (see [Temporary files](#temporary-files) for both). There the routine is confined to the one folder being cleaned: its trash is a `.trash` inside that folder, which stays, empty. It is never rooted at the home folder, whose `.trash` would be the user's own `~/.Trash`.
 
 The weekly reports measure sizes with the same no-follow walk, from builder's home.
 
@@ -784,7 +784,7 @@ The session's state records the app's path, bundle identifier, executable and, o
     requests.fifo  replies.jsonl  harness.log  proof-*   (live sessions)
   .trash/        (gc and eviction move what they delete here, then empty it)
 <builder's temp folder>/              (see Temporary files)
-  mn-b/  mn-d/
+  mn-b/  mn-d/  mn-p/  mn-q/
 ```
 
 All files are written atomically as JSON with sorted keys and ISO 8601 dates. Clients should read through `mac-run`, not these files.
@@ -918,9 +918,10 @@ Test runs must not fill the internal disk, whatever the tests name their files.
 
 - **Temp folders.** A process with `DIRHELPER_USER_DIR_SUFFIX=<name>` in its environment gets `<builder's temp folder>/<name>/` as its user temp folder (and `<cache folder>/<name>/` as its cache folder); `TMPDIR` does not do that. `mac-run` uses one fixed name per exclusive resource, so two running jobs never share one. The names are short because a socket at `<temp folder>/<UUID>.sock` must fit in the 104 bytes of a Unix socket path:
   - `mn-b` for the tools run under the `build` lock (`build`, `build-for-testing`, `swift build --build-tests`);
-  - `mn-d` for macOS test runs and XCTest driver sessions, which hold `mac-desktop`.
+  - `mn-d` for macOS test runs and XCTest driver sessions, which hold `mac-desktop`;
+  - `mn-p` and `mn-q` for the package test run (`swift test --skip-build`) that holds `package-slot-1` or `package-slot-2`.
 
-  The tools also get `TEST_RUNNER_DIRHELPER_USER_DIR_SUFFIX`, which `xcodebuild` hands on to the test processes, and macOS UI runs add the variable to `UITargetAppEnvironmentVariables` in the staged `.xctestrun`, because the app under test does not inherit the environment. iOS simulator tests get nothing, and neither does the package test run (`swift test --skip-build`): its temporary files go to builder's temp folder itself, and `mac-run` does not delete them. The app of a UI session is launched without it.
+  The tools also get `TEST_RUNNER_DIRHELPER_USER_DIR_SUFFIX`, which `xcodebuild` hands on to the test processes, and macOS UI runs add the variable to `UITargetAppEnvironmentVariables` in the staged `.xctestrun`, because the app under test does not inherit the environment. iOS simulator tests get nothing. The app of a UI session is launched without it.
 - **Emptying.** While the lock is held, the folder's contents are deleted before and after the job or session, through [the confined delete routine](#the-confined-delete-routine). A failure is logged and does not change the outcome. macOS does not let builder remove such a folder itself, so the names are reused. The suffixed cache folder is left alone: it is a reusable cache. Nothing is deleted directly in builder's temp folder, which holds live files of macOS services and runner sockets.
 - **Derived data.** Every `test-without-building` passes `-derivedDataPath`, without which each run adds a folder to `~/Library/Developer/Xcode/DerivedData`. macOS UI runs use `DerivedData/` in the job's stage (the build volume would raise a privacy prompt), which the next staging deletes and stage eviction covers. Other test runs use the workspace's `DerivedData`, and the XCTest driver `driver/DerivedData` in the session's internal folder.
 - **Limits.** Apple does not document the variable; if a macOS release stops honouring it, files pile up in the temp folder again and `doctor`'s `internal-disk` check is the backstop. Sandboxed processes ignore it: see Old test files.
