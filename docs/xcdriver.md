@@ -73,7 +73,7 @@ Before every command the driver checks that the process with the pid in the requ
 Before a click (`click`, `press`, `scroll`, each drag of `resize`, and both ends of a `drag`) it checks the screen point:
 
 - The app must have a window on screen: otherwise 77 `<bundle id> has no window on screen`.
-- The first normal window under the point must be the app's: otherwise 77 `Point (x, y) lands on Finder's window, not on a window of <app>`. This is the window part of `macui`'s point check (`TargetGuard`, read from the window list). There is no counterpart of `macui`'s accessibility hit test.
+- The first normal, visible (alpha above 0) window under the point must be the app's (a live app's windows are on the window list but invisible and take no clicks): otherwise 77 `Point (x, y) lands on Finder's window, not on a window of <app>`. This is the window part of `macui`'s point check (`TargetGuard`, read from the window list). There is no counterpart of `macui`'s accessibility hit test.
 - No notification banner may be over the point: otherwise 77 `Point (x, y) is under a notification banner`. Banners are not windows of their own, so their frames come from the accessibility snapshot of Notification Center (`NotificationOverlay`). When that snapshot cannot be read the point is refused.
 
 A refusal never clicks. The checks come in `macui`'s order: input, identity, the window part of the point check, the action.

@@ -169,7 +169,7 @@ struct DriverCommandRunner {
     /// The point lies on the app's window, with no window of another app in front of it, and under no banner.
     private func checkScreenPoint(_ screenPoint: Point) throws {
         let windows = ScreenListing.onScreenWindows()
-        try TargetGuard.checkPoint(screenPoint, windows: windows, expected: expected)
+        try TargetGuard.checkPoint(screenPoint, windows: windows.filter(\.isVisible), expected: expected)
         try NotificationOverlay.checkPoint(screenPoint, bannerFrames: try bannerFrames(windows: windows))
     }
 
