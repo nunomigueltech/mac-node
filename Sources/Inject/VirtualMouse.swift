@@ -191,20 +191,22 @@ enum VirtualMouse {
 
     // MARK: moving
 
-    /// Told when a dialog opens during a glide: the glide then holds its request until a later one answers the dialog.
-    static var onDialogDuringGlide: () -> Void = {}
+    /// Told at once when a dialog opens during a glide, with the request's error: the glide returns only after a later
+    /// request has answered the dialog.
+    static var onDialogDuringGlide: (MacUIError) -> Void = { _ in }
 
-    /// Glides the pointer to a screen point in a few steps. Throws where a dialog opened meanwhile: what the pointer
-    /// glided there for is then not done.
+    /// Glides the pointer to a screen point in a few steps. Throws where a dialog opened meanwhile, so that what the
+    /// pointer glided there for is not done.
     static func move(to target: NSPoint) throws {
         let dialogBefore = NSApp.modalWindow
-        var hasOpenedDialog = false
+        var interruption: MacUIError?
         let watch = Timer(timeInterval: 0.05, repeats: true) { timer in
             MainActor.assumeIsolated {
                 guard let dialog = NSApp.modalWindow, dialog !== dialogBefore else { return }
-                hasOpenedDialog = true
+                let error = makeInterruptionError(by: dialog)
+                interruption = error
                 timer.invalidate()
-                onDialogDuringGlide()
+                onDialogDuringGlide(error)
             }
         }
         RunLoop.main.add(watch, forMode: .common)
@@ -221,7 +223,17 @@ enum VirtualMouse {
             Harness.pump(0.016)
         }
         Harness.pump(0.15)
-        if hasOpenedDialog { throw MacUIError.invalidInput("A dialog opened while the pointer moved") }
+        if let interruption { throw interruption }
+    }
+
+    private static func makeInterruptionError(by dialog: NSWindow) -> MacUIError {
+        // An alert's window has no title; its message is the first text in it.
+        func texts(_ view: NSView) -> [String] {
+            (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap(texts)
+        }
+        let name = dialog.title.isEmpty ? dialog.contentView.map(texts)?.first { !$0.isEmpty } : dialog.title
+        let named = name.map { " (\($0.debugDescription))" } ?? ""
+        return .invalidInput("A dialog\(named) opened while the pointer moved; nothing was clicked or moved")
     }
 }
 

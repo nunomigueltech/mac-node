@@ -21,7 +21,7 @@ enum Commands {
         }
         var isAnswered = false
         func answer(_ response: DriverResponse) {
-            // A glide that a dialog interrupted goes on once the dialog is answered; its request has its reply by then.
+            // A glide that a dialog interrupted ends once the dialog is answered, after its request has had its reply.
             guard !isAnswered else { return }
             isAnswered = true
             VirtualMouse.modifiers = []
@@ -61,7 +61,7 @@ enum Commands {
             if let error { return answer(DriverResponse(id: request.id, error: error)) }
             answerWhenQuiet(ok)
         }
-        VirtualMouse.onDialogDuringGlide = { answerWhenQuiet(ok) }
+        VirtualMouse.onDialogDuringGlide = { answer(DriverResponse(id: request.id, error: $0)) }
         do {
             switch request.command {
             case .hello:
