@@ -346,7 +346,15 @@ Acts on the app of an active session. Every call, in this order:
 4. Runs the action; then, for every action marked below, takes a screenshot.
 5. Prints one JSON object.
 
-A [live session](#live-sessions) takes only `screenshot`, `tree`, `tap`, `type`, `key`, `wait-for` and `menu-select`; every other action is 65 `<action> is not supported in a live session; end the session and start a new one`.
+A [live session](#live-sessions) takes only `screenshot`, `tree`, `tap`, `type`, `key`, `wait-for`, `menu-select`, `hover` and `menu-list`; every other action is 65 `<action> is not supported in a live session; end the session and start a new one`.
+
+Three things work in live sessions only. A `mac` or `ios` session answers 65 (`hover is for live sessions only`, `tap --button right and --count 2 are for live sessions only`):
+
+| Action | Options | What it does | Screenshot |
+| --- | --- | --- | --- |
+| `tap` | `[--button left\|right] [--count 1\|2]` with a target | Right-click, double-click. Without them `tap` is unchanged | yes |
+| `hover` | a target | Moves the copy's pointer there and leaves it, so that hover effects show | yes |
+| `menu-list` | `[--item A]...` (up to 6) | `menu`: the items of that menu bar menu; without `--item` the open menu's (context menu, pull-down or pop-up list), or the menu bar's titles when none is open. Each item: `title`, `enabled`, `checked`, `shortcut` (only when it has one), `has_submenu`, `available` | no |
 
 The macOS column below describes both drivers where they agree; where they differ, see [What each action does under each driver](#what-each-action-does-under-each-driver).
 
@@ -656,10 +664,13 @@ A live session (`--target live`) drives a hidden copy of the macOS Debug app of 
 - **Data.** The copy starts with `--fixture=<name>`, or with `--clean-store` without `--fixture`, so it never opens the owner's library.
 - **Proofs at start.** Each start first launches the copy once to prove that the harness keeps this build invisible: windows of unknown classes are refused, and the app's own window is on screen but transparent. Once for each harness build, another launch proves that the harness ends a copy that shows a window (a 40x40 window flashes once); the marker is `<root>/live/watchdog-proven-<sha256 of the harness>`. A failed proof is `start_failed` and no copy starts.
 - **Pipe.** A `ui` call writes one JSON line to a FIFO that is the copy's standard input and reads the reply from the file that is its standard output. A copy that does not answer in 20 s, or has exited, is 70.
-- **Clicks.** A click moves the copy's own pointer and clicks what is at that point. It first makes the window at that point key, as the real app does, and the key window is the front one among windows of one level. A click on a disabled button, menu button, pop-up button, checkbox or radio button is 65 `"<name>" is disabled`. `tap` by id or label on an element that another window covers is 65, and nothing is clicked.
+- **Clicks.** A click moves the copy's own pointer and clicks what is at that point. It first makes the window at that point key, as the real app does. Windows are ordered, for clicks and for the picture alike, by the level of a window with its sheets and popovers, then the one that holds the key window, then a sheet or popover above its parent. A click on a disabled button, menu button, pop-up button, checkbox or radio button is 65 `"<name>" is disabled`. `tap` by id or label on an element that another window covers is 65, and nothing is clicked.
 - **Segments without a frame.** Some segmented controls show the accessibility tree stand-ins whose frames are false (SwiftUI `accessibilityRepresentation`, for example Carrel's view tabs): their segments are bunched and do not fill the group. `tree` gives each such segment **its group's frame**, not its own. `tap` by id or label presses that segment through its accessibility press action: the pointer does not move, and there is no hover or focus change. If the segment cannot be pressed this way, the call is 65. `tap` by x and y stays a pointer click.
 - **Keys.** `key` refuses `cmd` with `control` and `d` or `space` (77): they open a window of another process.
 - **End.** The keeper closes the pipe, which ends the copy (killed after 5 s), then does the usual teardown. When the copy ends by itself the session ends with `app_exited`. If the keeper dies the copy ends when its pipe closes, and the harness ends it after 2 hours and 5 minutes at the latest.
+- **Menus.** A right-click and a click on a pop-up or pull-down button open a menu that is never put on screen. The harness keeps it, draws a stand-in in the picture and lists it in `tree` and `menu-list`. `tap --label` on an item chooses it; `key --key escape` or a click elsewhere closes it. A submenu of an open menu shows in `tree`; choose its item by label. A confirmation that the app shows as an `NSAlert` sheet does not appear.
+- **Menu items of other processes.** Look Up, Translate, Search With Google, Share, Services, Writing Tools, Speech, AutoFill, dictation, the character viewer and Help are refused (77 `"<title>" is not available in a live session`) wherever the item is, and `menu-list` shows them with `available: false`. They are told by the item's action, never by its title.
+- **Right-click, double-click and hover.** They follow the rules of Clicks: a covered element is 65, a disabled button is 65. A segment without a frame of its own takes a single left click only (65 otherwise). Hover effects of SwiftUI views and of tracking areas show; tooltips never do.
 - **Not available.** Full screen, minimize, Hide Others and Show All would change the shared desktop: choosing one by `menu` or a click on its menu item is 77, and by key or window button it does nothing and the harness logs it.
 - **Other apps.** A copy opens no file, link or app, shows nothing in Finder and sends no notification: the calls answer "no" or an error, and the harness logs them.
 - **Crashes.** A copy that crashes ends with exit 91, so that macOS shows no crash dialog on the desktop. The app's own message is in the session's log. A stack overflow on another thread than the main one, and a kill by the kernel, are not covered: macOS can still report them.

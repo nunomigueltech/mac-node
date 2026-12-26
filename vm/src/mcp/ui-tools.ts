@@ -19,8 +19,9 @@ const screenshotNote = "Returns a fresh screenshot of the app.";
 const coordinateNote = "x and y are pixels of the latest screenshot.";
 const iosOnly = "iOS simulator sessions only.";
 const macOnly = "macOS sessions only.";
+const liveOnly = "Target live only.";
 const liveSessionNotes =
-  "Target live is a hidden copy of the macOS Debug app (Carrel Writer only) that does not use the Mac desktop, so up to 4 run at once, also while others use the desktop. Use it to look at your work or try an interaction without waiting in the desktop's line; use target mac for anything it cannot do. It starts with an empty store, or with the prepared data named by fixture. It supports only screenshot, ui_tree, tap, click, type_text, press_key (not cmd-control-d or cmd-control-space), wait_for and menu_select: no app_launch, app_reset, app_terminate, drag, scroll, window_resize, logs or iOS tools; to start the app again, end the session and start a new one. It ends with app_exited when the copy quits.";
+  "Target live is a hidden copy of the macOS Debug app (Carrel Writer only) that does not use the Mac desktop, so up to 4 run at once, also while others use the desktop. Use it to look at your work or try an interaction without waiting in the desktop's line; use target mac for anything it cannot do. It starts with an empty store, or with the prepared data named by fixture. It supports only screenshot, ui_tree, tap, click (also right-click and double-click), hover, menu_list, type_text, press_key (not cmd-control-d or cmd-control-space), wait_for and menu_select. A right-click and a click on a pop-up or pull-down button open a menu that is never put on screen: the picture shows a stand-in, menu_list lists it, click with an item's label chooses it and escape closes it. Items that another process serves (Look Up, Translate, Share, Writing Tools, Speech and the like) are refused. There is no app_launch, app_reset, app_terminate, drag, scroll, window_resize, logs or iOS tools; to start the app again, end the session and start a new one. It ends with app_exited when the copy quits.";
 
 const keyNames = [
   "return", "escape", "tab", "space", "delete", "forward-delete", "up", "down", "left", "right", "home", "end",
@@ -131,10 +132,26 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
     { max_bytes: z.number().int().min(1).max(262144).optional().describe("At most this many bytes; default 65536.") },
     ({ max_bytes: maxBytes }) => ({ action: "logs", options: { maxBytes } }));
 
-  const tapDescription = `Taps or clicks an element or point in the app. ${targetNote} ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`;
-  const toTap = (input: TargetInput): UiCall => ({ action: "tap", options: requireTarget(input, { isRequired: true }) });
-  addTool("tap", tapDescription, targetShape, toTap);
-  addTool("click", `Alias of tap. ${tapDescription}`, targetShape, toTap);
+  const tapDescription = `Taps or clicks an element or point in the app. ${targetNote} button right and count 2 (double-click) work with target live only. ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`;
+  const tapShape = {
+    ...targetShape,
+    button: z.enum(["left", "right"]).optional().describe(`${liveOnly} Mouse button; default left.`),
+    count: z.number().int().min(1).max(2).optional().describe(`${liveOnly} 2 double-clicks; default 1.`),
+  };
+  const toTap = ({ button, count, ...target }: TargetInput & Pick<UiOptions, "button" | "count">): UiCall => ({
+    action: "tap",
+    options: { ...requireTarget(target, { isRequired: true }), button, count },
+  });
+  addTool("tap", tapDescription, tapShape, toTap);
+  addTool("click", `Alias of tap. ${tapDescription}`, tapShape, toTap);
+
+  addTool("hover", `Moves the pointer onto an element or point and leaves it there, so that hover effects show. ${targetNote} ${liveOnly} ${screenshotNote} ${sessionRules}`,
+    targetShape,
+    (input) => ({ action: "hover", options: requireTarget(input, { isRequired: true }) }));
+
+  addTool("menu_list", `Lists menu items as JSON, without a screenshot: for each one title, enabled, checked, shortcut, has_submenu and available (false: a live session refuses it). With path, that menu of the menu bar, e.g. ["View"]; without it, the menu that is open now (context menu, pull-down or pop-up list), or the menu bar's titles when none is open. ${liveOnly} ${sessionRules}`,
+    { path: z.array(z.string().min(1)).max(6).optional().describe("Menu bar path, outermost first.") },
+    ({ path }) => ({ action: "menu-list", options: { items: path } }));
 
   addTool("type_text", `Types text into the focused field. One line only: use press_key with return for a new line. ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
     { text: z.string().min(1).describe("The text to type.") },

@@ -299,6 +299,7 @@ enum Commands {
                 guard item.submenu == nil else { throw MacUIError.invalidInput("\(title) is a submenu; name an item in it") }
                 guard item.isEnabled else { throw MacUIError.invalidInput("Menu item \(title.debugDescription) is disabled") }
                 try checkStaysHidden(item)
+                capturedMenu = nil
                 here.performActionForItem(at: index)
                 return
             }
