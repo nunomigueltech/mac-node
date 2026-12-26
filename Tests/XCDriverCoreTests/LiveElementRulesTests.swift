@@ -30,4 +30,9 @@ struct LiveElementRulesTests {
         #expect(!AccessibilityNode(role: "AXButton").isDisabledControl)
         #expect(!AccessibilityNode(role: "AXTextArea", enabled: false).isDisabledControl)
     }
+
+    @Test func aStandInSegmentIsClickedInItsEqualShareOfTheGroup() {
+        let group = Frame(x: 10, y: 20, width: 300, height: 30)
+        #expect(group.equalShare(at: 2, of: 3) == Frame(x: 210, y: 20, width: 100, height: 30))
+    }
 }

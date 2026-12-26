@@ -269,9 +269,9 @@ let otherProcessActions = [
     "_handleInsertFromCreditCardsCommand:", "startDictation:", "orderFrontCharacterPalette:", "showHelp:",
 ]
 
-nonisolated(unsafe) var capturedMenu: NSMenu? { didSet { highlightedMenuIndex = nil } }
-/// The item of the open menu that the arrow keys have moved to.
-nonisolated(unsafe) var highlightedMenuIndex: Int?
+nonisolated(unsafe) var capturedMenu: NSMenu? { didSet { highlightedMenuPath = [] } }
+/// The item of the open menu that the arrow keys have moved to, after the items whose submenus lead to it.
+nonisolated(unsafe) var highlightedMenuPath: [Int] = []
 
 /// Every way NSMenu has to put itself on screen hands the menu to the harness instead. Nothing is ever drawn.
 @MainActor
@@ -285,7 +285,13 @@ func interceptAllPopUps() {
             guard name.hasPrefix("popUp") || name.hasPrefix("_popUp") else { continue }
             // A class method gets the menu as its first argument; an instance method is the menu.
             let block: @convention(block) (AnyObject, AnyObject?) -> Int = { me, first in
-                MainActor.assumeIsolated { capturedMenu = (isClass ? first : me) as? NSMenu }
+                MainActor.assumeIsolated {
+                    capturedMenu = (isClass ? first : me) as? NSMenu
+                    // A menu asked to open with an item under the pointer starts highlighted there.
+                    if let item = first as? NSMenuItem, let index = capturedMenu?.items.firstIndex(of: item) {
+                        highlightedMenuPath = [index]
+                    }
+                }
                 return 0
             }
             method_setImplementation(list[index], imp_implementationWithBlock(block))

@@ -27,8 +27,8 @@ extension Commands {
     }
 
     static func hoverPoint(_ query: ElementQuery, reveals: Bool = true) throws -> NSPoint {
-        let (element, _, isStandIn) = try findElement(query)
-        if isStandIn { throw makeStandInError(query) }
+        let (element, _, standIn) = try findElement(query)
+        if standIn != nil { throw makeStandInError(query) }
         return try centre(of: element, standInFrame: nil, query, reveals: reveals)
     }
 

@@ -26,3 +26,11 @@ extension AccessibilityNode {
         return right - left < frame.width * Self.filledShare
     }
 }
+
+extension Frame {
+    /// Where the segment at `index` of `count` equal ones is drawn inside this frame of their group.
+    public func equalShare(at index: Int, of count: Int) -> Frame {
+        let share = width / Double(count)
+        return Frame(x: x + share * Double(index), y: y, width: share, height: height)
+    }
+}

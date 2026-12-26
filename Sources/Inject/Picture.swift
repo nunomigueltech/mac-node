@@ -63,9 +63,13 @@ enum Picture {
     /// A stand-in for a menu that was never put on screen. It says so in its first row.
     private static func draw(_ menu: NSMenu, in size: NSSize) {
         var rows = ["(menu, drawn by the harness)"]
+        // The submenu that the arrow keys are in is drawn in place of its parents.
+        var menu = menu
+        for index in highlightedMenuPath.dropLast() { menu = menu.items[index].submenu ?? menu }
+        let highlighted = highlightedMenuPath.last.map { menu.items[$0] }
         for item in menu.items where !item.isHidden {
             if item.isSeparatorItem { rows.append("  ────"); continue }
-            rows.append((item.state == .on ? "✓ " : "  ") + item.title + (item.submenu != nil ? " ▸" : "") + (item.isEnabled ? "" : " (disabled)"))
+            rows.append((item === highlighted ? "▶ " : "") + (item.state == .on ? "✓ " : "  ") + item.title + (item.submenu != nil ? " ▸" : "") + (item.isEnabled ? "" : " (disabled)"))
         }
         let height = CGFloat(rows.count) * 20 + 10
         let anchor = Commands.lastPoint.map { NSPoint(x: $0.x - canvas.minX, y: $0.y - canvas.minY) } ?? NSPoint(x: 40, y: size.height - 40)
