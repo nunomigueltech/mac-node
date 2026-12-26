@@ -150,6 +150,7 @@ extension JobExecution {
         // What simulator apps and runners write is in their simulator copy, which is deleted after the run.
         if request.platform == .macos { claimTemporaryFolder(.desktop) }
         defer { releaseTemporaryFolder() }
+        if request.platform == .macos { stopOversizedTestDaemon() }
         // Runs after the processes left in the stage are stopped, below, and before the desktop is released.
         defer { if isMacUITestRun(kind) { TestFileFolders(paths: paths, now: now).deleteOldEntries(log: log) } }
         try setState(.testing, "Running \(kind.rawValue) tests")
@@ -165,8 +166,20 @@ extension JobExecution {
             ? stageDirectory.appending(path: "DerivedData", directoryHint: .isDirectory) : layout.derivedDataDirectory
         let destination = try chooseDestination(holding: testLock)
         defer { destination.simulatorCopy.map(simulatorPool.checkIn) }
-        let enumeratedTests = enumerateTests(
-            in: xctestrun, destination: destination, derivedDataDirectory: derivedDataDirectory)
+        func makeTestRunGuard() -> TestMemoryGuard {
+            var testDirectories = [layout.derivedDataDirectory]
+            if isMacUITestRun(kind) { testDirectories.append(stageDirectory) }
+            if let copy = destination.simulatorCopy {
+                testDirectories.append(simulatorPool.appContainersDirectory(of: copy))
+            }
+            return makeTestMemoryGuard(
+                watching: testDirectories, simulatorUDID: destination.simulatorCopy?.udid,
+                isWatchingTestDaemon: request.platform == .macos)
+        }
+
+        let enumeratedTests = try enumerateTests(
+            in: xctestrun, destination: destination, derivedDataDirectory: derivedDataDirectory,
+            memoryGuard: makeTestRunGuard())
         let skipTesting = findPerformanceTests(among: enumeratedTests)
         let expectedTestCount = enumeratedTests.map {
             TestPlanning.expectedTestCount(among: $0, onlyTesting: onlyTesting, skipTesting: skipTesting)
@@ -185,7 +198,9 @@ extension JobExecution {
                 testTimeoutSeconds: kind.includesUITests
                     ? request.testTimeoutSeconds ?? XcodebuildInvocation.defaultTestTimeoutSeconds : nil
             )
-            let exitStatus = try runLogged(XcodebuildInvocation.xcodebuildPath, arguments, in: project.directory)
+            let exitStatus = try runLogged(
+                XcodebuildInvocation.xcodebuildPath, arguments, in: project.directory,
+                memoryGuard: makeTestRunGuard())
             return readTestRun(exitStatus: exitStatus, resultBundle: resultBundle, attachmentsName: pass.attachmentsDirectoryName)
         }
 
@@ -257,6 +272,9 @@ extension JobExecution {
             retryRun = try rerun(testsToRetry)
         } catch let interruption as JobInterruption {
             throw interruption
+        } catch let verdict as JobVerdict {
+            // Over the memory limit, which ends the job; the first run's results are still its results.
+            throw JobVerdict(outcome: verdict.outcome, message: verdict.message, summary: makeSummary(of: firstRun))
         } catch {
             log("The re-run failed: \(describeForUser(error))")
             log(ScreenLookupRetry.unreadLogLine(retriedCount: testsToRetry.count))
@@ -345,17 +363,25 @@ extension JobExecution {
         }
     }
 
-    /// The tests the xctestrun lists, or nil when the enumeration fails.
+    /// The tests the xctestrun lists, or nil when the enumeration fails. Listing loads the test bundles, so it
+    /// runs under the memory limit too, which ends the job.
     private func enumerateTests(
-        in xctestrun: URL, destination: TestDestination, derivedDataDirectory: URL
-    ) -> [String]? {
+        in xctestrun: URL, destination: TestDestination, derivedDataDirectory: URL, memoryGuard: TestMemoryGuard
+    ) throws -> [String]? {
         let enumerationFile = resultsDirectory.appending(path: "tests.json")
+        let outputFile = resultsDirectory.appending(path: "enumeration.log")
+        let exitStatus = try runLogged(
+            XcodebuildInvocation.xcodebuildPath,
+            XcodebuildInvocation.enumerateTests(
+                xctestrun: xctestrun, destination: destination.argument,
+                derivedDataDirectory: derivedDataDirectory, outputFile: enumerationFile),
+            in: nil, memoryGuard: memoryGuard, outputFile: outputFile)
         return attempt("enumerate tests") {
-            _ = try captureOutput(
-                XcodebuildInvocation.xcodebuildPath,
-                XcodebuildInvocation.enumerateTests(
-                    xctestrun: xctestrun, destination: destination.argument,
-                    derivedDataDirectory: derivedDataDirectory, outputFile: enumerationFile))
+            guard exitStatus == 0 else {
+                throw JobRunnerError.toolFailed(
+                    command: "xcodebuild -enumerate-tests", exitStatus: exitStatus,
+                    standardError: "see \(outputFile.lastPathComponent) in the results folder")
+            }
             return try TestPlanning.testIdentifiers(fromEnumeration: Data(contentsOf: enumerationFile))
         }
     }

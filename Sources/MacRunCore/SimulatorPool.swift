@@ -219,6 +219,11 @@ struct SimulatorPool {
         return copy
     }
 
+    /// Where the apps and test runners installed on `copy` run from.
+    func appContainersDirectory(of copy: PooledSimulator) -> URL {
+        configuration.deviceSetDirectory.appending(path: "\(copy.udid)/data/Containers", directoryHint: .isDirectory)
+    }
+
     /// Never throws: a copy that cannot be removed is left for the next sweep.
     func checkIn(_ copy: PooledSimulator) {
         guard PoolCopyName.parse(copy.name) != nil else {

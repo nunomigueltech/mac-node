@@ -554,7 +554,7 @@ struct SessionKeeperTests {
     @Test func endsAsStartFailedWithoutLaunchingWhileASystemDialogIsOnScreen() throws {
         let environment = try SessionTestEnvironment()
         let id = try environment.createSession(target: .mac)
-        environment.desktop.setSystemDialogs([Frame(x: 100, y: 200, width: 400, height: 300)])
+        environment.desktop.setSystemDialogs([makePrivacyDialog()])
 
         _ = environment.makeKeeper().run(id)
 

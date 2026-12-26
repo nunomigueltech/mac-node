@@ -771,7 +771,7 @@ enum DoctorEvaluation {
         ]
     }
 
-    static func evaluateDesktop(apps: [DesktopApp], systemDialogs: [Frame]) -> [DoctorProblem] {
+    static func evaluateDesktop(apps: [DesktopApp], systemDialogs: [SystemDialog]) -> [DoctorProblem] {
         var problems: [DoctorProblem] = []
         let visibleApps = DesktopPreparation.chooseAppsToHide(from: apps, keeping: DesktopPreparation.finderBundleID)
         if !visibleApps.isEmpty {
@@ -786,7 +786,7 @@ enum DoctorEvaluation {
             problems.append(
                 .warn(
                     systemDialogs.map(DesktopPreparation.describeUnanswerableDialog).joined(separator: "; "),
-                    fix: "Answer the dialog over Screen Sharing; mac-node never clicks it."))
+                    fix: "Answer or close the dialog over Screen Sharing; mac-node never clicks it."))
         }
         return problems
     }

@@ -79,6 +79,7 @@ public struct JobRunner: Sendable {
     let simulatorPoolConfiguration: SimulatorPoolConfiguration
     let readFreeBytes: @Sendable (URL) throws -> Int
     let desktop: DesktopPreparation
+    let memoryCheckInterval: TimeInterval
 
     public init(paths: MacTestPaths) {
         self.init(
@@ -93,7 +94,8 @@ public struct JobRunner: Sendable {
         lockPollInterval: TimeInterval,
         simulatorPoolConfiguration: SimulatorPoolConfiguration,
         desktop: DesktopPreparation,
-        readFreeBytes: @escaping @Sendable (URL) throws -> Int = GarbageCollector.readFreeDiskBytes(of:)
+        readFreeBytes: @escaping @Sendable (URL) throws -> Int = GarbageCollector.readFreeDiskBytes(of:),
+        memoryCheckInterval: TimeInterval = 1
     ) {
         self.paths = paths
         self.tools = tools
@@ -102,6 +104,7 @@ public struct JobRunner: Sendable {
         self.simulatorPoolConfiguration = simulatorPoolConfiguration
         self.readFreeBytes = readFreeBytes
         self.desktop = desktop
+        self.memoryCheckInterval = memoryCheckInterval
     }
 
     /// Never throws. Returns the job's exit code, or 70 without touching the job's status
@@ -284,6 +287,7 @@ final class JobExecution {
     let simulatorPoolConfiguration: SimulatorPoolConfiguration
     let readFreeBytes: @Sendable (URL) throws -> Int
     let desktop: DesktopPreparation
+    let memoryCheckInterval: TimeInterval
 
     private var lastWaitingMessage: String?
     private var lastWaitingLogDate: Date?
@@ -301,6 +305,7 @@ final class JobExecution {
         self.simulatorPoolConfiguration = runner.simulatorPoolConfiguration
         self.readFreeBytes = runner.readFreeBytes
         self.desktop = runner.desktop
+        self.memoryCheckInterval = runner.memoryCheckInterval
         self.store = JobStore(paths: runner.paths)
         self.workspaces = WorkspaceStore(paths: runner.paths)
         self.locks = LockTable(paths: runner.paths)
@@ -338,6 +343,8 @@ final class JobExecution {
 
         let workspaceLock = try acquireLock([locks.workspaceLock(workspaceID: workspaceID.rawValue)])
         defer { workspaceLock.release() }
+        // A package job that was killed left its test processes running, which can fail a job of any kind.
+        stopLeftoverPackageTests()
         try workspaces.recordJobStarted(workspaceID, at: now())
         if request.clean == true { try moveDerivedDataToTrash() }
         try setState(.building, "Resolving project")
@@ -463,25 +470,38 @@ final class JobExecution {
 
     // MARK: - Running tools
 
-    /// Appends the tool's output to the job log and returns its exit status. A cancel wins over the time limit.
+    /// Appends the tool's output to the job log, or to `outputFile`, and returns its exit status. A cancel wins
+    /// over the memory limit of `memoryGuard`, which wins over the time limit.
     func runLogged(
-        _ executablePath: String, _ arguments: [String], in directory: URL?, timeoutSeconds: TimeInterval? = nil
+        _ executablePath: String, _ arguments: [String], in directory: URL?, timeoutSeconds: TimeInterval? = nil,
+        memoryGuard: TestMemoryGuard? = nil, outputFile: URL? = nil
     ) throws -> Int32 {
         let toolName = URL(filePath: executablePath).lastPathComponent
         log("Running \(toolName) \(arguments.first ?? "")")
+        memoryGuard?.start()
         let exitStatus = Result {
             try tools.runAppendingOutput(
                 executablePath,
                 arguments,
                 currentDirectory: directory,
-                logFile: store.files(for: id).log,
+                logFile: outputFile ?? store.files(for: id).log,
                 timeoutSeconds: timeoutSeconds,
                 additionalEnvironment: temporaryFolder?.environment ?? [:],
-                onLaunch: { [termination] in termination.childDidLaunch(processID: $0) }
+                onLaunch: { [termination] in
+                    termination.childDidLaunch(processID: $0)
+                    memoryGuard?.toolDidLaunch(processID: $0)
+                }
             )
         }
+        let breach = memoryGuard?.stop()
         termination.childDidExit()
+        breach?.stopLines.forEach(log)
         try throwIfInterrupted()
+        if let breach {
+            let wholeLog = attempt("read the job log") { try store.readLog(id, fromOffset: 0, maxBytes: Int.max).text }
+            throw JobVerdict(
+                outcome: .testsFailed, message: breach.message(runningTest: wholeLog.flatMap(TestMemoryGuard.runningTest)))
+        }
         return try exitStatus.get()
     }
 

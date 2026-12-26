@@ -420,7 +420,8 @@ private struct Fixture {
     init(
         root: URL? = nil, launchError: Error? = nil, wifiStatus: WifiStatus? = nil,
         memoryPressure: MemoryPressure? = .normal,
-        stopJob: @escaping @Sendable (JobID, Int32) throws -> Void = { _, _ in }
+        stopJob: @escaping @Sendable (JobID, Int32) throws -> Void = { _, _ in },
+        desktop: FakeDesktop = FakeDesktop(eventLog: EventLog())
     ) throws {
         self.root = try root ?? makeTemporaryDirectory()
         paths = makeTestPaths(root: self.root)
@@ -446,7 +447,7 @@ private struct Fixture {
                 allowedRoot: self.root, deviceSetDirectory: deviceSet, passesSetArgument: false,
                 goldens: SimulatorPoolConfiguration.production.goldens, commandTimeoutSeconds: 11, bootTimeoutSeconds: 22),
             tools: simulatorTools,
-            desktop: FakeDesktop(eventLog: EventLog()).preparation
+            desktop: desktop.preparation
         )
     }
 
@@ -989,6 +990,143 @@ struct CancelCommandTests {
         #expect(output["state"] as? String == "finished")
         #expect(output["outcome"] as? String == "passed")
         #expect(!JobStore(paths: fixture.paths).isCancelRequested(id))
+    }
+}
+
+struct OrphanedPackageTestTests {
+    private let events: EventLog
+    private let desktop: FakeDesktop
+    private let fixture: Fixture
+
+    init() throws {
+        events = EventLog()
+        desktop = FakeDesktop(eventLog: events)
+        fixture = try Fixture(desktop: desktop)
+    }
+
+    /// Test processes that ignore being asked to quit, one in each of `workspaces`, with pids from 700.
+    private func leaveTestProcesses(in workspaces: [String]) {
+        let pids = workspaces.indices.map { Int32(700 + $0) }
+        desktop.setProcesses(
+            pids.map { RunningProcess(name: "helper", pid: $0, executablePath: "/usr/bin/helper") },
+            unquittablePIDs: Set(pids))
+        let arguments = zip(pids, workspaces).map { pid, workspace in
+            let bundle = fixture.paths.workspaceDirectory(id: workspace).appending(path: "DerivedData/SwiftPM/Tests.xctest")
+            return (pid, ["helper", bundle.path(percentEncoded: false)])
+        }
+        desktop.setLaunchArguments(Dictionary(uniqueKeysWithValues: arguments))
+    }
+
+    private func createPackageJob(in workspace: String) throws -> JobID {
+        let request = JobRequest(
+            workspaceID: workspace, action: .test, platform: .macos, kind: .package, subdir: nil,
+            workspaceFile: nil, project: nil, scheme: nil, device: nil, only: [], includePerformance: false,
+            client: .ci, lockWaitSeconds: 60, submittedAt: fixedNow)
+        return try JobStore(paths: fixture.paths).create(request, now: fixedNow)
+    }
+
+    @Test func reapStopsTheTestProcessesOfAWorkspaceNoJobHolds() throws {
+        leaveTestProcesses(in: [try fixture.initializeWorkspace()])
+
+        _ = try fixture.json(["reap"])
+
+        #expect(events.events.contains("force 700"))
+    }
+
+    @Test func reapLeavesTheTestProcessesOfAWorkspaceAJobHolds() throws {
+        let workspace = try fixture.initializeWorkspace()
+        leaveTestProcesses(in: [workspace])
+        let lock = LockTable(paths: fixture.paths).workspaceLock(workspaceID: workspace)
+        let held = try #require(try LockAcquisition.tryAcquire(lock, holder: nil))
+        defer { held.release() }
+
+        _ = try fixture.json(["reap"])
+
+        #expect(!events.events.contains("quit 700"))
+    }
+
+    @Test func reapStopsTestProcessesThoughTheSimulatorsCannotBeSwept() throws {
+        leaveTestProcesses(in: [try fixture.initializeWorkspace()])
+        try FileManager.default.removeItem(at: fixture.root.appending(path: "Devices"))
+
+        #expect(fixture.failureExitCode(["reap"]) != nil)
+
+        #expect(events.events.contains("force 700"))
+    }
+
+    @Test func reapContinuesPastAWorkspaceItCannotSweep() throws {
+        let unsweepable = "0000000000000000"
+        let workspace = try fixture.initializeWorkspace()
+        // A folder where the lock file belongs, so that taking the lock fails.
+        let lock = LockTable(paths: fixture.paths).workspaceLock(workspaceID: unsweepable)
+        try FileManager.default.createDirectory(at: lock.fileURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: fixture.paths.workspaceDirectory(id: unsweepable), withIntermediateDirectories: true)
+        leaveTestProcesses(in: [unsweepable, workspace])
+
+        _ = try fixture.json(["reap"])
+
+        #expect(!events.events.contains("quit 700"))
+        #expect(events.events.contains("force 701"))
+    }
+
+    @Test func cancellingAPackageJobStopsTheTestProcessesOfItsWorkspaceOnly() throws {
+        let workspace = try fixture.initializeWorkspace()
+        leaveTestProcesses(in: [workspace, "0000000000000000"])
+        let id = try createPackageJob(in: workspace)
+
+        _ = try fixture.json(["cancel", id.rawValue])
+
+        #expect(events.events.contains("force 700"))
+        #expect(!events.events.contains("quit 701"))
+    }
+}
+
+/// Stands for the lock a live runner holds.
+private final class RunnerLock: @unchecked Sendable {
+    private let stateLock = NSLock()
+    private var heldLock: HeldLock?
+
+    func hold(_ lock: NamedLock) throws {
+        let acquired = try #require(try LockAcquisition.tryAcquire(lock, holder: nil))
+        stateLock.withLock { heldLock = acquired }
+    }
+
+    func release() {
+        stateLock.withLock {
+            heldLock?.release()
+            heldLock = nil
+        }
+    }
+}
+
+struct CancelWithSIGKILLTests {
+    /// Takes the 20 s that `cancel` waits before SIGKILL.
+    @Test func killsARunnerThatIgnoresSIGTERMAndThenStopsItsTestProcesses() throws {
+        let runnerLock = RunnerLock()
+        let events = EventLog()
+        let desktop = FakeDesktop(eventLog: events)
+        let fixture = try Fixture(
+            stopJob: { _, signal in
+                events.append("signal \(signal)")
+                if signal == SIGKILL { runnerLock.release() }
+            }, desktop: desktop)
+        let workspace = try fixture.initializeWorkspace()
+        let bundle = fixture.paths.workspaceDirectory(id: workspace).appending(path: "DerivedData/SwiftPM/Tests.xctest")
+        desktop.setProcesses([RunningProcess(name: "helper", pid: 700, executablePath: "/usr/bin/helper")])
+        desktop.setLaunchArguments([700: ["helper", bundle.path(percentEncoded: false)]])
+        let request = JobRequest(
+            workspaceID: workspace, action: .test, platform: .macos, kind: .package, subdir: nil,
+            workspaceFile: nil, project: nil, scheme: nil, device: nil, only: [], includePerformance: false,
+            client: .ci, lockWaitSeconds: 60, submittedAt: fixedNow)
+        let store = JobStore(paths: fixture.paths)
+        let id = try store.create(request, now: fixedNow)
+        try runnerLock.hold(store.runnerLock(for: id))
+
+        let output = try fixture.json(["cancel", id.rawValue])
+
+        #expect(output["state"] as? String == "cancelled")
+        #expect(events.events == ["signal \(SIGTERM)", "signal \(SIGKILL)", "quit 700"])
     }
 }
 
