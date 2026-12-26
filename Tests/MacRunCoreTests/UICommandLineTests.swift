@@ -49,6 +49,7 @@ struct UICommandLineTests {
         let liveOnly = [
             try parse("tap", ["--id", "row", "--button", "right"]), try parse("tap", ["--id", "row", "--count", "2"]),
             try parse("hover", ["--id", "row"]), try parse("menu-list"),
+            try parse("tap", ["--id", "row", "--modifier", "shift"]),
         ]
         for operation in liveOnly {
             #expect(operation.isSupported(on: .live))
@@ -56,6 +57,19 @@ struct UICommandLineTests {
             #expect(!operation.isSupported(on: .ios))
         }
         #expect(try parse("tap", ["--id", "row"]).isSupported(on: .ios))
+    }
+
+    @Test func parsesAClickWithModifiersForALeftClickOnly() throws {
+        #expect(
+            try parse("tap", ["--id", "row", "--modifier", "cmd", "--modifier", "shift", "--count", "2"])
+                == .tap(.element(.identifier("row")), count: 2, modifiers: [.cmd, .shift]))
+        #expect(exitCode("tap", ["--id", "row", "--button", "right", "--modifier", "cmd"]) == 64)
+        #expect(exitCode("tap", ["--id", "row", "--modifier", "fn"]) == 65)
+    }
+
+    @Test func allowsDragAndScrollInLiveSessions() throws {
+        #expect(try parse("drag", ["--from-id", "a", "--to-id", "b"]).isSupported(on: .live))
+        #expect(try parse("scroll", ["--direction", "down"]).isSupported(on: .live))
     }
 
     // MARK: Structure

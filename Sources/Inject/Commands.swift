@@ -20,7 +20,9 @@ enum Commands {
             return
         }
         blockedDialogs = []
+        let requestID = request.id
         func answer(_ response: DriverResponse) {
+            VirtualMouse.modifiers = []
             var response = response
             // At the start no request has asked the app anything, so a blocked dialog fails nothing.
             if request.command != .hello, response.exitCode == 0, let title = blockedDialogs.first {
@@ -59,10 +61,13 @@ enum Commands {
                     Harness.switchOnAccessibility()
                     server.after(0.3) { answerWhenQuiet(ok) }
                 }
-            case .drag:
-                throw MacUIError.invalidInput("drag is not supported in a live session")
-            case .click(let target, let button, let count):
-                try click(target, button: button, count: count)
+            case .drag(let gesture):
+                try drag(gesture) { error in
+                    if let error { return answer(DriverResponse(id: requestID, error: error)) }
+                    answerWhenQuiet(ok)
+                }
+            case .click(let target, let button, let count, let modifiers):
+                try click(target, button: button, count: count, modifiers: modifiers)
                 answerWhenQuiet(ok)
             case .hover(let target):
                 try hover(target)
@@ -94,7 +99,10 @@ enum Commands {
                 case .menu(let items):
                     try choose(items)
                     answerWhenQuiet(ok)
-                case .terminate, .scroll, .resize:
+                case .scroll(let direction, let amount, let windowPoint):
+                    try scroll(direction, amount: amount, at: windowPoint)
+                    answerWhenQuiet(ok)
+                case .terminate, .resize:
                     throw MacUIError.invalidInput("\(arguments.first ?? "") is not supported in a live session")
                 }
             }
@@ -164,12 +172,15 @@ enum Commands {
             guard let menu = item.menu, item.isEnabled, item.submenu == nil, let index = menu.items.firstIndex(of: item) else {
                 throw MacUIError.invalidInput("Menu item \(query.description) is disabled or has a submenu")
             }
+            guard VirtualMouse.modifiers.isEmpty else {
+                throw MacUIError.invalidInput("A menu item cannot be clicked with modifier keys")
+            }
             try checkStaysHidden(item)
             capturedMenu = nil
             menu.performActionForItem(at: index)
             return
         }
-        if isStandIn, button != .left || count != 1 { throw makeStandInError(query) }
+        if isStandIn, button != .left || count != 1 || !VirtualMouse.modifiers.isEmpty { throw makeStandInError(query) }
         let point = try centre(of: element, standInFrame: isStandIn ? node.frame : nil, query)
         guard isStandIn else { return try press(at: point, button: button, count: count) }
         if let window = element.window { makeKey(window) }
@@ -193,8 +204,9 @@ enum Commands {
         for click in 1...count {
             for type in types {
                 guard let event = NSEvent.mouseEvent(
-                    with: type, location: local, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: window.windowNumber, context: nil, eventNumber: click, clickCount: click,
+                    with: type, location: local, modifierFlags: VirtualMouse.modifiers,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: click, clickCount: click,
                     pressure: type == types[0] ? 1 : 0)
                 else { continue }
                 server.post(event)
@@ -202,7 +214,7 @@ enum Commands {
         }
     }
 
-    private static func checkIsEnabled(_ object: NSObject) throws {
+    static func checkIsEnabled(_ object: NSObject) throws {
         let node = Elements.node(of: object)
         guard !node.isDisabledControl else {
             let name = node.identifier ?? node.label ?? node.role
@@ -223,7 +235,7 @@ enum Commands {
 
     /// A click on a window of the real app makes it key before anything else, so that the click and the keys
     /// after it reach that window.
-    private static func makeKey(_ window: NSWindow) {
+    static func makeKey(_ window: NSWindow) {
         guard !window.isKeyWindow, window.canBecomeKey else { return }
         window.makeKey()
         if window.canBecomeMain { window.makeMain() }
@@ -251,13 +263,17 @@ enum Commands {
     private static let namedKeyCharacters: [String: String] = [
         "return": "\r", "escape": "\u{1b}", "tab": "\t", "space": " ", "delete": "\u{7f}", "forward-delete": "\u{F728}",
         "up": "\u{F700}", "down": "\u{F701}", "left": "\u{F702}", "right": "\u{F703}", "home": "\u{F729}", "end": "\u{F72B}",
-        "page-up": "\u{F72C}", "page-down": "\u{F72D}", "equal": "=", "minus": "-",
+        "page-up": "\u{F72C}", "page-down": "\u{F72D}", "equal": "=", "minus": "-", "comma": ",", "period": ".",
+        "slash": "/", "left-bracket": "[", "right-bracket": "]", "semicolon": ";", "quote": "'", "backslash": "\\",
+        "grave": "`",
+    ]
+    /// What shift makes of the punctuation keys of an ANSI keyboard; it matters for shortcuts such as ⌘?.
+    private static let shiftedCharacters = [
+        "=": "+", "-": "_", ",": "<", ".": ">", "/": "?", "[": "{", "]": "}", ";": ":", "'": "\"", "\\": "|", "`": "~",
     ]
 
-    private static func send(_ key: Key, _ modifiers: [Modifier]) throws {
-        try checkStaysInApp(key, modifiers)
-        var flags: NSEvent.ModifierFlags = []
-        for modifier in modifiers {
+    static func flags(of modifiers: [Modifier]) -> NSEvent.ModifierFlags {
+        modifiers.reduce(into: []) { flags, modifier in
             switch modifier {
             case .cmd: flags.insert(.command)
             case .shift: flags.insert(.shift)
@@ -265,9 +281,14 @@ enum Commands {
             case .control: flags.insert(.control)
             }
         }
+    }
+
+    private static func send(_ key: Key, _ modifiers: [Modifier]) throws {
+        try checkStaysInApp(key, modifiers)
+        var flags = flags(of: modifiers)
         if ["up", "down", "left", "right"].contains(key.name) { flags.formUnion([.numericPad, .function]) }
         let plain = namedKeyCharacters[key.name] ?? key.name
-        let characters = flags.contains(.shift) ? plain.uppercased() : plain
+        let characters = flags.contains(.shift) ? shiftedCharacters[plain] ?? plain.uppercased() : plain
         if flags.contains(.command) || flags.contains(.control) {
             // A real key equivalent validates the menu first; a background app's menus can be stale.
             for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] { server.refresh(menu) }
@@ -276,11 +297,16 @@ enum Commands {
         server.key(characters, code: key.macKeyCode, modifiers: flags)
     }
 
-    /// Look Up and the character viewer are windows of another process, which would be visible on the desktop.
+    /// Look Up and the character viewer are windows of another process, which would be visible on the desktop;
+    /// ⌘? opens the search of the Help menu, which would put a menu on screen.
     private static func checkStaysInApp(_ key: Key, _ modifiers: [Modifier]) throws {
         let isSystemChord = modifiers.contains(.cmd) && modifiers.contains(.control) && ["d", "space"].contains(key.name)
         guard !isSystemChord else {
             throw MacUIError.refused("control-cmd-\(key.name) opens a system window; it is not allowed in a live session")
+        }
+        let isHelpSearchChord = modifiers.contains(.cmd) && modifiers.contains(.shift) && key.name == "slash"
+        guard !isHelpSearchChord else {
+            throw MacUIError.refused("shift-cmd-slash opens the Help menu; it is not allowed in a live session")
         }
     }
 

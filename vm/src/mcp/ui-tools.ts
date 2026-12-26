@@ -21,11 +21,12 @@ const iosOnly = "iOS simulator sessions only.";
 const macOnly = "macOS sessions only.";
 const liveOnly = "Target live only.";
 const liveSessionNotes =
-  "Target live is a hidden copy of the macOS Debug app (Carrel Writer only) that does not use the Mac desktop, so up to 4 run at once, also while others use the desktop. Use it to look at your work or try an interaction without waiting in the desktop's line; use target mac for anything it cannot do. It starts with an empty store, or with the prepared data named by fixture. It supports only screenshot, ui_tree, tap, click (also right-click and double-click), hover, menu_list, type_text, press_key (not cmd-control-d or cmd-control-space), wait_for and menu_select. A right-click and a click on a pop-up or pull-down button open a menu that is never put on screen: the picture shows a stand-in, menu_list lists it, click with an item's label chooses it and escape closes it. Items that another process serves (Look Up, Translate, Share, Writing Tools, Speech and the like) are refused. There is no app_launch, app_reset, app_terminate, drag, scroll, window_resize, logs or iOS tools; to start the app again, end the session and start a new one. It ends with app_exited when the copy quits.";
+  "Target live is a hidden copy of the macOS Debug app (Carrel Writer only) that does not use the Mac desktop, so up to 4 run at once, also while others use the desktop. Use it to look at your work or try an interaction without waiting in the desktop's line; use target mac for anything it cannot do. It starts with an empty store, or with the prepared data named by fixture. It supports only screenshot, ui_tree, tap, click (also right-click, double-click and with modifier keys), hover, scroll, drag, menu_list, type_text, press_key (not cmd-control-d, cmd-control-space or cmd-shift-slash), wait_for and menu_select. A drag that the app turns into a drag and drop is delivered inside the copy; the call is refused when nothing at the target accepts it. A right-click and a click on a pop-up or pull-down button open a menu that is never put on screen: the picture shows a stand-in, menu_list lists it, click with an item's label chooses it and escape closes it. Items that another process serves (Look Up, Translate, Share, Writing Tools, Speech and the like) are refused. There is no app_launch, app_reset, app_terminate, window_resize, logs or iOS tools; to start the app again, end the session and start a new one. It ends with app_exited when the copy quits.";
 
 const keyNames = [
   "return", "escape", "tab", "space", "delete", "forward-delete", "up", "down", "left", "right", "home", "end",
-  "page-up", "page-down", "equal", "minus",
+  "page-up", "page-down", "equal", "minus", "comma", "period", "slash", "left-bracket", "right-bracket", "semicolon",
+  "quote", "backslash", "grave",
   ..."abcdefghijklmnopqrstuvwxyz0123456789",
 ] as const;
 
@@ -132,15 +133,18 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
     { max_bytes: z.number().int().min(1).max(262144).optional().describe("At most this many bytes; default 65536.") },
     ({ max_bytes: maxBytes }) => ({ action: "logs", options: { maxBytes } }));
 
-  const tapDescription = `Taps or clicks an element or point in the app. ${targetNote} button right and count 2 (double-click) work with target live only. ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`;
+  const tapDescription = `Taps or clicks an element or point in the app. ${targetNote} button right, count 2 (double-click) and modifiers work with target live only. ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`;
   const tapShape = {
     ...targetShape,
     button: z.enum(["left", "right"]).optional().describe(`${liveOnly} Mouse button; default left.`),
     count: z.number().int().min(1).max(2).optional().describe(`${liveOnly} 2 double-clicks; default 1.`),
+    modifiers: z.array(z.enum(["cmd", "shift", "option", "control"])).optional()
+      .describe(`${liveOnly} Keys held during a left click, e.g. shift to extend a selection.`),
   };
-  const toTap = ({ button, count, ...target }: TargetInput & Pick<UiOptions, "button" | "count">): UiCall => ({
+  type TapInput = TargetInput & Pick<UiOptions, "button" | "count" | "modifiers">;
+  const toTap = ({ button, count, modifiers, ...target }: TapInput): UiCall => ({
     action: "tap",
-    options: { ...requireTarget(target, { isRequired: true }), button, count },
+    options: { ...requireTarget(target, { isRequired: true }), button, count, modifiers },
   });
   addTool("tap", tapDescription, tapShape, toTap);
   addTool("click", `Alias of tap. ${tapDescription}`, tapShape, toTap);
@@ -157,14 +161,14 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
     { text: z.string().min(1).describe("The text to type.") },
     ({ text }) => ({ action: "type", options: { text } }));
 
-  addTool("press_key", `Presses a key, optionally with modifiers (for example key "equal" with cmd presses ⌘=; punctuation keys are named equal and minus). ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
+  addTool("press_key", `Presses a key, optionally with modifiers (for example key "equal" with cmd presses ⌘=; punctuation keys are named equal, minus, comma, period, slash, left-bracket, right-bracket, semicolon, quote, backslash and grave). ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
     {
       key: z.enum(keyNames),
       modifiers: z.array(z.enum(["cmd", "shift", "option", "control"])).optional(),
     },
     ({ key, modifiers }) => ({ action: "key", options: { key, modifiers } }));
 
-  addTool("drag", `Drags with the mouse inside the app: presses at the source, moves to the target, rests there for hold_seconds, then releases, optionally holding modifier keys. It starts real AppKit drag sessions (SwiftUI onDrag/onDrop, NSDraggingSource), so use it for drag and drop, reordering, and dragging a selection. Source: exactly one of from_id, from_label, or from_x and from_y together. Target: exactly one of to_id, to_label, or to_x and to_y together. ${coordinateNote} Nothing moves, and the call is refused, when an end is off the app's window, under another app's window, the Dock, the menu bar or a notification banner, or within 8 points of the screen edge; when the straight path between the ends passes over another app's window; or when the drag would take over 20 s (0.5 s plus distance at 100 points per second plus hold_seconds). Pixel ends refer to the latest screenshot, which covers the main window and the popovers and sheets that meet it, so only an id or label end can reach a separate window of the app. ${macOnly} Needs the default xctest driver: a session started with driver macui refuses it. ${screenshotNote} ${sessionRules}`,
+  addTool("drag", `Drags with the mouse inside the app: presses at the source, moves to the target, rests there for hold_seconds, then releases, optionally holding modifier keys. It starts real AppKit drag sessions (SwiftUI onDrag/onDrop, NSDraggingSource), so use it for drag and drop, reordering, and dragging a selection. Source: exactly one of from_id, from_label, or from_x and from_y together. Target: exactly one of to_id, to_label, or to_x and to_y together. ${coordinateNote} Nothing moves, and the call is refused, when an end is off the app's window, under another app's window, the Dock, the menu bar or a notification banner, or within 8 points of the screen edge; when the straight path between the ends passes over another app's window; or when the drag would take over 20 s (0.5 s plus distance at 100 points per second plus hold_seconds). Pixel ends refer to the latest screenshot, which covers the main window and the popovers and sheets that meet it, so only an id or label end can reach a separate window of the app. ${macOnly} Needs the default xctest driver: a session started with driver macui refuses it. A live session drags too; there the refusals above do not apply, except that an end must be in the app's window and in view. ${screenshotNote} ${sessionRules}`,
     {
       from_id: z.string().optional().describe("Accessibility identifier of the element to press; its center is used."),
       from_label: z.string().optional().describe("Exact accessibility label of the element to press; its center is used."),
@@ -179,7 +183,7 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
     },
     (input) => ({ action: "drag", options: requireDragOptions(input) }));
 
-  addTool("scroll", `Scrolls the app's content. On macOS it scrolls over the point x, y (${coordinateNote}), or the middle of the window when you omit them; on iOS it scrolls the whole screen and takes no point. ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
+  addTool("scroll", `Scrolls the app's content. On macOS it scrolls over the point x, y (${coordinateNote}), or the middle of the window when you omit them (a live session fails when no scroll view there can move that way); on iOS it scrolls the whole screen and takes no point. ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
     {
       direction: directionSchema,
       amount: z.number().int().min(1).max(20).optional().describe("Default 3."),

@@ -113,6 +113,17 @@ func stayInBackground() {
 
 nonisolated(unsafe) var keptSessions: [AnyObject] = []
 
+/// A system drag that the app asked for. It never starts; `Commands.drag` delivers its drop inside the process.
+struct StartedDrag {
+    let items: [NSDraggingItem]
+    let source: AnyObject
+    let session: NSDraggingSession
+}
+
+nonisolated(unsafe) var startedDrag: StartedDrag?
+/// Every blocked call, also the ones through which no drop can be delivered.
+nonisolated(unsafe) var blockedDragStarts = 0
+
 /// Replaces every method that can start a system drag. None calls through, so no real drag can start.
 @MainActor
 func blockAllDragStarts() {
@@ -132,6 +143,7 @@ func blockAllDragStarts() {
             let returnsObject = returnType[0] == CChar(UInt8(ascii: "@"))
             let block: @convention(block) (AnyObject) -> AnyObject? = { me in
                 say("BLOCKED drag \(name) \(selector) by \(type(of: me))")
+                blockedDragStarts += 1
                 guard returnsObject else { return nil }
                 let session = class_createInstance(NSDraggingSession.self, 0) as AnyObject
                 keptSessions.append(session)
@@ -148,6 +160,18 @@ func blockAllDragStarts() {
     if !missing.isEmpty {
         say("FATAL drag entry points not replaced: \(missing)")
         _exit(94)
+    }
+    for selector in needed.map({ String($0.drop(while: { $0 != "." }).dropFirst()) }) {
+        guard let method = class_getInstanceMethod(NSView.self, NSSelectorFromString(selector)) else { continue }
+        let block: @convention(block) (AnyObject, NSArray, AnyObject, AnyObject) -> AnyObject = { me, items, _, source in
+            say("BLOCKED drag NSView \(selector) by \(type(of: me))")
+            blockedDragStarts += 1
+            let session = class_createInstance(NSDraggingSession.self, 0) as! NSDraggingSession
+            keptSessions.append(session)
+            startedDrag = StartedDrag(items: items as? [NSDraggingItem] ?? [], source: source, session: session)
+            return session
+        }
+        method_setImplementation(method, imp_implementationWithBlock(block))
     }
 }
 

@@ -15,12 +15,13 @@ public enum DriverWire {
 
 /// What the driver is asked: to answer `hello`, to run one command of macui's own argument list, the command's
 /// name first, then the target options and the command's options, as `macui` takes them, or to drag, which `macui`
-/// cannot do. The harness of a live session alone also clicks with another button or twice, hovers and lists menus.
+/// cannot do. The harness of a live session alone also clicks with another button, twice or with modifier keys, hovers and
+/// lists menus.
 public enum DriverCommand: Equatable, Codable, Sendable {
     case hello
     case macui(arguments: [String])
     case drag(drag: DriverDrag)
-    case click(at: DragEndpoint, button: MouseButton, count: Int)
+    case click(at: DragEndpoint, button: MouseButton, count: Int, modifiers: [Modifier])
     case hover(at: DragEndpoint)
     /// The items of the menu bar's menu named by `path`; with an empty path, of the open menu, or the bar's titles.
     case menuList(path: [String])

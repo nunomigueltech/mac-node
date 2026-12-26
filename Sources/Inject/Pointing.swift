@@ -4,7 +4,9 @@ import XCDriverCore
 
 /// Clicks with another button or twice, the resting pointer, and the lists of menus.
 extension Commands {
-    static func click(_ target: DragEndpoint, button: MouseButton, count: Int) throws {
+    static func click(_ target: DragEndpoint, button: MouseButton, count: Int, modifiers: [Modifier]) throws {
+        // Held until the reply: the app reads them when it takes the events from its queue.
+        VirtualMouse.modifiers = flags(of: modifiers)
         switch target {
         case .elementIdentifier(let identifier): try press(.identifier(identifier), button: button, count: count)
         case .elementLabel(let label): try press(.label(label), button: button, count: count)
@@ -24,7 +26,7 @@ extension Commands {
         tellHostingView(at: point)
     }
 
-    private static func hoverPoint(_ query: ElementQuery) throws -> NSPoint {
+    static func hoverPoint(_ query: ElementQuery) throws -> NSPoint {
         let (element, _, isStandIn) = try findElement(query)
         if isStandIn { throw makeStandInError(query) }
         return try centre(of: element, standInFrame: nil, query)
@@ -37,6 +39,41 @@ extension Commands {
         var view = root.hitTest(window.convertPoint(fromScreen: point))
         while let here = view, !String(describing: Swift.type(of: here)).contains("HostingView") { view = here.superview }
         view?.mouseMoved(with: VirtualMouse.event(.mouseMoved, point, window))
+    }
+
+    /// Sends a wheel event to the view under the point, or under the middle of the key window without one.
+    static func scroll(_ direction: ScrollDirection, amount: Int, at windowPoint: Point?) throws {
+        let middle = server.keyWindow.map { NSPoint(x: $0.frame.midX, y: $0.frame.midY) }
+        guard let point = windowPoint.map({ screenPoint(of: $0) }) ?? middle,
+            let window = VirtualMouse.topWindow(at: point), let root = window.contentView?.superview,
+            let view = root.hitTest(window.convertPoint(fromScreen: point))
+        else { throw MacUIError.invalidInput("No window at that point") }
+        if let hit = window.accessibilityHitTest(point) as? NSObject { try checkIsEnabled(hit) }
+        capturedMenu = nil
+        VirtualMouse.move(to: point)
+        lastPoint = point
+        let scrollViews = sequence(first: view, next: \.superview).compactMap { $0 as? NSScrollView }
+        let canScrollThere = scrollViews.contains { canScroll($0, direction) }
+        let delta = ScrollDelta.delta(for: direction, amount: amount)
+        view.scrollWheel(with: try VirtualMouse.scrollEvent(deltaX: delta.deltaX, deltaY: delta.deltaY, point, window))
+        // The event is sent all the same: a view may use the wheel for something else than a scroll view.
+        guard canScrollThere else {
+            throw MacUIError.invalidInput("No scroll view at that point can scroll \(direction.rawValue): it is at its end, "
+                + "or nothing there scrolls that way")
+        }
+    }
+
+    private static func canScroll(_ scrollView: NSScrollView, _ direction: ScrollDirection) -> Bool {
+        guard let document = scrollView.documentView else { return false }
+        let visible = scrollView.contentView.bounds, all = document.frame
+        let slack = 0.5
+        let isBeforeHigher = visible.minY > all.minY + slack, isBeyondHigher = visible.maxY < all.maxY - slack
+        switch direction {
+        case .left: return visible.minX > all.minX + slack
+        case .right: return visible.maxX < all.maxX - slack
+        case .up: return scrollView.contentView.isFlipped ? isBeforeHigher : isBeyondHigher
+        case .down: return scrollView.contentView.isFlipped ? isBeyondHigher : isBeforeHigher
+        }
     }
 
     static func screenPoint(of windowPoint: Point) -> NSPoint {

@@ -122,7 +122,7 @@ extension MacRun {
         case .hover, .menuList:
             throw CommandLineError.invalidInput("\(request.action.rawValue) is for live sessions only")
         case .tap:
-            throw CommandLineError.invalidInput("\(request.action.rawValue) --button right and --count 2 are for live sessions only")
+            throw CommandLineError.invalidInput("\(request.action.rawValue) --button right, --count 2 and --modifier are for live sessions only")
         default: break
         }
         let supportedPlatform = target == .mac ? "iOS" : "macOS"

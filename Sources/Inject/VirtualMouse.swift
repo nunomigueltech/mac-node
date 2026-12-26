@@ -1,5 +1,6 @@
 import AppKit
 import ObjectiveC
+import UICore
 
 /// A pointer that exists only inside this process: AppKit is told where it is, and events are made for it.
 /// No event goes to the HID system or to the window server.
@@ -8,6 +9,10 @@ enum VirtualMouse {
     static var location = NSPoint(x: -30000, y: -30000) { didSet { Pointer.shared.location = location } }  // screen
     static var eventNumber = 100
     static var installed = false
+
+    /// What the virtual mouse and keyboard hold down, as `NSEvent` then answers for any caller.
+    static var isButtonDown = false { didSet { Pointer.shared.buttons = isButtonDown ? 1 : 0 } }
+    static var modifiers: NSEvent.ModifierFlags = [] { didSet { Pointer.shared.modifiers = modifiers.rawValue } }
 
     // MARK: pointer state
 
@@ -22,9 +27,11 @@ enum VirtualMouse {
         let meta: AnyClass = object_getClass(NSEvent.self)!
         swap(meta, "mouseLocation", { (_: AnyObject) -> NSPoint in Pointer.shared.location }
             as @convention(block) (AnyObject) -> NSPoint)
-        // No button or modifier key is ever held, whatever the desktop's user holds down.
-        swap(meta, "pressedMouseButtons", { (_: AnyObject) -> Int in 0 } as @convention(block) (AnyObject) -> Int)
-        swap(meta, "modifierFlags", { (_: AnyObject) -> UInt in 0 } as @convention(block) (AnyObject) -> UInt)
+        // Only the virtual mouse's button and keys are ever held, whatever the desktop's user holds down.
+        swap(meta, "pressedMouseButtons", { (_: AnyObject) -> Int in Pointer.shared.buttons }
+            as @convention(block) (AnyObject) -> Int)
+        swap(meta, "modifierFlags", { (_: AnyObject) -> UInt in Pointer.shared.modifiers }
+            as @convention(block) (AnyObject) -> UInt)
         swap(NSWindow.self, "mouseLocationOutsideOfEventStream", { (window: NSWindow) -> NSPoint in
             MainActor.assumeIsolated { window.convertPoint(fromScreen: location) }
         } as @convention(block) (NSWindow) -> NSPoint)
@@ -60,10 +67,30 @@ enum VirtualMouse {
         _ type: NSEvent.EventType, _ screen: NSPoint, _ window: NSWindow, clicks: Int = 1, pressure: Float? = nil
     ) -> NSEvent {
         NSEvent.mouseEvent(
-            with: type, location: window.convertPoint(fromScreen: screen), modifierFlags: [],
+            with: type, location: window.convertPoint(fromScreen: screen), modifierFlags: modifiers,
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
             eventNumber: eventNumber, clickCount: clicks,
             pressure: pressure ?? (type == .leftMouseUp || type == .mouseMoved ? 0 : 1))!
+    }
+
+    /// A wheel event in points, so that the content has moved when `scrollWheel` returns.
+    static func scrollEvent(deltaX: Double, deltaY: Double, _ screen: NSPoint, _ window: NSWindow) throws -> NSEvent {
+        let screenHeight = NSScreen.screens.first?.frame.height ?? 0
+        let local = window.convertPoint(fromScreen: screen)
+        func make(at point: NSPoint) -> NSEvent? {
+            let wheel = CGEvent(
+                scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(deltaY), wheel2: Int32(deltaX),
+                wheel3: 0)
+            wheel?.location = CGPoint(x: point.x, y: screenHeight - point.y)
+            wheel?.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.windowNumber))
+            wheel?.setIntegerValueField(
+                .mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.windowNumber))
+            return wheel.flatMap(NSEvent.init(cgEvent:))
+        }
+        // AppKit cannot always tie the event to the window; its location is then read as a place in the window.
+        let event = make(at: screen).flatMap { $0.window == nil ? make(at: local) : $0 }
+        guard let event else { throw MacUIError.invalidInput("Cannot make a scroll event") }
+        return event
     }
 
     // MARK: tracking areas
@@ -182,4 +209,6 @@ enum VirtualMouse {
 final class Pointer: @unchecked Sendable {
     static let shared = Pointer()
     var location = NSPoint(x: -30000, y: -30000)
+    var buttons = 0
+    var modifiers: UInt = 0
 }

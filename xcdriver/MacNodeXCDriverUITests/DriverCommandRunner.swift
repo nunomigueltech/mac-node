@@ -373,6 +373,15 @@ struct DriverCommandRunner {
         case "page-down": XCUIKeyboardKey.pageDown.rawValue
         case "equal": "="
         case "minus": "-"
+        case "comma": ","
+        case "period": "."
+        case "slash": "/"
+        case "left-bracket": "["
+        case "right-bracket": "]"
+        case "semicolon": ";"
+        case "quote": "'"
+        case "backslash": "\\"
+        case "grave": "`"
         default: name
         }
     }

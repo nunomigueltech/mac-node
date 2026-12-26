@@ -29,9 +29,9 @@ struct MacOSUIDriver: UIDriver {
         case .screenshot: break
         case .tree(let maxDepth): return try readTreeInScreenshotPixels(maxDepth: maxDepth)
         case .logs(let maxBytes): return UIResult(logs: try readAppLogs(maxBytes: maxBytes))
-        case .tap(let target, .left, 1): try tap(target)
-        case .tap(let target, let button, let count):
-            try commands.click(at: try endpoint(of: target), button: button, count: count)
+        case .tap(let target, .left, 1, []): try tap(target)
+        case .tap(let target, let button, let count, let modifiers):
+            try commands.click(at: try endpoint(of: target), button: button, count: count, modifiers: modifiers)
         case .hover(let target): try commands.hover(at: try endpoint(of: target))
         case .menuList(let path): return UIResult(menu: try commands.listMenu(path: path))
         case .type(let text): try type(text)

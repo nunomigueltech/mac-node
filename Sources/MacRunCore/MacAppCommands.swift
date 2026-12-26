@@ -18,13 +18,13 @@ protocol MacAppCommandRunning {
     /// Only the XCTest driver can drag; `macui` refuses.
     func drag(_ drag: DriverDrag) throws
     /// Only the hidden copy of a live session takes these.
-    func click(at target: DragEndpoint, button: MouseButton, count: Int) throws
+    func click(at target: DragEndpoint, button: MouseButton, count: Int, modifiers: [Modifier]) throws
     func hover(at target: DragEndpoint) throws
     func listMenu(path: [String]) throws -> [MenuEntry]
 }
 
 extension MacAppCommandRunning {
-    func click(at target: DragEndpoint, button: MouseButton, count: Int) throws {
+    func click(at target: DragEndpoint, button: MouseButton, count: Int, modifiers: [Modifier]) throws {
         preconditionFailure("A click with another button or count is refused before the driver outside live sessions")
     }
 
@@ -119,11 +119,11 @@ struct LiveCommandRunner: MacAppCommandRunning {
     }
 
     func drag(_ drag: DriverDrag) throws {
-        preconditionFailure("drag is refused for live sessions before the driver")
+        _ = try exchange(.drag(drag: drag))
     }
 
-    func click(at target: DragEndpoint, button: MouseButton, count: Int) throws {
-        _ = try exchange(.click(at: target, button: button, count: count))
+    func click(at target: DragEndpoint, button: MouseButton, count: Int, modifiers: [Modifier]) throws {
+        _ = try exchange(.click(at: target, button: button, count: count, modifiers: modifiers))
     }
 
     func hover(at target: DragEndpoint) throws {

@@ -41,7 +41,7 @@ enum UIOperation: Equatable {
     case screenshot
     case tree(maxDepth: Int?)
     case logs(maxBytes: Int)
-    case tap(UITarget, button: MouseButton = .left, count: Int = 1)
+    case tap(UITarget, button: MouseButton = .left, count: Int = 1, modifiers: [Modifier] = [])
     case hover(UITarget)
     /// An empty path asks for the open menu, or the menu bar's titles when none is open.
     case menuList(path: [String])
@@ -64,13 +64,13 @@ enum UIOperation: Equatable {
     func isSupported(on target: SessionTarget) -> Bool {
         if target == .live {
             return switch self {
-            case .screenshot, .tree, .tap, .type, .key, .waitFor, .menuSelect, .hover, .menuList: true
+            case .screenshot, .tree, .tap, .type, .key, .waitFor, .menuSelect, .hover, .menuList, .scroll, .drag: true
             default: false
             }
         }
         return switch self {
         case .hover, .menuList: false
-        case .tap(_, let button, let count): button == .left && count == 1
+        case .tap(_, let button, let count, let modifiers): button == .left && count == 1 && modifiers.isEmpty
         case .menuSelect, .windowResize, .drag: target == .mac
         case .swipe, .openURL, .setLocation, .push, .grant, .device, .appearance: target == .ios
         default: true
@@ -110,7 +110,9 @@ enum UIAction: String, CaseIterable {
         case .terminate, .reset, .screenshot: OptionSpec()
         case .tree: OptionSpec(valued: ["--max-depth"])
         case .logs: OptionSpec(valued: ["--max-bytes"])
-        case .tap: OptionSpec(valued: ["--id", "--label", "--x", "--y", "--button", "--count"])
+        case .tap:
+            OptionSpec(
+                valued: ["--id", "--label", "--x", "--y", "--button", "--count", "--modifier"], repeatable: ["--modifier"])
         case .hover: OptionSpec(valued: ["--id", "--label", "--x", "--y"])
         case .menuList: OptionSpec(valued: ["--item"], repeatable: ["--item"])
         case .type: OptionSpec(valued: ["--text"])
@@ -169,11 +171,7 @@ extension CommandParser {
         case .logs:
             return .logs(
                 maxBytes: try arguments.integer("--max-bytes", in: uiLogsMaxBytesRange) ?? defaultMaxLogBytes)
-        case .tap:
-            return .tap(
-                try parseRequiredTarget(arguments),
-                button: try arguments.enumCase(MouseButton.self, "--button") ?? .left,
-                count: try arguments.integer("--count", in: clickCountRange) ?? 1)
+        case .tap: return try parseTap(arguments)
         case .hover: return .hover(try parseRequiredTarget(arguments))
         case .menuList:
             let path = try arguments.freeFormValues("--item")
@@ -248,6 +246,17 @@ extension CommandParser {
     }
 
     // MARK: Actions with several options
+
+    private static func parseTap(_ arguments: ParsedOptions) throws -> UIOperation {
+        let button = try arguments.enumCase(MouseButton.self, "--button") ?? .left
+        let modifiers = try parseModifiers(arguments)
+        guard button == .left || modifiers.isEmpty else {
+            throw CommandLineError.usage("--modifier goes with a left click only")
+        }
+        return .tap(
+            try parseRequiredTarget(arguments), button: button,
+            count: try arguments.integer("--count", in: clickCountRange) ?? 1, modifiers: modifiers)
+    }
 
     private static func parseKey(_ arguments: ParsedOptions) throws -> UIOperation {
         let key = try UIRules.parseKey(arguments.requiredValue("--key"))
@@ -379,7 +388,8 @@ extension Usage {
           terminate | reset | screenshot
           tree [--max-depth 1..50]       the accessibility tree; no screenshot
           logs [--max-bytes 1..262144]   what the app wrote to stdout and stderr since the last call (default 65536)
-          tap (--id I | --label L | --x N --y N) [--button left|right] [--count 1|2]   right and 2: live only
+          tap (--id I | --label L | --x N --y N) [--button left|right] [--count 1|2] [--modifier M]...
+                                         right, 2 and --modifier (left only): live only
           hover (--id I | --label L | --x N --y N)   live only; the pointer stays there
           menu-list [--item A]...        live only; a menu's items, else the open menu's, else the bar's titles; no screenshot
           type --text T                  no line breaks; press return with key

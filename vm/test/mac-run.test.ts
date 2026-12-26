@@ -158,6 +158,7 @@ test("uiPassesGivenOptionsAndRepeatsListOptions", async () => {
   await client.ui("tap", "20260131-140309-a1b2c3", { id: "row", button: "right", count: 2 });
   await client.ui("hover", "20260131-140309-a1b2c3", { label: "Read" });
   await client.ui("menu-list", "20260131-140309-a1b2c3", { items: ["View"] });
+  await client.ui("tap", "20260131-140309-a1b2c3", { id: "row", modifiers: ["shift"] });
 
   assert.deepEqual(calls.map((call) => call.words), [
     ["ui", "key", "--session", "20260131-140309-a1b2c3", "--key", "a", "--modifier", "cmd", "--modifier", "shift"],
@@ -169,6 +170,7 @@ test("uiPassesGivenOptionsAndRepeatsListOptions", async () => {
     ["ui", "tap", "--session", "20260131-140309-a1b2c3", "--id", "row", "--button", "right", "--count", "2"],
     ["ui", "hover", "--session", "20260131-140309-a1b2c3", "--label", "Read"],
     ["ui", "menu-list", "--session", "20260131-140309-a1b2c3", "--item", "View"],
+    ["ui", "tap", "--session", "20260131-140309-a1b2c3", "--id", "row", "--modifier", "shift"],
   ]);
   assert.equal(calls[0]?.timeoutMs, 50_000);
 });

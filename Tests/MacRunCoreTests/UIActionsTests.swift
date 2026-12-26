@@ -287,7 +287,7 @@ struct LiveOnlyActionTests {
         #expect(scenario.uiFailure("menu-list")?.description == "menu-list is for live sessions only")
         #expect(
             scenario.uiFailure("tap", ["--id", "save", "--button", "right"])?.description
-                == "tap --button right and --count 2 are for live sessions only")
+                == "tap --button right, --count 2 and --modifier are for live sessions only")
     }
 }
 
