@@ -147,11 +147,16 @@ extension Commands {
             && !window.frame.insetBy(dx: resizeEdgeWidth, dy: resizeEdgeWidth).contains(point)
     }
 
-    /// AppKit's own answer to whether this press drags the window: by its title bar or a draggable background,
-    /// and not on a view that keeps the drag.
+    /// Whether this press drags the window. The window server takes a press on the bare title bar without asking
+    /// the app; for every other press, by a draggable background or a top bar of the content, AppKit's own answer
+    /// decides.
     private static func startsWindowDrag(_ window: NSWindow, on mouseDown: NSEvent) throws -> Bool {
         let selector = NSSelectorFromString("_shouldStartWindowDragForEvent:")
         guard window.isMovable else { return false }
+        let inWindow = mouseDown.locationInWindow
+        let isOnBareTitleBar = inWindow.y > window.contentLayoutRect.maxY
+            && window.contentView?.superview?.hitTest(inWindow)?.mouseDownCanMoveWindow == true
+        if isOnBareTitleBar { return true }
         // Guessing "no" would let a test that expects the window to stay pass on a macOS without this question.
         guard let method = class_getInstanceMethod(type(of: window), selector) else {
             throw MacUIError.invalidInput("A live session cannot tell on this macOS whether this drag moves the window")
