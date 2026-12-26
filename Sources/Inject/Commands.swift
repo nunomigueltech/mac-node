@@ -257,6 +257,7 @@ enum Commands {
     static func press(at point: NSPoint, button: MouseButton = .left, count: Int = 1) throws {
         guard let window = VirtualMouse.topWindow(at: point) else { throw MacUIError.invalidInput("No window at that point") }
         try checkIsNotBehindModalDialog(window)
+        try checkStaysInCopy(window, at: point)
         let hit = window.accessibilityHitTest(point) as? NSObject
         if let hit { try checkIsEnabled(hit) }
         wasLastClickOnPopUpButton = hit.map { Elements.node(of: $0).role == "AXPopUpButton" } ?? false
@@ -284,6 +285,15 @@ enum Commands {
     static func checkIsNotBehindModalDialog(_ window: NSWindow?) throws {
         guard let dialog = NSApp.modalWindow, window !== dialog else { return }
         throw MacUIError.invalidInput("A dialog is open and waits for an answer: click one of its buttons")
+    }
+
+    /// A click on such a control would do nothing, because its action is replaced; this tells the caller why.
+    private static func checkStaysInCopy(_ window: NSWindow, at point: NSPoint) throws {
+        let hit = window.contentView?.superview?.hitTest(window.convertPoint(fromScreen: point))
+        guard let control = sequence(first: hit, next: { $0?.superview }).lazy.compactMap({ $0 as? NSControl }).first,
+            let action = control.action, sharedSpellingActions.contains(NSStringFromSelector(action))
+        else { return }
+        throw MacUIError.refused("This control changes something outside the copy; it is not available in a live session")
     }
 
     static func checkIsEnabled(_ object: NSObject) throws {

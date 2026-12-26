@@ -160,6 +160,7 @@ func blockExits() {
     replace(NSPrintOperation.self, "runOperation", { (_: AnyObject) -> Bool in blocked("print"); return false } as @convention(block) (AnyObject) -> Bool)
     blockOtherProcesses()
     blockDesktopChanges()
+    blockSharedSpelling()
 }
 
 /// An alert's modal loop runs, so that the app gets the answer given to it. Any other stays blocked and reported.
@@ -190,6 +191,21 @@ func findOpenAlert() -> String? {
         (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap(texts)
     }
     return alert.contentView.map(texts)?.first { !$0.isEmpty } ?? ""
+}
+
+/// The Spelling panel's controls that change or open something outside the copy: the user's dictionary (Learn),
+/// Dictionary (Define) and the spelling language of every app.
+let sharedSpellingActions = ["_learn:", "_define:", "_changeLanguage:"]
+
+/// `learnWord:` and `unlearnWord:` write the user's dictionary also for the app and its text views.
+@MainActor
+private func blockSharedSpelling() {
+    let unblocked = (sharedSpellingActions + ["learnWord:", "unlearnWord:"]).filter { name in
+        let block: @convention(block) (AnyObject, AnyObject?) -> Void = { _, _ in say("BLOCKED \(name)") }
+        return !replaceAndProve(NSSpellChecker.self, name, block)
+    }
+    say("shared spelling blocked unblocked=\(unblocked)")
+    if !unblocked.isEmpty { say("FATAL shared spelling not blocked: \(unblocked)"); _exit(94) }
 }
 
 /// Replaces the method and checks that a message to the class now reaches the block.
@@ -298,7 +314,7 @@ private func blockDesktopChanges() {
 let otherProcessActions = [
     "_rvMenuItemAction", "_searchWithGoogleFromMenu:", "_performStandardShareMenuItem:", "showWritingTools:",
     "startSpeaking:", "stopSpeaking:", "_handleInsertFromContactsCommand:", "_handleInsertFromPasswordsCommand:",
-    "_handleInsertFromCreditCardsCommand:", "startDictation:", "orderFrontCharacterPalette:", "showHelp:",
+    "_handleInsertFromCreditCardsCommand:", "startDictation:", "orderFrontCharacterPalette:", "showHelp:", "learnSpelling:",
 ]
 
 nonisolated(unsafe) var capturedMenu: NSMenu? { didSet { highlightedMenuPath = [] } }
