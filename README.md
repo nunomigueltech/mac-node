@@ -14,6 +14,8 @@ VM (paseo)                                      Mac mini (builder)
 - `Sources/MacRunCore`, `Sources/mac-run`: the `mac-run` command (queue, jobs, workspaces, sessions, simulators, cleanup, doctor).
 - `Sources/DispatchCore`, `Sources/mac-node-dispatch`: the SSH forced command and its allowlist.
 - `Sources/UICore`, `Sources/macui`: the macOS UI helper, which acts only on the app under test.
+- `Sources/LiveCopyCore`: what starts a hidden copy and talks to it, shared by `mac-run` and the test layer.
+- `HiddenUILayer/`: the layer that `hidden-ui` jobs compile a client's UI tests against; installed beside `mac-run` as sources.
 - `Tests`: Swift unit tests.
 - `vm/`: the TypeScript VM side (`vm/src/mcp` the MCP server, `vm/src/cli` the `mac-test` command, `vm/src/core` what they share).
 - `fixtures/`: a tiny multiplatform app and package used to test the service.
@@ -70,8 +72,9 @@ Job runners and session keepers are started from the SSH session as their own se
 
 ### When a resource is busy
 
-- The five resources are `mac-desktop` (1), `sim-slot` (2: `sim-slot-1` and `sim-slot-2`), `build` (1), `live-slot` (4: `live-slot-1` to `live-slot-4`) and `package-slot` (2: `package-slot-1` and `package-slot-2`). They are kernel `flock` locks, which the kernel drops when their holder dies, so a crash leaves nothing stale. A job also holds its workspace lock, so two jobs never run in one workspace.
-- A job never holds two of them at once. A package test job compiles under `build` and runs its tests under a `package-slot`, so other jobs can build meanwhile. A UI session holds `mac-desktop`, one `sim-slot` or one of four `live-slot`s for its whole life, so a job and a desktop session exclude each other.
+- The resources are `mac-desktop` (1), `sim-slot` (2: `sim-slot-1` and `sim-slot-2`), `build` (1), `package-slot` (2: `package-slot-1` and `package-slot-2`) and the [hidden copy slots](docs/mac-run.md#hidden-copy-slots): `live-slot` (4), `uitest-slot` (4) and `shared-slot` (4), which live sessions and UI tests both take. They are kernel `flock` locks, which the kernel drops when their holder dies, so a crash leaves nothing stale. A job also holds its workspace lock, so two jobs never run in one workspace.
+- A job never holds two of them at once. A package test job compiles under `build` and runs its tests under a `package-slot`, so other jobs can build meanwhile. A UI session holds `mac-desktop`, one `sim-slot` or one hidden copy slot for its whole life, so a job and a desktop session exclude each other.
+- A `hidden-ui` job runs UI tests in hidden copies of the app, off the desktop. Up to 8 run at once and jobs share the copy slots by demand ([Hidden UI tests](docs/mac-run.md#hidden-ui-tests)).
 - A job that cannot get a lock stays in the state `waiting_for_lock`, with a message such as `Waiting for mac-desktop: 2nd in line, behind ci job <id>; held by agent job <id> since 14:02`, and polls for the lock. Waiting jobs take a lock in order of submission time, where a CI job counts as submitted 15 minutes earlier. A waiter whose turn has not come leaves a free lock alone, and a waiter that crashed, timed out or was cancelled leaves the line at once.
 - The wait limit is counted from submission (`--lock-wait-seconds`, default 3600). After that the job ends with outcome `lock_timeout`, and `mac-test` exits with 3. Retry later or do other work.
 - A UI session waits for its resource in the same line as the jobs (in the same order), in the state `waiting`, with a message naming its place. The session keeps its place while a client polls it (`mac_wait` does that, and so does any `ui` or `session` call), and gives it up with `start_failed` after 120 s without a poll or 3600 s in total. The idle and 20-minute limits start when it gets the resource.
@@ -88,7 +91,7 @@ Job runners and session keepers are started from the SSH session as their own se
 5. The session ends when the agent calls `ui_session_end`, after 2 minutes without activity (`idle`), or 20 minutes after it became active (`time_limit`). The keeper checks every second. It then stops the app, deletes the session's internal folder and the simulator copy (iOS), releases the lock and writes `ended` with its `end_reason`.
 6. If the keeper dies, readers report the session as `ended` with `keeper_died`, and `reap` records it, stops the macOS app and deletes the session's internal folder.
 
-A live session (`target` `live`, Carrel Writer only) drives a hidden copy of the macOS Debug app instead, without the desktop, so up to four run at once. `libInject.dylib`, installed beside `mac-run`, is loaded into the copy. It supports fewer actions and lasts longer (15 minutes idle, 2 hours in total). See [Live sessions](docs/mac-run.md#live-sessions).
+A live session (`target` `live`, Carrel Writer only) drives a hidden copy of the macOS Debug app instead, without the desktop, so up to eight run at once. `libInject.dylib`, installed beside `mac-run`, is loaded into the copy. It supports fewer actions and lasts longer (15 minutes idle, 2 hours in total). See [Live sessions](docs/mac-run.md#live-sessions).
 
 ### Scheduled work
 
@@ -121,7 +124,7 @@ make dist
 sudo install/mac.sh
 ```
 
-`make dist` builds the three Swift programs and the harness of live sessions (`libInject.dylib`), configures `rrsync` to use Homebrew's rsync, builds the XCTest session driver into `dist/mac/xcdriver` (`scripts/build-xcdriver.sh`; its runner is ad-hoc signed and needs no privacy grant) and fetches the pinned AXe. `sudo install/mac.sh` copies them into `/usr/local/libexec/mac-node`, links them in `/usr/local/bin` and creates the missing folders under `/Volumes/Build`.
+`make dist` builds the three Swift programs and the harness of live sessions (`libInject.dylib`), copies the sources of the hidden UI test layer into `dist/mac/hidden-ui`, configures `rrsync` to use Homebrew's rsync, builds the XCTest session driver into `dist/mac/xcdriver` (`scripts/build-xcdriver.sh`; its runner is ad-hoc signed and needs no privacy grant) and fetches the pinned AXe. `sudo install/mac.sh` copies them into `/usr/local/libexec/mac-node`, links them in `/usr/local/bin` and creates the missing folders under `/Volumes/Build`.
 
 Optionally, to keep `macui`'s grants across upgrades, sign it with your Developer ID: `security find-identity -v -p codesigning` lists the names, then `make dist SIGN_IDENTITY="Developer ID Application: Name (TEAMID)"` signs `macui` (identifier `com.mac-node.macui`, with a secure timestamp, so the Mac needs to reach Apple's timestamp server). If the keychain is locked (it is over SSH), run `security unlock-keychain` in that shell first. `make dist` fails rather than fall back to an ad-hoc signature when signing fails, and `sudo install/mac.sh` prints the signature it installed. `mac-run` and `mac-node-dispatch` stay ad-hoc signed because no grant depends on them. This is untested on this Mac until the owner's install: the certificate is in the admin's keychain, not builder's.
 
@@ -156,7 +159,7 @@ Finally, as `paseo` on the VM: `mac-test doctor`.
 |---|---|
 | `mac_status` | Is the Mac reachable, who holds each resource, queue, free disk, internal disk and test stages, Xcode version, Wi-Fi, memory pressure |
 | `mac_build` | `path`, `platform` (`macos`, `ios-sim`), optional `scheme`, `device`, `clean` (see [Cleaning the build folder](docs/mac-run.md#cleaning-the-build-folder)). Syncs, queues a build, returns `job_id` |
-| `mac_test` | As `mac_build`, plus `kind` (`package`, `unit`, `ui`, `all`) and optional `only` and `test_timeout_seconds` (1 to 600, default 300: the time limit of each UI test; `ui` and `all` only) |
+| `mac_test` | As `mac_build`, plus `kind` (`package`, `unit`, `ui`, `hidden-ui`, `all`) and optional `only` and `test_timeout_seconds` (1 to 600, default 300: the time limit of each UI test; `ui`, `hidden-ui` and `all` only). `hidden-ui` is macOS and Carrel Writer only |
 | `mac_wait` | `ids` (1 to 4 job or session ids): waits until one job ends or one session is active or ended, at most 240 s (40 s for a client other than Claude Code and Codex), then up to 25 s (12 s) to fetch results. A finished job carries what `mac_results` returns; `next` lists the ids still open |
 | `mac_job` | `job_id`, `wait_seconds` (0 to 60), `include_log` (default false): state, message, outcome and timestamps; the new log lines only with `include_log` |
 | `mac_results` | Summary, failures with file and line, failure screenshots, warnings (such as windows a UI test left open, or tests re-run after the display changed) |
@@ -178,7 +181,7 @@ mac-test status
 mac-test wait <job-id> [--timeout SECONDS]
 mac-test wait-session <session-id> [--timeout SECONDS]
 mac-test build <path> --platform macos|ios-sim [--scheme S] [--device D] [--clean]
-mac-test test <path> --kind package|unit|ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]... [--test-timeout SECONDS] [--clean]
+mac-test test <path> --kind package|unit|ui|hidden-ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]... [--test-timeout SECONDS] [--clean]
 mac-test gc [--dry-run] [--nightly | --weekly]
 mac-test drain [--resume]
 mac-test reap
@@ -316,7 +319,7 @@ Not fixed here; the owner should know:
 
 Until the forced command is installed, set `MAC_NODE_DEV_DISPATCH` on the VM to the path of a `mac-node-dispatch` binary relative to builder's home (for example `mac-node-dev/lead/.build/release/mac-node-dispatch`). The client then runs `scripts/dispatch-over-ssh.sh`, which passes the command to that binary over ssh as sshd would. `doctor` warns (`dev-mode`) while the variable is set. The root-owned helper `mac-dev` (`push`, `run`, `pull`) copies a development build to the Mac and runs commands there; it is temporary.
 
-A debug build of `mac-run` on the Mac can start [live sessions](docs/mac-run.md#live-sessions) without an install: set `MACNODE_DEV_ROOT` to a folder under `~/mac-node-dev`, which holds its jobs, sessions, locks and stage. With it set, only live sessions can be started.
+A debug build of `mac-run` on the Mac can start [live sessions](docs/mac-run.md#live-sessions) without an install: set `MACNODE_DEV_ROOT` to a folder under `~/mac-node-dev`, which holds its jobs, sessions, locks and stage. With it set, only live sessions and `hidden-ui` jobs can be started.
 
 ### Installing the mac-dev helper
 
