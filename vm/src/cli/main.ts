@@ -79,13 +79,13 @@ const defaultWaitTimeoutSeconds = 3600;
 const maxWaitTimeoutSeconds = 7200;
 
 const platforms = ["macos", "ios-sim"] as const;
-const testKinds = ["package", "unit", "ui", "all"] as const;
+const testKinds = ["package", "unit", "ui", "hidden-ui", "all"] as const;
 const usage = `Usage:
   mac-test status
   mac-test wait <job-id> [--timeout SECONDS]
   mac-test wait-session <session-id> [--timeout SECONDS]
   mac-test build <path> --platform macos|ios-sim [--scheme S] [--device D] [--clean]
-  mac-test test <path> --kind package|unit|ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]... [--test-timeout SECONDS] [--clean]
+  mac-test test <path> --kind package|unit|ui|hidden-ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]... [--test-timeout SECONDS] [--clean]
   mac-test gc [--dry-run] [--nightly | --weekly]
   mac-test drain [--resume]
   mac-test reap
@@ -94,7 +94,8 @@ const usage = `Usage:
 
 --device (ios-sim): iphone (default), ipad, or a simulator model name such as "iPhone 16e"; each run uses its own copy, deleted afterwards.
 --clean (build and test): remove this workspace's DerivedData on the Mac before the job builds, for when stale build products break a build; it forces a full rebuild, so do not use it routinely.
---test-timeout (ui and all): time limit of each UI test in seconds, 1 to 600, default 300; a test that runs longer fails by name.
+--kind hidden-ui (macOS, Carrel Writer only): UI tests against hidden copies of the app, without the desktop. Incomplete tests are counted apart from passed ones; run a test that is not supported there with --kind ui.
+--test-timeout (ui, hidden-ui and all): time limit of each UI test in seconds, 1 to 600, default 300; a test that runs longer fails by name.
 
 wait follows a job that mac_build or mac_test started until it ends, then prints the results like test does and exits with the same code. A subagent's prompt cache expires after 5 minutes: if you are a subagent (started by another agent with its Agent tool), run "mac-test wait <job-id> --timeout 270" in the foreground with a command timeout of 330000 ms; on exit 6 run it again at once, until it exits with another code. Otherwise run "mac-test wait <job-id>" once as a background command, with a timeout of at least 90 minutes (5400000 ms), because a job can wait 60 minutes for the Mac and then run; do not poll mac_job from the conversation. --timeout: 1 to 7200 seconds, no limit by default; it exits 6 when the job has not ended by then. Ctrl-C or killing it leaves the job running; it exits 4 after 10 minutes without the Mac, or at the timeout when the Mac is then unreachable.
 
@@ -733,9 +734,11 @@ function printResults({ results, localResultsDirectory, failureScreenshots }: Fe
   const summary = results.summary;
   if (summary !== null) {
     if (summary.counts !== undefined) {
-      const { passed, failed, skipped, total } = summary.counts;
-      io.out(`Tests: ${passed} passed, ${failed} failed, ${skipped} skipped of ${total}`);
+      const { passed, failed, skipped, total, incomplete } = summary.counts;
+      const incompletePart = incomplete ? `, ${incomplete} incomplete` : "";
+      io.out(`Tests: ${passed} passed, ${failed} failed${incompletePart}, ${skipped} skipped of ${total}`);
     }
+    summary.incomplete?.forEach(({ target, test, reason }) => io.out(`INCOMPLETE ${target}/${test}: ${reason}`));
     for (const failure of summary.failures) {
       const name = [failure.target, failure.test].filter((part) => part !== undefined).join("/");
       const location = formatLocation(failure.file, failure.line);
