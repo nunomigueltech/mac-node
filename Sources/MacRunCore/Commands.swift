@@ -94,7 +94,23 @@ struct MacRun {
         }
     }
 
+    /// A development root has its own jobs, sessions and locks, but production's simulators and caches: what would
+    /// run tests or delete there is refused.
+    private func refuseOnDevelopmentRoot(_ command: Command) throws {
+        guard paths.isDevelopmentRoot else { return }
+        let isRefused =
+            switch command {
+            case .submit, .runJob, .reap, .simsSetup, .gc: true
+            case .sessionStart(let request): request.target != .live
+            default: false
+            }
+        guard isRefused else { return }
+        throw CommandLineError.refused(
+            "A development root allows only live sessions; unset \(MacTestPaths.developmentRootVariable)")
+    }
+
     private func execute(_ command: Command) throws -> CommandResult {
+        try refuseOnDevelopmentRoot(command)
         switch command {
         case .help(let usage): return .output(usage)
         case .workspaceInit(let sourcePath, let branch, let client):
@@ -439,7 +455,10 @@ struct MacRun {
 /// Entry point used by `main.swift`.
 public enum MacRunMain {
     public static func run(arguments: [String]) -> Int32 {
-        let paths = MacTestPaths.production
+        run(arguments: arguments, paths: MacTestPaths.current)
+    }
+
+    static func run(arguments: [String], paths: MacTestPaths) -> Int32 {
         let macRun = MacRun(paths: paths, clock: { Date() }, jobLaunching: .detachedProcess(paths: paths),
             sessionLaunching: .detachedProcess(paths: paths),
             executableDirectory: ExecutableLocation.currentExecutableDirectory,

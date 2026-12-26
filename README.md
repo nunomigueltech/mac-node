@@ -70,8 +70,8 @@ Job runners and session keepers are started from the SSH session as their own se
 
 ### When a resource is busy
 
-- The three resources are `mac-desktop` (1), `sim-slot` (2: `sim-slot-1` and `sim-slot-2`) and `build` (1). They are kernel `flock` locks, which the kernel drops when their holder dies, so a crash leaves nothing stale. A job also holds its workspace lock, so two jobs never run in one workspace.
-- A job never holds two of the three at once. A UI session holds `mac-desktop` or one `sim-slot` for its whole life, so a job and a session exclude each other.
+- The four resources are `mac-desktop` (1), `sim-slot` (2: `sim-slot-1` and `sim-slot-2`), `build` (1) and `live-slot` (4: `live-slot-1` to `live-slot-4`). They are kernel `flock` locks, which the kernel drops when their holder dies, so a crash leaves nothing stale. A job also holds its workspace lock, so two jobs never run in one workspace.
+- A job never holds two of the three at once. A UI session holds `mac-desktop`, one `sim-slot` or one of four `live-slot`s for its whole life, so a job and a desktop session exclude each other.
 - A job that cannot get a lock stays in the state `waiting_for_lock`, with a message such as `Waiting for mac-desktop: 2nd in line, behind ci job <id>; held by agent job <id> since 14:02`, and polls for the lock. Waiting jobs take a lock in order of submission time, where a CI job counts as submitted 15 minutes earlier. A waiter whose turn has not come leaves a free lock alone, and a waiter that crashed, timed out or was cancelled leaves the line at once.
 - The wait limit is counted from submission (`--lock-wait-seconds`, default 3600). After that the job ends with outcome `lock_timeout`, and `mac-test` exits with 3. Retry later or do other work.
 - A UI session waits for its resource in the same line as the jobs (in the same order), in the state `waiting`, with a message naming its place. The session keeps its place while a client polls it (`mac-test wait-session <id>` does that, also when run again and again with a short `--timeout`; so does any `ui` or `session` call), and gives it up with `start_failed` after 120 s without a poll or 3600 s in total. The idle and 20-minute limits start when it gets the resource.
@@ -81,11 +81,13 @@ Job runners and session keepers are started from the SSH session as their own se
 ### A UI session
 
 1. The app must first be built by a passing `mac_build` or `mac_test` job for the same platform.
-2. `ui_session_start` runs `mac-run session-start --target mac|ios --app-job <job-id>`. The Mac creates `sessions/<session-id>/`, starts `mac-run run-session <session-id>` detached and answers with state `starting`. `mac-node-mcp` polls `mac-run session` and returns the first screenshot once the state is `active`.
+2. `ui_session_start` runs `mac-run session-start --target mac|ios|live --app-job <job-id>`. The Mac creates `sessions/<session-id>/`, starts `mac-run run-session <session-id>` detached and answers with state `starting`. `mac-node-mcp` polls `mac-run session` and returns the first screenshot once the state is `active`.
 3. The keeper takes `session.lock` and then its resource, without waiting. On macOS it stops any app left running from the stage, then copies the app into the session's folder on the internal disk, `~/Library/Caches/mac-node/stage/sessions/<session-id>/` (`macui` disclaims responsibility, so it lacks sshd's Full Disk Access, and anything it touches on `/Volumes/Build` raises a removable-volume prompt and blocks), then launches the copy with `macui launch` (not while a system dialog is on screen: the start fails and names it), hides the other apps on the desktop, brings the app to the front and waits until it has a window (after every later launch too), with its home directory redirected to `home-<n>/` in that folder; the app's output, screenshots and typed text are there too. On macOS with the XCTest driver (the default) it then copies the driver into `driver/` in that folder and starts it with `xcodebuild test-without-building`; it stops the driver again before it stops the app. On iOS it first checks the pinned AXe version, then checks out a copy of a golden simulator, installs the app and launches it.
 4. Each tool call (`tap`, `type_text`, `screenshot` and the others) runs `mac-run ui <action> --session <id>`. One action runs at a time per session. Each call counts as activity and returns a screenshot. On macOS the action goes through the session's driver: the XCTest driver by default (a UI test that the keeper runs for the length of the session; it needs no privacy grant) or `macui` (`--driver macui`, the fallback that needs its Accessibility and Screen Recording grants). Both refuse anything but the app under test's windows (exit 77). On iOS it goes through AXe and `simctl`, aimed at the session's own simulator copy.
 5. The session ends when the agent calls `ui_session_end`, after 2 minutes without activity (`idle`), or 20 minutes after it became active (`time_limit`). The keeper checks every second. It then stops the app, deletes the session's internal folder and the simulator copy (iOS), releases the lock and writes `ended` with its `end_reason`.
 6. If the keeper dies, readers report the session as `ended` with `keeper_died`, and `reap` records it, stops the macOS app and deletes the session's internal folder.
+
+A live session (`target` `live`, Carrel Writer only) drives a hidden copy of the macOS Debug app instead, without the desktop, so up to four run at once. `libInject.dylib`, installed beside `mac-run`, is loaded into the copy. It supports fewer actions and lasts longer (15 minutes idle, 2 hours in total). See [Live sessions](docs/mac-run.md#live-sessions).
 
 ### Scheduled work
 
@@ -106,7 +108,7 @@ The owner runs every step. The installers are idempotent. Each is run from a clo
 
 ### Where things land
 
-- Mac: real files in `/usr/local/libexec/mac-node/` (`mac-run`, `mac-node-dispatch`, `macui`, `rrsync`, `AXe/`, `xcdriver/`), root-owned, with symlinks in `/usr/local/bin`. This differs from "binaries in `/usr/local/bin`" because `mac-run` finds `macui`, `rrsync`, the `AXe/` folder and the `xcdriver/` folder (the XCTest session driver) beside its real executable.
+- Mac: real files in `/usr/local/libexec/mac-node/` (`mac-run`, `mac-node-dispatch`, `macui`, `libInject.dylib`, `rrsync`, `AXe/`, `xcdriver/`), root-owned, with symlinks in `/usr/local/bin`. This differs from "binaries in `/usr/local/bin`" because `mac-run` finds `macui`, `rrsync`, the `AXe/` folder and the `xcdriver/` folder (the XCTest session driver) beside its real executable.
 - VM: the code in `/usr/local/lib/mac-node`, root-owned, with small wrappers `mac-node-mcp` and `mac-test` in `/usr/local/bin`.
 
 ### On the Mac, as the admin user
@@ -118,7 +120,7 @@ make dist
 sudo install/mac.sh
 ```
 
-`make dist` builds the three Swift products, configures `rrsync` to use Homebrew's rsync, builds the XCTest session driver into `dist/mac/xcdriver` (`scripts/build-xcdriver.sh`; its runner is ad-hoc signed and needs no privacy grant) and fetches the pinned AXe. `sudo install/mac.sh` copies them into `/usr/local/libexec/mac-node`, links them in `/usr/local/bin` and creates the missing folders under `/Volumes/Build`.
+`make dist` builds the three Swift programs and the harness of live sessions (`libInject.dylib`), configures `rrsync` to use Homebrew's rsync, builds the XCTest session driver into `dist/mac/xcdriver` (`scripts/build-xcdriver.sh`; its runner is ad-hoc signed and needs no privacy grant) and fetches the pinned AXe. `sudo install/mac.sh` copies them into `/usr/local/libexec/mac-node`, links them in `/usr/local/bin` and creates the missing folders under `/Volumes/Build`.
 
 Optionally, to keep `macui`'s grants across upgrades, sign it with your Developer ID: `security find-identity -v -p codesigning` lists the names, then `make dist SIGN_IDENTITY="Developer ID Application: Name (TEAMID)"` signs `macui` (identifier `com.mac-node.macui`, with a secure timestamp, so the Mac needs to reach Apple's timestamp server). If the keychain is locked (it is over SSH), run `security unlock-keychain` in that shell first. `make dist` fails rather than fall back to an ad-hoc signature when signing fails, and `sudo install/mac.sh` prints the signature it installed. `mac-run` and `mac-node-dispatch` stay ad-hoc signed because no grant depends on them. This is untested on this Mac until the owner's install: the certificate is in the admin's keychain, not builder's.
 
@@ -158,7 +160,7 @@ Finally, as `paseo` on the VM: `mac-test doctor`.
 | `mac_results` | Summary, failures with file and line, failure screenshots, warnings (such as windows a UI test left open, or tests re-run after the display changed) |
 | `mac_cancel` | Stops a job |
 | `mac_gc` | The regular cleanup; `dry_run` defaults to true |
-| `ui_session_start`, `ui_session_end` | Take and release the Mac desktop or an iOS simulator for an interactive session (2 minutes idle, 20 minutes at most) |
+| `ui_session_start`, `ui_session_end` | Take and release the Mac desktop or an iOS simulator for an interactive session (2 minutes idle, 20 minutes at most); `target` `live` uses a hidden copy off the desktop (15 minutes, 2 hours) |
 | `app_launch`, `app_terminate`, `app_reset` | Control the app in the session |
 | `screenshot`, `ui_tree`, `logs` | Look at the app |
 | `tap`, `click`, `type_text`, `press_key`, `scroll`, `swipe`, `wait_for` | Act on the app |
@@ -311,6 +313,8 @@ Not fixed here; the owner should know:
 ## Development mode
 
 Until the forced command is installed, set `MAC_NODE_DEV_DISPATCH` on the VM to the path of a `mac-node-dispatch` binary relative to builder's home (for example `mac-node-dev/lead/.build/release/mac-node-dispatch`). The client then runs `scripts/dispatch-over-ssh.sh`, which passes the command to that binary over ssh as sshd would. `doctor` warns (`dev-mode`) while the variable is set. The root-owned helper `mac-dev` (`push`, `run`, `pull`) copies a development build to the Mac and runs commands there; it is temporary.
+
+A debug build of `mac-run` on the Mac can start [live sessions](docs/mac-run.md#live-sessions) without an install: set `MACNODE_DEV_ROOT` to a folder under `~/mac-node-dev`, which holds its jobs, sessions, locks and stage. With it set, only live sessions can be started.
 
 ### Installing the mac-dev helper
 

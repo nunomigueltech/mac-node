@@ -114,8 +114,8 @@ struct AppControl {
         try runMacUI(["terminate"] + macUITargetArguments(for: app), timeoutSeconds: Self.macTerminateTimeoutSeconds)
     }
 
-    func stopLeftoversInStage(root: URL, log: (String) -> Void) {
-        desktop.stopLeftoversInStage(root: root, log: log)
+    func stopLeftoversInStage(root: URL, keeping liveSessionDirectories: [URL], log: (String) -> Void) {
+        desktop.stopLeftoversInStage(root: root, keeping: liveSessionDirectories, log: log)
     }
 
     /// Stops every process running from `directory`.
@@ -153,9 +153,8 @@ struct AppControl {
     /// A missing permission (69) carries macui's first line, which names it, and the owner step to fix it.
     func makeError(forMacUIExitStatus exitStatus: Int32, message: String) -> CommandLineError {
         let detail = message.isEmpty ? "no message" : message
+        if let error = CommandLineError.makeCallerError(exitCode: exitStatus, message: detail) { return error }
         switch exitStatus {
-        case 65: return .invalidInput(detail)
-        case 77: return .refused(detail)
         case 69:
             let firstLine = detail.split(whereSeparator: \.isNewline).first.map(String.init) ?? detail
             return .internalFailure("\(firstLine); " + MacUIGrants.ownerStep(macui: macUIPath))

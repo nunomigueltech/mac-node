@@ -97,6 +97,12 @@ extension MacRun {
             var driver = MacOSUIDriver(
                 appControl: appControl, files: session.files, commands: commands, status: session.status)
             return try perform(request, with: &driver, in: session)
+        case .live:
+            let commands = LiveCommandRunner(
+                pipe: LiveCopyPipe(files: session.files))
+            var driver = MacOSUIDriver(
+                appControl: appControl, files: session.files, commands: commands, status: session.status)
+            return try perform(request, with: &driver, in: session)
         case .ios:
             var driver = try IOSUIDriver(appControl: appControl, files: session.files, status: session.status)
             return try perform(request, with: &driver, in: session)
@@ -105,6 +111,10 @@ extension MacRun {
 
     private func requireSupported(_ request: UIRequest, on target: SessionTarget) throws {
         guard !request.operation.isSupported(on: target) else { return }
+        if target == .live {
+            throw CommandLineError.invalidInput(
+                "\(request.action.rawValue) is not supported in a live session; end the session and start a new one")
+        }
         let supportedPlatform = target == .mac ? "iOS" : "macOS"
         let hint =
             switch request.action {

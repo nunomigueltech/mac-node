@@ -13,12 +13,57 @@ public struct MacTestPaths: Sendable {
     /// builder's home folder, in which `TestFileFolders` deletes what test processes leave.
     public let homeDirectory: URL
 
+    /// Whether the root and stage are a development build's own. Simulators, caches and containers are still
+    /// production's, so a command that touches them is refused.
+    public let isDevelopmentRoot: Bool
+
     public static let production = MacTestPaths(
         root: URL(filePath: "/Volumes/Build/mac-test"),
         stageRoot: FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/Caches/mac-node/stage", directoryHint: .isDirectory),
         userTemporaryDirectory: readUserTemporaryDirectory(),
         homeDirectory: FileManager.default.homeDirectoryForCurrentUser)
+
+    /// Names, in a development build, a folder under builder's `mac-node-dev` that holds the whole mac-test root and
+    /// stage, so that nothing it records is read by the installed mac-run.
+    static let developmentRootVariable = "MACNODE_DEV_ROOT"
+
+    /// The paths the running binary works on: the production ones, unless a development build is given its own root.
+    static var current: MacTestPaths {
+        #if DEBUG
+            if let folder = ProcessInfo.processInfo.environment[developmentRootVariable] {
+                return development(folder: folder)
+            }
+        #endif
+        return production
+    }
+
+    #if DEBUG
+        private static func development(folder: String) -> MacTestPaths {
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let allowed = resolvingLinks(home.appending(path: "mac-node-dev", directoryHint: .isDirectory))
+                .path(percentEncoded: false)
+            let root = resolvingLinks(URL(filePath: folder, directoryHint: .isDirectory))
+            precondition(
+                root.path(percentEncoded: false).hasPrefix(allowed), "\(developmentRootVariable) must be a folder under \(allowed)")
+            return MacTestPaths(
+                root: root.appending(path: "mac-test", directoryHint: .isDirectory),
+                stageRoot: root.appending(path: "stage", directoryHint: .isDirectory),
+                userTemporaryDirectory: production.userTemporaryDirectory, homeDirectory: home, isDevelopmentRoot: true)
+        }
+
+        /// `url` with every link in it resolved, also when its last folders do not exist yet.
+        static func resolvingLinks(_ url: URL) -> URL {
+            let standard = url.standardizedFileURL
+            if let real = realpath(standard.path(percentEncoded: false), nil) {
+                defer { free(real) }
+                return URL(filePath: String(cString: real), directoryHint: .isDirectory)
+            }
+            guard standard.pathComponents.count > 1 else { return standard }
+            return resolvingLinks(standard.deletingLastPathComponent())
+                .appending(path: standard.lastPathComponent, directoryHint: .isDirectory)
+        }
+    #endif
 
     /// Not `FileManager.temporaryDirectory`, which `TMPDIR` overrides.
     private static func readUserTemporaryDirectory() -> URL {
@@ -32,11 +77,14 @@ public struct MacTestPaths: Sendable {
     /// its name is not a workspace id.
     public static let sessionStagesFolderName = "sessions"
 
-    public init(root: URL, stageRoot: URL, userTemporaryDirectory: URL, homeDirectory: URL) {
+    public init(
+        root: URL, stageRoot: URL, userTemporaryDirectory: URL, homeDirectory: URL, isDevelopmentRoot: Bool = false
+    ) {
         self.root = root
         self.stageRoot = stageRoot
         self.userTemporaryDirectory = userTemporaryDirectory
         self.homeDirectory = homeDirectory
+        self.isDevelopmentRoot = isDevelopmentRoot
     }
 
     public var jobsDirectory: URL { root.appending(path: "jobs", directoryHint: .isDirectory) }

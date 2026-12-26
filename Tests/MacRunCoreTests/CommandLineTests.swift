@@ -1044,7 +1044,9 @@ struct StatusCommandTests {
         let output = try fixture.json(["status"])
 
         let resources = try #require(output["resources"] as? [[String: Any]])
-        #expect(resources.map { $0["name"] as? String } == ["build", "mac-desktop", "sim-slot-1", "sim-slot-2"])
+        #expect(resources.map { $0["name"] as? String } == [
+            "build", "mac-desktop", "sim-slot-1", "sim-slot-2", "live-slot-1", "live-slot-2", "live-slot-3", "live-slot-4",
+        ])
         let buildHolder = try #require(resources[0]["holder"] as? [String: Any])
         #expect(buildHolder["job_id"] as? String == "job-1")
         #expect(buildHolder["client"] as? String == "ci")

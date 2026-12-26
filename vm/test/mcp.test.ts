@@ -174,6 +174,15 @@ describe("mac-node-mcp server", () => {
     assert.equal((await fs.readFile(sshCallsFile, "utf8")).split("\n").filter(Boolean).length, 1);
   });
 
+  it("passesTheLiveTargetAndFixtureToTheMac", async () => {
+    await setMacMode("unreachable");
+    await fs.writeFile(sshWordsFile, "");
+
+    await callTool("ui_session_start", { target: "live", app_job_id: "20260101-000000-123456", fixture: "two-books" });
+
+    assert.match(await fs.readFile(sshWordsFile, "utf8"), /--target.*live.*--fixture.*two-books/);
+  });
+
   it("rejects a build outside the allowed folders", async () => {
     const { isError, output } = await callTool("mac_build", { path: "/etc", platform: "macos" });
 

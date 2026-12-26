@@ -78,16 +78,20 @@ struct DesktopPreparation: Sendable {
     /// Stops what is still running from the stage. With mac-desktop held, nothing in the stage is legitimately
     /// running, and a leftover copy of the app under test would sit in front of the new one and take its clicks
     /// or be found instead of it.
-    func stopLeftoversInStage(root: URL, log: (String) -> Void) {
-        stopProcesses(inside: root, log: log)
+    /// `liveSessionDirectories` are the folders of live sessions whose keeper is alive: their hidden copies run
+    /// from the stage without the desktop.
+    func stopLeftoversInStage(root: URL, keeping liveSessionDirectories: [URL], log: (String) -> Void) {
+        stopProcesses(inside: root, keeping: liveSessionDirectories, log: log)
     }
 
     /// Stops every process whose executable is inside `directory`: the app a macOS UI test or a session
     /// left running, which LaunchServices started and neither xcodebuild's exit nor a stale pid ends. Asks each to quit, waits up to
     /// `quitGraceSeconds`, then forces the rest. Never fails.
-    func stopProcesses(inside directory: URL, log: (String) -> Void) {
-        let resolvedDirectory = directory.resolvingSymlinksInPath().path(percentEncoded: false)
-        let leftRunning = Self.chooseProcessesToStop(from: readProcesses(), insideDirectory: resolvedDirectory)
+    func stopProcesses(inside directory: URL, keeping keptDirectories: [URL] = [], log: (String) -> Void) {
+        let resolved = { (url: URL) in url.resolvingSymlinksInPath().path(percentEncoded: false) }
+        let kept = keptDirectories.flatMap { Self.chooseProcessesToStop(from: readProcesses(), insideDirectory: resolved($0)) }
+        let leftRunning = Self.chooseProcessesToStop(from: readProcesses(), insideDirectory: resolved(directory))
+            .filter { process in !kept.contains { $0.pid == process.pid } }
         guard !leftRunning.isEmpty else { return }
         leftRunning.forEach { requestQuit($0.pid) }
         var waitedSeconds: TimeInterval = 0

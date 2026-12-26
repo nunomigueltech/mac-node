@@ -158,6 +158,8 @@ struct LockLine: Sendable {
                         lockNames: waitedNames))
             } catch SessionStoreError.notFound {
                 continue  // A session being created has its directory before its files.
+            } catch is DecodingError {
+                continue  // Written by a newer mac-run, such as before a rollback; it must not stop the line.
             }
         }
         return waiters

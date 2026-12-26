@@ -20,7 +20,6 @@ public enum DetachedProcessError: Error, CustomStringConvertible {
 /// started from an SSH session keep it. Used by job runners and session keepers.
 public enum DetachedProcess {
     private static let searchPath = "/usr/bin:/bin:/usr/sbin:/sbin"
-    private static let nullDevicePath = "/dev/null"
     private static let rootDirectoryPath = "/"
 
     /// A minimal environment: the SSH client's variables must not reach the detached process.
@@ -29,16 +28,24 @@ public enum DetachedProcess {
         guard let entry = getpwuid(userID), let home = entry.pointee.pw_dir else {
             throw DetachedProcessError.homeDirectoryUnknown(userID: userID)
         }
-        return ["PATH=\(searchPath)", "HOME=\(String(cString: home))"]
+        var environment = ["PATH=\(searchPath)", "HOME=\(String(cString: home))"]
+        #if DEBUG
+            // A development build's keeper must work on the same development root as the mac-run that started it.
+            environment += ProcessInfo.processInfo.environment
+                .filter { $0.key.hasPrefix("MACNODE_DEV_") }.map { "\($0.key)=\($0.value)" }
+        #endif
+        return environment
     }
 
-    /// Starts `executablePath` with `arguments` (`arguments[0]` is its argv[0]), stdin from /dev/null and
-    /// stdout and stderr appended to `logPath`. Does not wait for it.
+    /// Starts `executablePath` with `arguments` (`arguments[0]` is its argv[0]), stdin from `standardInputPath` and
+    /// stdout appended to `logPath`, and stderr too unless it has a file of its own. Does not wait for it.
     public static func spawn(
         executablePath: String,
         arguments: [String],
         environment: [String],
-        logPath: String
+        logPath: String,
+        standardInputPath: String = "/dev/null",
+        standardErrorPath: String? = nil
     ) throws -> pid_t {
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
@@ -58,10 +65,15 @@ public enum DetachedProcess {
         var fileActions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&fileActions)
         defer { posix_spawn_file_actions_destroy(&fileActions) }
-        posix_spawn_file_actions_addopen(&fileActions, STDIN_FILENO, nullDevicePath, O_RDONLY, 0)
+        posix_spawn_file_actions_addopen(&fileActions, STDIN_FILENO, standardInputPath, O_RDONLY, 0)
         posix_spawn_file_actions_addopen(
             &fileActions, STDOUT_FILENO, logPath, O_WRONLY | O_APPEND | O_CREAT, 0o644)
-        posix_spawn_file_actions_adddup2(&fileActions, STDOUT_FILENO, STDERR_FILENO)
+        if let standardErrorPath {
+            posix_spawn_file_actions_addopen(
+                &fileActions, STDERR_FILENO, standardErrorPath, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+        } else {
+            posix_spawn_file_actions_adddup2(&fileActions, STDOUT_FILENO, STDERR_FILENO)
+        }
         posix_spawn_file_actions_addchdir(&fileActions, rootDirectoryPath)
 
         let argumentPointers = arguments.map { strdup($0) } + [nil]

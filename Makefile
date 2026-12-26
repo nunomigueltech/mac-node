@@ -24,6 +24,7 @@ clean-dist:
 # privacy grants survive an upgrade (scripts/sign-macui.sh). Without SIGN_IDENTITY macui stays ad-hoc signed by the
 # linker, and so do mac-run and mac-node-dispatch, which hold no privacy grant.
 # The XCTest session driver (scripts/build-xcdriver.sh) becomes dist/mac/xcdriver; its runner is ad-hoc signed and needs no grant.
+# libInject.dylib, the harness of live sessions, sits beside mac-run; no app build contains it.
 # AXe is fetched into dist/axe-fetch (fetch-axe.sh refuses an existing destination), then its payload,
 # the directory holding axe and Frameworks/, becomes dist/mac/AXe.
 dist-mac:
@@ -33,7 +34,8 @@ dist-mac:
 	bin_path=$$(swift build -c release --show-bin-path); \
 	for product in mac-run mac-node-dispatch macui; do \
 	    /usr/bin/install -m 755 "$$bin_path/$$product" "dist/mac/$$product"; \
-	done
+	done; \
+	/usr/bin/install -m 755 "$$bin_path/libInject.dylib" dist/mac/libInject.dylib
 	[ "$${SIGN_IDENTITY+set}" != set ] || scripts/sign-macui.sh dist/mac/macui "$$SIGN_IDENTITY"
 	scripts/configure-rrsync.sh dist/mac
 	scripts/build-xcdriver.sh dist/mac/xcdriver

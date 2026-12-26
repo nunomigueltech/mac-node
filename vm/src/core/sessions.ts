@@ -16,7 +16,7 @@ const startBudgetMs = 45_000;
 const maxStartPollWaitSeconds = 10;
 const readBudgetMs = 40_000;
 const endBudgetMs = 10_000;
-const idleReleaseAdvice = "A session releases itself after 2 minutes without a call.";
+const idleReleaseAdvice = "A session releases itself after 2 minutes without a call (a live session after 15).";
 
 /** Actions that only observe the app, so asking again after an unreachable Mac is safe. */
 const readActions: readonly UiAction[] = ["screenshot", "tree", "logs"];
@@ -26,6 +26,7 @@ export interface StartSessionRequest {
   appJobId: string;
   device?: string;
   driver?: SessionDriver;
+  fixture?: string;
 }
 
 /** The session state after a start, with the first screenshot when the session became active in time. */

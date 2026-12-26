@@ -393,6 +393,7 @@ final class SessionTestEnvironment: @unchecked Sendable {
     let poolConfiguration: SimulatorPoolConfiguration
     let events = EventLog()
     let desktop: FakeDesktop
+    let liveCopies = FakeLiveCopies()
 
     var store: SessionStore { SessionStore(paths: paths) }
     var locks: LockTable { LockTable(paths: paths) }
@@ -452,6 +453,7 @@ final class SessionTestEnvironment: @unchecked Sendable {
                 onSleep()
             },
             isTerminationRequested: isTerminationRequested, appControl: appControl, simulatorPool: pool,
+            liveCopies: liveCopies,
             actionLockWaitSeconds: actionLockWaitSeconds)
     }
 
@@ -512,5 +514,36 @@ extension SessionTestEnvironment {
                 app: sessionTestApp, waitingFor: waitingFor),
             for: id)
         return try #require(try LockAcquisition.tryAcquire(store.sessionLock(for: id), holder: nil))
+    }
+}
+
+/// Stands in for the hidden copies: nothing is signed or started.
+final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
+    final class Copy: LiveCopyProcess {
+        let processID: Int32 = 4242
+        var exit: String?
+        private(set) var isStopped = false
+
+        func findExit() -> String? { exit }
+
+        func stop(log: (String) -> Void) { isStopped = true }
+    }
+
+    private(set) var preparedBundleIDs: [String] = []
+    private(set) var startedCopies: [Copy] = []
+
+    func requireInstalledHarness() throws {}
+
+    func prepare(_ app: SessionApp, bundleID: String) throws -> SessionApp {
+        preparedBundleIDs.append(bundleID)
+        var prepared = app
+        prepared.bundleID = bundleID
+        return prepared
+    }
+
+    func start(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> any LiveCopyProcess {
+        let copy = Copy()
+        startedCopies.append(copy)
+        return copy
     }
 }

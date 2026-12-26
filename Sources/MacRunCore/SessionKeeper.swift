@@ -15,6 +15,7 @@ struct SessionKeeper {
     let isTerminationRequested: @Sendable () -> Bool
     let appControl: AppControl
     let simulatorPool: SimulatorPool
+    let liveCopies: any LiveCopyHosting
     /// How long teardown waits for a running action before it proceeds anyway.
     var actionLockWaitSeconds: TimeInterval = 60
 
@@ -68,7 +69,7 @@ struct SessionKeeper {
         } catch {
             return tearDown(session, reason: .startFailed, message: describeForUser(error))
         }
-        return tearDown(session, reason: reason, message: reason.message)
+        return tearDown(session, reason: reason, message: reason.message(under: .of(session.request.target)))
     }
 
     // MARK: Starting
@@ -82,24 +83,27 @@ struct SessionKeeper {
             case .macui, nil: try appControl.requireMacUIPermissions()
             }
         case .ios: try appControl.requireInstalledAXe()
+        case .live: try liveCopies.requireInstalledHarness()
         }
         let resource = try takeResource(for: session)
         emptyDriverTemporaryFolder(of: session)
         if session.request.target == .mac {
-            appControl.stopLeftoversInStage(root: paths.stageRoot, log: { log($0, session) })
+            appControl.stopLeftoversInStage(
+                root: paths.stageRoot, keeping: store.listRunningLiveSessionDirectories(), log: { log($0, session) })
         }
-        try prepareInternalFiles(of: session)
+        try prepareInternalFiles(of: session, in: resource)
         try record(session, state: .starting, message: "Launching \(session.status.app.bundleID)")
 
         switch session.request.target {
         case .mac: try launchMacApp(of: session)
         case .ios: try launchIOSApp(of: session, in: resource)
+        case .live: try startLiveCopy(of: session)
         }
         if session.request.driver == .xctest { try startXCTestDriver(of: session) }
 
         let startedAt = now()
         session.status.startedAt = startedAt
-        session.status.endsAt = startedAt.addingTimeInterval(SessionLimits.durationSeconds)
+        session.status.endsAt = startedAt.addingTimeInterval(SessionLimits.Timeouts.of(session.request.target).durationSeconds)
         try store.touchActivity(session.id, now: startedAt)
         try record(session, state: .active, message: "Active")
         log("Session is active", session)
@@ -112,6 +116,7 @@ struct SessionKeeper {
             switch session.request.target {
             case .mac: [.macDesktop]
             case .ios: Resource.simSlots
+            case .live: Resource.liveSlots
             }
         let candidates = resources.map { locks.lock(for: $0) }
         let waiter = LockWaiter(
@@ -157,16 +162,28 @@ struct SessionKeeper {
         sleep(Self.loopIntervalSeconds)
     }
 
+    private func startLiveCopy(of session: RunningSession) throws {
+        let copy = try liveCopies.start(
+            session.status.app, files: store.files(for: session.id), fixture: session.request.fixture,
+            log: { log($0, session) })
+        session.liveCopy = copy
+        session.status.app.pid = copy.processID
+    }
+
     /// Creates the session's folder on the internal disk and, on macOS, runs the session from a copy of the app
     /// in it: a path on the build volume would stop `macui` and the app at a removable-volume prompt.
-    private func prepareInternalFiles(of session: RunningSession) throws {
+    private func prepareInternalFiles(of session: RunningSession, in resource: Resource) throws {
         let files = store.files(for: session.id)
         try FileManager.default.createDirectory(at: files.internalDirectory, withIntermediateDirectories: true)
-        guard session.request.target == .mac else { return }
+        guard session.request.target != .ios else { return }
         let builtApp = session.status.app
         let copyPath = files.appCopy(named: URL(filePath: builtApp.path).lastPathComponent)
         session.status.app = try appControl.copyMacApp(builtApp, to: copyPath)
         log("Copied \(builtApp.path) to \(copyPath.path)", session)
+        if session.request.target == .live {
+            session.status.app = try liveCopies.prepare(
+                session.status.app, bundleID: LiveCopy.bundleID(of: builtApp.bundleID, in: resource))
+        }
     }
 
     private func launchMacApp(of session: RunningSession) throws {
@@ -203,12 +220,17 @@ struct SessionKeeper {
 
     private func superviseUntilEnd(of session: RunningSession) -> SessionEndReason {
         while true {
+            if let exit = session.liveCopy?.findExit() {
+                log("The hidden copy ended with \(exit): \(LiveCopyHost.tail(of: store.files(for: session.id).liveHarnessLog))", session)
+                return .appExited
+            }
             let decision = SessionLimits.decide(
                 now: now(),
                 startedAt: session.status.startedAt,
                 lastActivityAt: store.readLastActivity(of: session.id) ?? session.status.startedAt,
                 isEndRequested: store.isEndRequested(session.id),
-                isTerminationRequested: isTerminationRequested()
+                isTerminationRequested: isTerminationRequested(),
+                timeouts: .of(session.request.target)
             )
             if case .end(let reason) = decision { return reason }
             sleep(Self.loopIntervalSeconds)
@@ -230,8 +252,11 @@ struct SessionKeeper {
         if let driver = session.xcTestDriver {
             appControl.stopXCTestDriver(driver, files: store.files(for: session.id), log: { log($0, session) })
         }
+        session.liveCopy?.stop(log: { log($0, session) })
         if session.request.target == .mac {
             attempt("stop the app", session) { try appControl.terminateMacApp(session.status.app) }
+        }
+        if session.request.target != .ios {
             appControl.stopProcesses(inside: store.files(for: session.id).internalDirectory, log: { log($0, session) })
         }
         attempt("delete the session's files on the internal disk", session) { try store.deleteInternalFiles(of: session.id) }
@@ -257,11 +282,20 @@ struct SessionKeeper {
         }
     }
 
-    /// Only a macOS session that got `mac-desktop` may delete them; its app has stopped by now.
+    /// Only a session that got its resource may delete them, and its app has stopped by now: a macOS session cleans
+    /// what desktop tests and apps leave, a live session only the container of its own slot.
     private func deleteOldTestFiles(of session: RunningSession) {
-        guard session.request.target == .mac, session.resourceLock != nil else { return }
-        TestFileFolders(paths: paths, now: now)
-            .deleteOldEntries(sessionAppBundleID: session.status.app.bundleID, log: { log($0, session) })
+        guard let resource = session.resourceLock?.lock.name else { return }
+        let testFiles = TestFileFolders(paths: paths, now: now)
+        switch session.request.target {
+        case .mac:
+            testFiles.deleteOldEntries(sessionAppBundleID: session.status.app.bundleID, log: { log($0, session) })
+        case .live:
+            guard let slot = Resource(rawValue: resource) else { return }
+            testFiles.deleteOldEntries(
+                liveBundleID: LiveCopy.bundleID(of: LiveCopy.supportedBundleID, in: slot), log: { log($0, session) })
+        case .ios: break
+        }
     }
 
     /// An action (`app_reset`, `app_launch`) starts the app again and stores its new pid, which
@@ -321,6 +355,7 @@ private final class RunningSession {
     var resourceLock: HeldLock?
     var simulator: PooledSimulator?
     var xcTestDriver: XCTestDriverRun?
+    var liveCopy: (any LiveCopyProcess)?
 
     init(id: SessionID, request: SessionRequest, status: SessionStatus) {
         self.id = id
@@ -337,7 +372,7 @@ enum SessionKeeperError: Error, CustomStringConvertible {
     var description: String {
         switch self {
         case .endRequestedWhileWaiting:
-            return SessionEndReason.endedByClient.message
+            return SessionEndReason.endedByClient.message()
         case .gaveUpWaiting(let lockLabel, let holder):
             let holderDetails = holder.map { ": held by \($0.summary)" } ?? ""
             return "Gave up after \(Int(SessionLimits.lockWaitSeconds)) s waiting for \(lockLabel)\(holderDetails)"

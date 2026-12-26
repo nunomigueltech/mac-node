@@ -5,8 +5,13 @@ public enum Resource: String, Sendable, CaseIterable {
     case macDesktop = "mac-desktop"
     case simSlot1 = "sim-slot-1"
     case simSlot2 = "sim-slot-2"
+    case liveSlot1 = "live-slot-1"
+    case liveSlot2 = "live-slot-2"
+    case liveSlot3 = "live-slot-3"
+    case liveSlot4 = "live-slot-4"
 
     public static let simSlots: [Resource] = [.simSlot1, .simSlot2]
+    public static let liveSlots: [Resource] = [.liveSlot1, .liveSlot2, .liveSlot3, .liveSlot4]
 }
 
 /// Who holds a lock: a job runner or a UI session keeper. The JSON carries `job_id` or `session_id`, never both.

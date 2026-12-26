@@ -172,7 +172,7 @@ private final class UIScenario: @unchecked Sendable {
         var status = try environment.store.readStoredStatus(id)
         status.state = .active
         switch target {
-        case .mac:
+        case .mac, .live:
             status.app.pid = 4321
             status.homeGeneration = 1
         case .ios:
