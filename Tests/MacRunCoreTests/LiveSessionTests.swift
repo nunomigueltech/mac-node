@@ -160,7 +160,8 @@ struct LiveSessionTests {
     @Test func refusesTheActionsALiveSessionCannotDo() {
         #expect(UIOperation.tree(maxDepth: nil).isSupported(on: .live))
         #expect(!UIOperation.reset.isSupported(on: .live))
-        #expect(!UIOperation.terminate.isSupported(on: .live))
+        #expect(UIOperation.terminate.isSupported(on: .live))
+        #expect(UIOperation.launch(arguments: []).isSupported(on: .live))
         #expect(UIOperation.logs(maxBytes: 1).isSupported(on: .live))
         #expect(UIOperation.windowResize(width: 900, height: 700).isSupported(on: .live))
     }
@@ -169,5 +170,24 @@ struct LiveSessionTests {
         #expect(CopyLaunch.arguments(fixture: "plan").contains("--fixture=plan"))
         #expect(CopyLaunch.arguments(fixture: nil).contains("--clean-store"))
         #expect(CopyLaunch.arguments(fixture: nil).first == "-ApplePersistenceIgnoreState")
+    }
+
+    @Test func addsTheKeptStoreAndTheCallersArgumentsAfterItsOwn() {
+        let arguments = CopyLaunch.arguments(fixture: nil, keptStore: "s-1", extra: ["--appearance=dark"])
+
+        #expect(arguments.suffix(2) == ["--kept-store=s-1", "--appearance=dark"])
+    }
+
+    @Test(arguments: ["--appearance=dark", "--short-export-sheet", "--window-width=900", "--value="])
+    func takesAnOptionAsALaunchArgument(_ argument: String) throws {
+        try CopyLaunch.checkLaunchArguments([argument])
+    }
+
+    @Test(arguments: [
+        "--", "-ApplePersistenceIgnoreState", "NO", "/tmp/book.md", "--clean-store", "--fixture=plan", "--fixture",
+        "--kept-store=other", "--render-screens", "--workshop-keep", "--swap-erase",
+    ])
+    func refusesALaunchArgumentThatCouldChangeTheCopysDataOrWayOfRunning(_ argument: String) {
+        #expect(throws: LiveCopyError.self) { try CopyLaunch.checkLaunchArguments(["--appearance=dark", argument]) }
     }
 }

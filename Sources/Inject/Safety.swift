@@ -18,6 +18,7 @@ public func harnessBoot() {
     replyFD = dup(1)
     dup2(2, 1)
     setvbuf(stdout, nil, _IOLBF, 0)
+    if environment["HARNESS_EMPTY_PREFERENCES"] != nil { emptyOwnPreferences() }
     separatePreferences("com.carrelwriter.clean-store", suffix: "-harness\(getpid())")
     MainActor.assumeIsolated {
         hideAllWindows()
@@ -44,6 +45,15 @@ func replace(_ cls: AnyClass, _ name: String, _ block: Any) -> IMP? {
     let implementation = imp_implementationWithBlock(block)
     class_replaceMethod(cls, selector, implementation, method_getTypeEncoding(method))
     return implementation
+}
+
+/// What an earlier session of the slot saved in the copy's own preferences, before the app reads them. Only a live
+/// copy's own domain, by its id: never the installed app's.
+private func emptyOwnPreferences() {
+    guard let bundleID = Bundle.main.bundleIdentifier,
+          bundleID.wholeMatch(of: #/com\.carrelwriter\.live-[0-9]+/#) != nil else { return }
+    UserDefaults.standard.removePersistentDomain(forName: bundleID)
+    say("emptied the preferences of \(bundleID)")
 }
 
 func separatePreferences(_ suite: String, suffix: String) {

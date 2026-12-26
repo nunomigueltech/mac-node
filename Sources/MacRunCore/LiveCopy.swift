@@ -10,8 +10,10 @@ protocol LiveCopyHosting: Sendable {
     func prepare(_ app: SessionApp, bundleID: String) throws -> SessionApp
     /// Proves that the harness keeps this build invisible; throws when it is not proven. The proofs' files go to `files`.
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws
-    /// Proves the same, then starts the copy and returns once it has a window.
-    func start(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> any LiveCopyProcess
+    /// Starts a copy of a proven app with these arguments and returns once it has a window.
+    func launch(
+        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void
+    ) throws -> any LiveCopyProcess
 }
 
 extension SessionFiles {
@@ -28,7 +30,7 @@ extension LiveCopyPipe {
 }
 
 struct LiveCopy {
-    /// The only app that knows the fixture and clean store arguments.
+    /// The only app that knows the fixture and clean store arguments. Every live copy runs under its id.
     static let supportedBundleID = "com.carrelwriter"
     static let harnessFileName = "libInject.dylib"
 
@@ -137,9 +139,11 @@ struct LiveCopyHost: LiveCopyHosting {
 
     // MARK: Starting
 
-    func start(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> any LiveCopyProcess {
-        try prove(app, files: files, fixture: fixture, log: log)
-        return try makeLaunch(app, fixture: fixture, proof: nil).startAndAwaitWindow(files: files.liveCopyFiles, log: log)
+    func launch(
+        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void
+    ) throws -> any LiveCopyProcess {
+        try makeLaunch(app, arguments: arguments, proof: nil, emptiesPreferences: emptiesPreferences)
+            .startAndAwaitWindow(files: files.liveCopyFiles, log: log)
     }
 
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws {
@@ -147,12 +151,14 @@ struct LiveCopyHost: LiveCopyHosting {
         try proveBlock(app, files: files, fixture: fixture, log: log)
     }
 
-    private func makeLaunch(_ app: SessionApp, fixture: String?, proof: String?) -> CopyLaunch {
+    private func makeLaunch(
+        _ app: SessionApp, arguments: [String], proof: String?, emptiesPreferences: Bool
+    ) -> CopyLaunch {
         CopyLaunch(
             executable: URL(filePath: app.path).appending(path: "Contents/MacOS/\(app.executableName)"),
-            arguments: CopyLaunch.arguments(fixture: fixture), harness: harness,
+            arguments: arguments, harness: harness,
             limitSeconds: Int(SessionLimits.Timeouts.of(.live).durationSeconds + Self.harnessLimitMarginSeconds),
-            proof: proof)
+            proof: proof, emptiesPreferences: emptiesPreferences)
     }
 
     private func proveWatchdogOnce(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws {
@@ -185,7 +191,10 @@ struct LiveCopyHost: LiveCopyHosting {
         let inFolder = { (name: String) in files.internalDirectory.appending(path: "proof-\(mode).\(name)") }
         let logFile = inFolder("log")
         let proofFiles = CopyFiles(requestFIFO: inFolder("fifo"), replyFile: inFolder("replies"), harnessLog: logFile)
-        let copy = try makeLaunch(app, fixture: fixture, proof: mode).spawn(files: proofFiles)
+        // The proofs come first in a session, so no copy of it reads what an earlier session left.
+        let launch = makeLaunch(
+            app, arguments: CopyLaunch.arguments(fixture: fixture), proof: mode, emptiesPreferences: true)
+        let copy = try launch.spawn(files: proofFiles)
         // The app's own window has to be up, so that a child window is tried on it.
         let request = try DriverJSON.encode(LiveRequest(id: "proof", command: .hello))
         copy.writeLine(request)

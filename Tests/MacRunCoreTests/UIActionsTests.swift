@@ -784,6 +784,74 @@ struct MacUIActionTests {
         #expect(secondRead["logs"] as? String == "é!")
     }
 
+    private let harnessLog = "HARNESS window class=A\nfirst line\nGUARD beat\nsecond line\n"
+
+    @Test func liveLogsLeaveOutTheHarnesssLinesAndAdvanceTheCursor() throws {
+        let scenario = try UIScenario(target: .live)
+        try Data(harnessLog.utf8).write(to: scenario.files.liveHarnessLog)
+
+        let firstRead = try scenario.ui("logs", ["--max-bytes", "11"])
+        let secondRead = try scenario.ui("logs")
+        let emptyRead = try scenario.ui("logs")
+
+        #expect(firstRead["logs"] as? String == "first line\n")
+        #expect(firstRead["truncated"] as? Bool == true)
+        #expect(secondRead["logs"] as? String == "second line\n")
+        #expect(secondRead["truncated"] as? Bool == false)
+        #expect(emptyRead["logs"] as? String == "")
+    }
+
+    @Test func liveLogsCutALineLongerThanTheChunk() throws {
+        let scenario = try UIScenario(target: .live)
+        try Data("HARNESS start\nabcdefgh\n".utf8).write(to: scenario.files.liveHarnessLog)
+
+        let firstRead = try scenario.ui("logs", ["--max-bytes", "5"])
+        let secondRead = try scenario.ui("logs")
+
+        #expect(firstRead["logs"] as? String == "abcde")
+        #expect(secondRead["logs"] as? String == "fgh\n")
+    }
+
+    @Test func saysToLaunchWhenALiveSessionHasNoApp() throws {
+        let scenario = try UIScenario(target: .live)
+        var status = try scenario.status
+        status.app.pid = nil
+        try scenario.environment.store.writeStatus(status, for: scenario.id)
+
+        let error = scenario.uiFailure("tap", ["--id", "save"])
+
+        #expect(error?.exitCode == 65)
+        #expect(error?.description.contains("app_launch") == true)
+    }
+
+    @Test func refusesALiveLaunchArgumentBeforeItAsksTheKeeper() throws {
+        let scenario = try UIScenario(target: .live)
+
+        let error = scenario.uiFailure("launch", ["--arg", "--fixture=plan"])
+
+        #expect(error?.exitCode == 65)
+        #expect(!FileManager.default.fileExists(atPath: scenario.files.liveAppRequest.path))
+    }
+
+    @Test func asksTheKeeperToStartALiveAppAndReportsWhetherItsDataWasKept() throws {
+        let scenario = try UIScenario(target: .live)
+        let store = scenario.environment.store
+        let id = scenario.id
+        DispatchQueue.global().async {
+            while store.readLiveAppRequest(of: id) == nil { Thread.sleep(forTimeInterval: 0.01) }
+            let request = store.readLiveAppRequest(of: id)!
+            var status = try! store.readStoredStatus(id)
+            status.app.pid = nil  // No copy is there to take a screenshot of.
+            try! store.writeStatus(status, for: id)
+            try! store.writeLiveAppResult(LiveAppResult(id: request.id, data: .kept), of: id)
+        }
+
+        let output = try scenario.ui("launch", ["--arg", "--appearance=dark"])
+
+        #expect(output["data"] as? String == "kept")
+        #expect(store.readLiveAppRequest(of: id)?.change == .launch(arguments: ["--appearance=dark"]))
+    }
+
     @Test func countsEveryCallAsActivityAndReleasesTheActionLock() throws {
         let scenario = try UIScenario(target: .mac)
         scenario.environment.clock.advance(by: 90)

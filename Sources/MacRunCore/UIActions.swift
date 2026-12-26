@@ -54,11 +54,14 @@ struct UIOutput: Encodable {
     var logs: String?
     var truncated: Bool?
     var menu: [MenuEntry]?
+    /// Whether a live app that was started again has the data it had before.
+    var data: LiveData?
+    var note: String?
     var screenshot: UIScreenshot?
 
     private enum CodingKeys: String, CodingKey {
         case sessionID = "session_id"
-        case action, tree, scale, logs, truncated, menu, screenshot
+        case action, tree, scale, logs, truncated, menu, data, note, screenshot
         case coordinateSpace = "coordinate_space"
     }
 }
@@ -106,11 +109,47 @@ extension MacRun {
                 pipe: LiveCopyPipe(files: session.files))
             var driver = MacOSUIDriver(
                 appControl: appControl, files: session.files, commands: commands, status: session.status)
+            switch request.operation {
+            case .launch(let arguments):
+                return try changeLiveApp(.launch(arguments: arguments), for: request, with: driver, in: session)
+            case .terminate: return try changeLiveApp(.terminate, for: request, with: driver, in: session)
+            case .logs: break
+            default:
+                guard session.status.app.pid != nil else {
+                    throw CommandLineError.invalidInput(
+                        "No app is running in this session (app_terminate quit it, or it did not start again); call app_launch")
+                }
+            }
             return try perform(request, with: &driver, in: session)
         case .ios:
             var driver = try IOSUIDriver(appControl: appControl, files: session.files, status: session.status)
             return try perform(request, with: &driver, in: session)
         }
+    }
+
+    /// The session keeper quits and starts a live app; the screenshot is taken of the copy it left running.
+    private func changeLiveApp(
+        _ change: LiveAppChange, for request: UIRequest, with driver: MacOSUIDriver, in session: ActiveSession
+    ) throws -> UIOutput {
+        if case .launch(let arguments) = change {
+            do {
+                try CopyLaunch.checkLaunchArguments(arguments)
+            } catch {
+                throw CommandLineError.invalidInput("\(error)")
+            }
+        }
+        let result = try session.store.askKeeper(to: change, of: session.id, now: clock())
+        if let problem = result.error { throw CommandLineError.invalidInput(problem) }
+
+        var output = UIOutput(sessionID: session.id.rawValue, action: request.action.rawValue)
+        output.data = result.data
+        output.note = result.note
+        let changedApp = MacOSUIDriver(
+            appControl: driver.appControl, files: driver.files, commands: driver.commands,
+            status: try session.store.readStoredStatus(session.id))
+        output.screenshot = try changedApp.captureScreenshot()
+        try session.store.touchActivity(session.id, now: clock())
+        return output
     }
 
     private func requireSupported(_ request: UIRequest, on target: SessionTarget) throws {

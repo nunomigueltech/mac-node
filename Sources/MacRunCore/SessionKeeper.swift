@@ -168,11 +168,31 @@ struct SessionKeeper {
     }
 
     private func startLiveCopy(of session: RunningSession) throws {
-        let copy = try liveCopies.start(
+        try liveCopies.prove(
             session.status.app, files: store.files(for: session.id), fixture: session.request.fixture,
             log: { log($0, session) })
+        try launchLiveCopy(of: session, extraArguments: [], isFirstStart: true)
+    }
+
+    /// Starts a copy of the proven app and records what it opened. Returns whether it has the data of the copy
+    /// before it, which only a build that knows the kept store argument can.
+    @discardableResult
+    private func launchLiveCopy(
+        of session: RunningSession, extraArguments: [String], isFirstStart: Bool
+    ) throws -> LiveData {
+        let keptStore = session.id.rawValue
+        // Such a build prepares a fixture anew at each start, so a later start leaves the fixture out.
+        let isInKeptStore = session.openDatabases.contains { $0.contains("/tmp/\(keptStore)/") }
+        let copy = try liveCopies.launch(
+            session.status.app, files: store.files(for: session.id),
+            arguments: CopyLaunch.arguments(
+                fixture: isInKeptStore ? nil : session.request.fixture, keptStore: keptStore, extra: extraArguments),
+            emptiesPreferences: isFirstStart, log: { log($0, session) })
+        let data: LiveData = !copy.openDatabases.isEmpty && copy.openDatabases == session.openDatabases ? .kept : .new
         session.liveCopy = copy
+        session.openDatabases = copy.openDatabases
         session.status.app.pid = copy.processID
+        return data
     }
 
     /// Creates the session's folder on the internal disk and, on macOS, runs the session from a copy of the app
@@ -238,7 +258,70 @@ struct SessionKeeper {
                 timeouts: .of(session.request.target)
             )
             if case .end(let reason) = decision { return reason }
+            answerLiveAppRequest(of: session)
             sleep(Self.loopIntervalSeconds)
+        }
+    }
+
+    // MARK: Quitting and starting a live app again
+
+    /// Carries out the request of a `ui launch` or `ui terminate` call that waits for it, once.
+    private func answerLiveAppRequest(of session: RunningSession) {
+        guard let request = takeLiveAppRequest(of: session) else { return }
+        guard now() < request.expiresAt else {
+            log("Left out a request to \(request.change.name) the app that expired", session)
+            return
+        }
+        let result: LiveAppResult
+        switch request.change {
+        case .terminate:
+            let isKilled = quitLiveCopy(of: session)
+            result = LiveAppResult(id: request.id, note: isKilled ? LiveAppResult.killedNote : nil)
+        case .launch(let arguments):
+            result = relaunchLiveCopy(of: session, request: request.id, arguments: arguments)
+        }
+        attempt("record the app's process", session) { try record(session, state: .active, message: "Active") }
+        answer(result, of: session)
+    }
+
+    /// A start that fails leaves the session with no app, so that the next call can start it with other arguments.
+    private func relaunchLiveCopy(of session: RunningSession, request: String, arguments: [String]) -> LiveAppResult {
+        let isKilled = quitLiveCopy(of: session)
+        do {
+            let data = try launchLiveCopy(of: session, extraArguments: arguments, isFirstStart: false)
+            return LiveAppResult(id: request, data: data, note: isKilled ? LiveAppResult.killedNote : nil)
+        } catch {
+            let failure = "The app did not start again: \(describeForUser(error)). "
+                + "The session has no app now; call app_launch again"
+            log(failure, session)
+            return LiveAppResult(id: request, error: failure)
+        }
+    }
+
+    /// Returns whether the copy had to be killed.
+    private func quitLiveCopy(of session: RunningSession) -> Bool {
+        guard let copy = session.liveCopy else { return false }
+        session.liveCopy = nil
+        session.status.app.pid = nil
+        return copy.quit(log: { log($0, session) })
+    }
+
+    private func takeLiveAppRequest(of session: RunningSession) -> LiveAppRequest? {
+        guard session.request.target == .live, let request = store.readLiveAppRequest(of: session.id),
+            request.id != session.answeredRequestID
+        else { return nil }
+        session.answeredRequestID = request.id
+        return request
+    }
+
+    private func refuseLiveAppRequest(of session: RunningSession) {
+        guard let request = takeLiveAppRequest(of: session) else { return }
+        answer(LiveAppResult(id: request.id, error: LiveAppResult.sessionEndingError), of: session)
+    }
+
+    private func answer(_ result: LiveAppResult, of session: RunningSession) {
+        attempt("answer the request about the app", session) {
+            try store.writeLiveAppResult(result, of: session.id)
         }
     }
 
@@ -312,9 +395,11 @@ struct SessionKeeper {
     private func acquireActionLockForTeardown(of session: RunningSession) -> HeldLock? {
         let holder = LockHolder(sessionID: session.id.rawValue, client: session.request.client, since: now())
         do {
-            return try LockAcquisition.acquire(
-                store.actionLock(for: session.id), holder: holder, waitSeconds: actionLockWaitSeconds,
-                pollInterval: 0.5)
+            // Whoever holds the lock may be waiting for this keeper to start the app: it is told the session ends.
+            return try LockAcquisition.acquireFirst(
+                of: [store.actionLock(for: session.id)], holder: holder,
+                deadline: Date().addingTimeInterval(actionLockWaitSeconds), pollInterval: 0.5,
+                onWaiting: { _, _ in refuseLiveAppRequest(of: session) })
         } catch {
             log("An action still runs after \(Int(actionLockWaitSeconds)) s; ending the session anyway", session)
             return nil
@@ -361,6 +446,9 @@ private final class RunningSession {
     var simulator: PooledSimulator?
     var xcTestDriver: XCTestDriverRun?
     var liveCopy: (any LiveCopyProcess)?
+    /// Of the last start of a live app that succeeded.
+    var openDatabases: [String] = []
+    var answeredRequestID: String?
 
     init(id: SessionID, request: SessionRequest, status: SessionStatus) {
         self.id = id
