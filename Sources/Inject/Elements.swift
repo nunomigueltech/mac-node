@@ -6,6 +6,8 @@ import XCDriverCore
 /// `AccessibilityNode.flattened()`, so a match in the tree leads back to what to press.
 @MainActor
 struct Elements {
+    typealias StandInPlace = (index: Int, count: Int, ownFrame: Frame)
+
     struct Element {
         let object: NSObject
         let window: NSWindow?
@@ -13,9 +15,9 @@ struct Elements {
 
     var roots: [AccessibilityNode] = []
     var elements: [Element] = []
-    /// Segments whose own frame is false (see `hasStandInSegments`), with their place in their group; the tree gives
-    /// them the group's frame.
-    var standInSegments: [ObjectIdentifier: (index: Int, count: Int)] = [:]
+    /// Segments whose own frame is false (see `hasStandInSegments`), with their place in their group and that frame;
+    /// the tree gives them the group's frame.
+    var standInSegments: [ObjectIdentifier: StandInPlace] = [:]
 
     static func read() -> Elements {
         flushViews()
@@ -119,7 +121,7 @@ struct Elements {
         private static let maximumDepth = 60
 
         var elements: [Element] = []
-        var standInSegments: [ObjectIdentifier: (index: Int, count: Int)] = [:]
+        var standInSegments: [ObjectIdentifier: StandInPlace] = [:]
         private var seen = Set<ObjectIdentifier>()
 
         /// The window with its sheets and popovers as its last children.
@@ -156,9 +158,10 @@ struct Elements {
             }
             if node.hasStandInSegments {
                 for index in node.children.indices {
+                    let ownFrame = node.children[index].frame
                     node.children[index].frame = node.frame
                     for element in elements[ends[index]..<ends[index + 1]] {
-                        standInSegments[ObjectIdentifier(element.object)] = (index, node.children.count)
+                        standInSegments[ObjectIdentifier(element.object)] = (index, node.children.count, ownFrame)
                     }
                 }
             }

@@ -147,7 +147,7 @@ enum Commands {
     // MARK: pointer
 
     /// An element with its node of the tree and, for a stand-in segment, its place in its group.
-    typealias Found = (element: Elements.Element, node: AccessibilityNode, standIn: (index: Int, count: Int)?)
+    typealias Found = (element: Elements.Element, node: AccessibilityNode, standIn: Elements.StandInPlace?)
 
     /// The element that `query` names, with its node of the tree.
     static func findElement(_ query: ElementQuery) throws -> Found {
@@ -228,31 +228,33 @@ enum Commands {
         try pressStandIn(found, standIn, query)
     }
 
-    /// A stand-in segment does not say where it is drawn. The pointer clicks its equal share of the group, so that the
-    /// app's own gesture runs, with the focus it may give. Whether that was the right place shows in which segment is
-    /// selected afterwards; anything else fails, so that the segment's press action cannot stand in for the app's gesture.
-    private static func pressStandIn(_ found: Found, _ place: (index: Int, count: Int), _ query: ElementQuery) throws {
+    /// A stand-in segment does not say where it is drawn. The pointer clicks its equal share of the group and, where
+    /// that does not select it, the centre of its own frame, as XCUITest does: the app's own gesture runs, with the
+    /// focus it may give. Where neither selects the segment the click fails, so that the segment's press action cannot
+    /// stand in for the app's gesture.
+    private static func pressStandIn(_ found: Found, _ place: Elements.StandInPlace, _ query: ElementQuery) throws {
         let group = found.node.frame
-        let share = group.equalShare(at: place.index, of: place.count)
-        try press(at: centre(of: found.element, standInFrame: share, query))
-        let end = Date(timeIntervalSinceNow: 1)
-        repeat {
-            Harness.pump(0.1)
-            if selectedSegment(of: group) == place.index { return }
-        } while Date() < end
+        for frame in [group.equalShare(at: place.index, of: place.count), place.ownFrame] {
+            try press(at: centre(of: found.element, standInFrame: frame, query))
+            let end = Date(timeIntervalSinceNow: 0.5)
+            repeat {
+                Harness.pump(0.1)
+                if isSelectedStandIn(found.node) { return }
+            } while Date() < end
+        }
         throw MacUIError.invalidInput(
             "The segment with \(query.description) has no frame of its own, and a click where it should be drawn "
                 + "did not select it")
     }
 
-    /// The place of the selected segment in the stand-in group with this frame.
-    private static func selectedSegment(of group: Frame) -> Int? {
+    /// Whether the stand-in segment with this node's label and identifier is selected now. Selecting a segment may
+    /// move its group, so the frame does not tell the segment.
+    private static func isSelectedStandIn(_ segment: AccessibilityNode) -> Bool {
         let elements = Elements.read()
-        let nodes = elements.roots.flatMap { $0.flattened() }
-        return zip(elements.elements, nodes).lazy.compactMap { element, node in
-            node.frame == group && Elements.isSelected(element.object)
-                ? elements.standInSegments[ObjectIdentifier(element.object)]?.index : nil
-        }.first
+        return zip(elements.elements, elements.roots.flatMap { $0.flattened() }).contains { element, node in
+            node.label == segment.label && node.identifier == segment.identifier
+                && elements.standInSegments[ObjectIdentifier(element.object)] != nil && Elements.isSelected(element.object)
+        }
     }
 
     static func makeStandInError(_ query: ElementQuery) -> MacUIError {
