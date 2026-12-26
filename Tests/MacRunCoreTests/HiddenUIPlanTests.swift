@@ -141,4 +141,16 @@ struct HiddenUIPlanTests {
 
         #expect(arguments == CopyLaunch.arguments(fixture: "plan") + ["--wide"])
     }
+
+    @Test(arguments: [(71, "/tmp/elsewhere/xctest"), (99, "/tmp/stage/uitest-slot-2/App.app/Contents/MacOS/App")])
+    func findsTheTestOfAProcessByItsTestProcessOrItsCopy(pid: Int32, executablePath: String) {
+        let started = [(70, "uitest-slot-1"), (71, "uitest-slot-2")].map { processID, slot in
+            StartedHiddenTest(
+                test: HiddenTest(target: "T", name: "C/\(slot)"), processID: Int32(processID),
+                copyFolder: URL(filePath: "/tmp/stage/\(slot)"))
+        }
+        let process = RunningProcess(name: "p", pid: pid, executablePath: executablePath)
+
+        #expect(HiddenUIPlan.findTest(of: process, among: started)?.name == "C/uitest-slot-2")
+    }
 }

@@ -344,7 +344,7 @@ final class JobExecution {
         let workspaceLock = try acquireLock([locks.workspaceLock(workspaceID: workspaceID.rawValue)])
         defer { workspaceLock.release() }
         // A package job that was killed left its test processes running, which can fail a job of any kind.
-        stopLeftoverPackageTests()
+        stopLeftoverScratchTests()
         try workspaces.recordJobStarted(workspaceID, at: now())
         if request.clean == true { try moveDerivedDataToTrash() }
         try setState(.building, "Resolving project")

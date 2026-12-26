@@ -5,6 +5,8 @@ import LiveCopyCore
 private final class XCTestProcess: HiddenTestProcess {
     private let process = Process()
 
+    var processID: Int32 { process.processIdentifier }
+
     init(arguments: [String], environment: [String: String], log: URL) throws {
         FileManager.default.createFile(atPath: log.path, contents: nil)
         let output = try FileHandle(forWritingTo: log)
@@ -51,6 +53,8 @@ private struct HiddenUIStage {
 
 extension JobExecution {
     private static let harnessLimitMarginSeconds = 60
+    /// Listing takes seconds; it holds the build lock, so a hung one must not keep it.
+    private static let listingTimeoutSeconds: TimeInterval = 300
 
     /// Builds the app and the UI tests under the build lock, then runs the tests against hidden copies of the app,
     /// without the desktop.
@@ -72,7 +76,7 @@ extension JobExecution {
 
         let buildDirectory = layout.derivedDataDirectory.appending(path: "HiddenUI", directoryHint: .isDirectory)
         let packageDirectory = buildDirectory.appending(path: "package", directoryHint: .isDirectory)
-        let scratchDirectory = buildDirectory.appending(path: "build", directoryHint: .isDirectory)
+        let scratchDirectory = layout.hiddenUIScratchDirectory
         let built = try buildHiddenUITests(
             targets: targets.map(\.name), layer: layerDirectory, package: packageDirectory, scratch: scratchDirectory)
         let tests = try HiddenUIPlan.selectTests(
@@ -131,15 +135,7 @@ extension JobExecution {
                 "--package-path", package.path, "--scratch-path", scratch.path,
                 "--cache-path", paths.swiftPMCacheDirectory.path,
             ]
-            // Listing loads the test bundles, so it runs under the memory limit too, which ends the job.
-            let listingFile = resultsDirectory.appending(path: "enumeration.log")
-            let listingStatus = try runLogged(
-                XcodebuildInvocation.xcrunPath, ["swift", "test", "list", "--skip-build"] + locations, in: package,
-                memoryGuard: makeTestMemoryGuard(watching: [scratch]), outputFile: listingFile)
-            guard listingStatus == 0 else {
-                throw CommandLineError.internalFailure("swift test list failed; see \(listingFile.path)")
-            }
-            let listing = try Data(contentsOf: listingFile)
+            let listing = try listHiddenUITests(locations: locations, package: package, scratch: scratch)
             let binPath = try captureOutput(
                 XcodebuildInvocation.xcrunPath, ["swift", "build", "--show-bin-path"] + locations, in: package)
             let bin = URL(filePath: String(decoding: binPath, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
@@ -149,6 +145,27 @@ extension JobExecution {
                 Dictionary(uniqueKeysWithValues: bundles),
                 HiddenUIPlan.listedTests(in: String(decoding: listing, as: UTF8.self), targets: targets))
         }
+    }
+
+    /// The output of `swift test list`. Listing loads the test bundles, so it runs under the memory limit, which ends
+    /// the job, and what it leaves running is stopped.
+    private func listHiddenUITests(locations: [String], package: URL, scratch: URL) throws -> Data {
+        let listingFile = resultsDirectory.appending(path: "enumeration.log")
+        defer { stopLeftoverScratchTests() }
+        let exitStatus: Int32
+        do {
+            exitStatus = try runLogged(
+                XcodebuildInvocation.xcrunPath, ["swift", "test", "list", "--skip-build"] + locations, in: package,
+                timeoutSeconds: Self.listingTimeoutSeconds,
+                memoryGuard: makeTestMemoryGuard(watching: [scratch]), outputFile: listingFile)
+        } catch ProcessRunnerError.timedOut {
+            let minutes = Int(Self.listingTimeoutSeconds / 60)
+            throw CommandLineError.internalFailure("swift test list was stopped after \(minutes) minutes")
+        }
+        guard exitStatus == 0 else {
+            throw CommandLineError.internalFailure("swift test list failed; see \(listingFile.path)")
+        }
+        return try Data(contentsOf: listingFile)
     }
 
     /// The layer's sources and, unchanged, the sources Xcode compiled into each UI test target.
@@ -292,10 +309,15 @@ extension JobExecution {
         let memoryGuard = makeTestMemoryGuard(watching: [stage.directory])
         memoryGuard.start()
         defer { _ = memoryGuard.stop() }
+        var startedBySlot: [Resource: StartedHiddenTest] = [:]
+        var finishedResults: [HiddenTestResult] = []
         let throwIfOverMemoryLimit = {
             guard let breach = memoryGuard.findBreach() else { return }
             breach.stopLines.forEach(self.log)
-            throw JobVerdict(outcome: .testsFailed, message: breach.message(runningTest: nil))
+            let test = HiddenUIPlan.findTest(of: breach.process, among: Array(startedBySlot.values))
+            throw JobVerdict(
+                outcome: .testsFailed, message: breach.message(runningTest: test?.identifier),
+                summary: try self.summarizeHiddenResults(finishedResults, selected: finishedResults.map(\.test)))
         }
 
         let scheduler = HiddenUIScheduler(
@@ -311,7 +333,7 @@ extension JobExecution {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 guard let app = copies[slot] else { preconditionFailure("No copy for \(slot.rawValue)") }
                 self.log("Starting \(test.identifier) on \(slot.rawValue)")
-                return try XCTestProcess(
+                let process = try XCTestProcess(
                     arguments: ["-XCTest", test.selector, stage.testBundle(test.target).path],
                     environment: [
                         HiddenTestEnvironment.app: app.path, HiddenTestEnvironment.harness: harness.path,
@@ -320,12 +342,17 @@ extension JobExecution {
                         HiddenTestEnvironment.runnerProcessID: String(getpid()),
                     ],
                     log: logs.appending(path: "\(HiddenUIStage.fileName(of: test)).log"))
+                startedBySlot[slot] = StartedHiddenTest(
+                    test: test, processID: process.processID, copyFolder: stage.slotFolder(slot))
+                return process
             },
             collect: { test, slot, exit in
                 self.desktop.stopProcesses(inside: stage.slotFolder(slot), log: self.log)
                 return self.collectHiddenResult(of: test, in: stage.testFolder(test), exit: exit, limitSeconds: limitSeconds)
             },
+            stopCopies: { self.desktop.stopProcesses(inside: stage.directory, log: self.log) },
             onProgress: { results, runningCount in
+                finishedResults = results
                 try self.setState(.testing, "\(results.count) of \(tests.count) tests done, \(runningCount) running")
             })
         let results = try scheduler.run(tests)
@@ -356,6 +383,15 @@ extension JobExecution {
     // MARK: Outcome
 
     private func makeHiddenUIVerdict(_ results: [HiddenTestResult], selected: [HiddenTest]) throws -> JobVerdict {
+        let summary = try summarizeHiddenResults(results, selected: selected)
+        guard let counts = summary.counts else { preconditionFailure("A summary of tests has counts") }
+        let outcome: JobOutcome = counts.failed > 0 ? .testsFailed : .passed
+        let headline = counts.failed > 0 ? "Tests failed" : "Tests passed"
+        return JobVerdict(outcome: outcome, message: "\(headline): \(HiddenUIPlan.describe(counts))", summary: summary)
+    }
+
+    /// The summary of `results`, with the pictures of the failed tests kept in the results folder.
+    private func summarizeHiddenResults(_ results: [HiddenTestResult], selected: [HiddenTest]) throws -> ResultSummary {
         let attachments = resultsDirectory.appending(path: "attachments", directoryHint: .isDirectory)
         var screenshots: [String] = []
         for result in results where result.report.outcome == .failed {
@@ -369,9 +405,6 @@ extension JobExecution {
         }
         var summary = try HiddenUIPlan.summarize(results, selected: selected, screenshots: screenshots)
         summary.failurePreviews = makeFailurePreviews(for: screenshots)
-        guard let counts = summary.counts else { preconditionFailure("A summary of tests has counts") }
-        let outcome: JobOutcome = counts.failed > 0 ? .testsFailed : .passed
-        let headline = counts.failed > 0 ? "Tests failed" : "Tests passed"
-        return JobVerdict(outcome: outcome, message: "\(headline): \(HiddenUIPlan.describe(counts))", summary: summary)
+        return summary
     }
 }

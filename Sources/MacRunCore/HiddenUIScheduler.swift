@@ -91,6 +91,8 @@ struct HiddenUIScheduler {
     let start: (HiddenTest, Resource) throws -> any HiddenTestProcess
     /// Reads what the ended process left. `exit` is nil when the process was stopped for passing the time limit.
     let collect: (HiddenTest, Resource, _ exit: String?) -> HiddenTestResult
+    /// Stops the copies of the app that tests left running.
+    let stopCopies: () -> Void
     let onProgress: (_ results: [HiddenTestResult], _ runningCount: Int) throws -> Void
 
     private struct Run {
@@ -101,13 +103,20 @@ struct HiddenUIScheduler {
         let startedAt: Date
     }
 
-    /// Returns one result for each test. A thrown error leaves no process running.
+    /// Returns one result for each test. A thrown error leaves no process or copy running.
     func run(_ tests: [HiddenTest]) throws -> [HiddenTestResult] {
         var waiting = tests[...]
         var running: [Run] = []
         var results: [HiddenTestResult] = []
         var idleSince = now()
-        defer { running.forEach { $0.process.kill() } }
+        // After an error the copies go before their slots are free: another job may start the same copy at once.
+        defer {
+            if !running.isEmpty {
+                running.forEach { $0.process.kill() }
+                stopCopies()
+                running.forEach { $0.lock.release() }
+            }
+        }
 
         while !waiting.isEmpty || !running.isEmpty {
             try throwIfInterrupted()
@@ -115,6 +124,8 @@ struct HiddenUIScheduler {
             for run in running {
                 let exit = run.process.findExit()
                 guard exit != nil || now().timeIntervalSince(run.startedAt) >= timeLimitSeconds else { continue }
+                // A process that was stopped from outside has no result: ask again why, before its result is taken.
+                try throwIfInterrupted()
                 if exit == nil { run.process.kill() }
                 let result = collect(run.test, run.slot, exit)
                 run.lock.release()

@@ -19,6 +19,14 @@ struct HiddenTestResult: Equatable {
     var pictureFile: URL?
 }
 
+/// A test as it was last started on a slot.
+struct StartedHiddenTest {
+    let test: HiddenTest
+    let processID: Int32
+    /// The folder of the slot's copy of the app.
+    let copyFolder: URL
+}
+
 /// What a `hidden-ui` job decides without touching the Mac: the package it builds, the tests it runs and what their
 /// results add up to.
 enum HiddenUIPlan {
@@ -161,6 +169,14 @@ enum HiddenUIPlan {
                 total: results.count, passed: count(.passed), failed: count(.failed), skipped: count(.skipped),
                 expectedFailures: 0, incomplete: incomplete.count),
             failures: failures, failureScreenshots: screenshots, incomplete: incomplete.isEmpty ? nil : incomplete)
+    }
+
+    /// The test that `process` belongs to: its test process, or a copy of the app that the test started.
+    static func findTest(of process: RunningProcess, among started: [StartedHiddenTest]) -> HiddenTest? {
+        started.first {
+            process.pid == $0.processID
+                || process.executablePath.hasPrefix($0.copyFolder.resolvingSymlinksInPath().path + "/")
+        }?.test
     }
 
     static func describe(_ counts: TestCounts) -> String {

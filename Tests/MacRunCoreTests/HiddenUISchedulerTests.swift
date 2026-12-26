@@ -31,6 +31,10 @@ private final class SchedulerFixture {
     var visibleTest: String?
     var memoryPressure = MemoryPressure.normal
     var interruptAfterStarts = Int.max
+    /// Interrupts once a process has ended, as a guard that stopped it does.
+    var interruptsOnceAProcessEnded = false
+    var collectedCount = 0
+    var areSlotsHeldAsCopiesStop: [Bool] = []
     var startTimes: [Date] = []
     var endTimes: [Date] = []
     private var time = Date(timeIntervalSince1970: 0)
@@ -53,7 +57,13 @@ private final class SchedulerFixture {
         let scheduler = HiddenUIScheduler(
             slots: slots, timeLimitSeconds: timeLimitSeconds, slotWaitSeconds: slotWaitSeconds, now: { self.time },
             sleep: { self.time += $0 },
-            throwIfInterrupted: { if self.processes.count >= self.interruptAfterStarts { throw JobInterruption.cancelled } },
+            throwIfInterrupted: {
+                let isStoppedFromOutside =
+                    self.interruptsOnceAProcessEnded && self.processes.contains { $0.looksUntilExit < 0 }
+                if isStoppedFromOutside || self.processes.count >= self.interruptAfterStarts {
+                    throw JobInterruption.cancelled
+                }
+            },
             start: { _, slot in
                 let process = FakeTestProcess(looksUntilExit: self.looksUntilExit)
                 self.processes.append(process)
@@ -63,9 +73,13 @@ private final class SchedulerFixture {
             },
             collect: { test, _, exit in
                 self.endTimes.append(self.time)
+                self.collectedCount += 1
                 var report = HiddenTestReport(outcome: exit == nil ? .failed : .passed)
                 report.wasCopyVisible = test.name == self.visibleTest
                 return HiddenTestResult(test: test, report: report)
+            },
+            stopCopies: {
+                self.areSlotsHeldAsCopiesStop = self.startedSlots.map { LockAcquisition.isHeld(self.locks.lock(for: $0)) }
             },
             onProgress: { _, running in self.mostAtOnce = max(self.mostAtOnce, running) })
         return try scheduler.run((0..<count).map { HiddenTest(target: "T", name: "C/test\($0)") })
@@ -186,6 +200,24 @@ struct HiddenUISchedulerTests {
         let areAllKilled = fixture.processes.allSatisfy { $0.isKilled }
         #expect(areAllKilled)
         #expect(!LockAcquisition.isHeld(fixture.locks.lock(for: .uiCopySlot1)))
+    }
+
+    @Test func stopsTheCopiesBeforeItsSlotsAreFreeAfterACancel() throws {
+        let fixture = try SchedulerFixture()
+        fixture.looksUntilExit = .max
+        fixture.interruptAfterStarts = 2
+
+        #expect(throws: JobInterruption.self) { try fixture.run(2) }
+        #expect(fixture.areSlotsHeldAsCopiesStop == [true, true])
+        #expect(!LockAcquisition.isHeld(fixture.locks.lock(for: .uiCopySlot1)))
+    }
+
+    @Test func takesNoResultFromAProcessThatWasStoppedFromOutside() throws {
+        let fixture = try SchedulerFixture()
+        fixture.interruptsOnceAProcessEnded = true
+
+        #expect(throws: JobInterruption.self) { try fixture.run(3) }
+        #expect(fixture.collectedCount == 0)
     }
 
     @Test func startsNothingMoreAfterACopyWasVisible() throws {
