@@ -1,6 +1,7 @@
 import AppKit
 import ObjectiveC
 import UICore
+import XCDriverCore
 
 /// A pointer that exists only inside this process: AppKit is told where it is, and events are made for it.
 /// No event goes to the HID system or to the window server.
@@ -190,8 +191,24 @@ enum VirtualMouse {
 
     // MARK: moving
 
-    /// Glides the pointer to a screen point in a few steps.
-    static func move(to target: NSPoint) {
+    /// Told when a dialog opens during a glide: the glide then holds its request until a later one answers the dialog.
+    static var onDialogDuringGlide: () -> Void = {}
+
+    /// Glides the pointer to a screen point in a few steps. Throws where a dialog opened meanwhile: what the pointer
+    /// glided there for is then not done.
+    static func move(to target: NSPoint) throws {
+        let dialogBefore = NSApp.modalWindow
+        var hasOpenedDialog = false
+        let watch = Timer(timeInterval: 0.05, repeats: true) { timer in
+            MainActor.assumeIsolated {
+                guard let dialog = NSApp.modalWindow, dialog !== dialogBefore else { return }
+                hasOpenedDialog = true
+                timer.invalidate()
+                onDialogDuringGlide()
+            }
+        }
+        RunLoop.main.add(watch, forMode: .common)
+        defer { watch.invalidate() }
         let steps = 4
         installPointerState()
         let start = location.x < -20000 ? NSPoint(x: target.x - 12, y: target.y - 12) : location
@@ -204,6 +221,7 @@ enum VirtualMouse {
             Harness.pump(0.016)
         }
         Harness.pump(0.15)
+        if hasOpenedDialog { throw MacUIError.invalidInput("A dialog opened while the pointer moved") }
     }
 }
 

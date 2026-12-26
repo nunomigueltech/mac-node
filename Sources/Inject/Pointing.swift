@@ -26,7 +26,7 @@ extension Commands {
         case .elementLabel(let label): point = try hoverPoint(.label(label))
         case .windowPoint(let windowPoint): point = screenPoint(of: windowPoint)
         }
-        VirtualMouse.move(to: point)
+        try VirtualMouse.move(to: point)
         lastPoint = point
         tellHostingView(at: point)
     }
@@ -57,7 +57,7 @@ extension Commands {
             let view = root.hitTest(window.convertPoint(fromScreen: point))
         else { throw MacUIError.invalidInput("No window at that point") }
         capturedMenu = nil
-        VirtualMouse.move(to: point)
+        try VirtualMouse.move(to: point)
         lastPoint = point
         let scrollViews = sequence(first: view, next: \.superview).compactMap { $0 as? NSScrollView }
         flushViews()

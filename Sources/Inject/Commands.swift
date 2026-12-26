@@ -19,7 +19,11 @@ enum Commands {
             done()
             return
         }
+        var isAnswered = false
         func answer(_ response: DriverResponse) {
+            // A glide that a dialog interrupted goes on once the dialog is answered; its request has its reply by then.
+            guard !isAnswered else { return }
+            isAnswered = true
             VirtualMouse.modifiers = []
             var response = response
             // At the start no request has asked the app anything, so a dialog blocked until then fails nothing.
@@ -57,6 +61,7 @@ enum Commands {
             if let error { return answer(DriverResponse(id: request.id, error: error)) }
             answerWhenQuiet(ok)
         }
+        VirtualMouse.onDialogDuringGlide = { answerWhenQuiet(ok) }
         do {
             switch request.command {
             case .hello:
@@ -137,26 +142,22 @@ enum Commands {
         poll()
     }
 
-    /// Runs app code that may open a modal dialog, and then returns only when a later request has answered it.
-    /// `done` is called once: when `work` returns, or as soon as such a dialog is open.
-    static func runUntilModalOpens(_ work: () -> Error?, _ done: @escaping (Error?) -> Void) {
-        let dialogBefore = NSApp.modalWindow
+    /// Runs app code that may wait for an answer in a run loop of its own, as a modal dialog does and as a quit that
+    /// the app puts off does. `done` is called once: when `work` returns, or as soon as such a loop runs, which only a
+    /// later request may end.
+    static func runUntilReturnOrNestedLoop(_ work: () -> Error?, _ done: @escaping (Error?) -> Void) {
         var isDone = false
-        let watch = Timer(timeInterval: 0.05, repeats: true) { timer in
+        // While `work` runs, a timer of the main run loop fires only from a loop that `work` runs.
+        let watch = Timer(timeInterval: 0.05, repeats: false) { _ in
             MainActor.assumeIsolated {
-                guard let dialog = NSApp.modalWindow, dialog !== dialogBefore, !isDone else { return }
                 isDone = true
-                timer.invalidate()
                 done(nil)
             }
         }
         RunLoop.main.add(watch, forMode: .common)
         let error = work()
         watch.invalidate()
-        if !isDone {
-            isDone = true
-            done(error)
-        }
+        if !isDone { done(error) }
     }
 
     // MARK: pointer
@@ -256,15 +257,20 @@ enum Commands {
         _ listed: ListedElement, _ place: Elements.StandInPlace, _ query: ElementQuery,
         _ done: @escaping (Error?) -> Void
     ) throws {
-        let dialogBefore = NSApp.modalWindow
+        let window = listed.element.window
+        let dialogBefore = NSApp.modalWindow, sheetBefore = window?.attachedSheet
+        func hasOpenedDialog() -> Bool {
+            let isNewModal = NSApp.modalWindow != nil && NSApp.modalWindow !== dialogBefore
+            let isNewSheet = window?.attachedSheet != nil && window?.attachedSheet !== sheetBefore
+            return isNewModal || isNewSheet
+        }
         var frames = [listed.node.frame.equalShare(at: place.index, of: place.count), place.ownFrame]
         func clickNextFrame() throws {
             let frame = frames.removeFirst()
             try press(at: centre(of: listed.element, standInFrame: frame, query))
             let end = Date(timeIntervalSinceNow: 0.5)
             func look() {
-                let hasOpenedDialog = NSApp.modalWindow != nil && NSApp.modalWindow !== dialogBefore
-                if hasOpenedDialog || isSelectedStandIn(listed.node, in: listed.element.window) { return done(nil) }
+                if hasOpenedDialog() || isSelectedStandIn(listed.node, in: window) { return done(nil) }
                 if Date() < end { return server.after(0.1, look) }
                 guard !frames.isEmpty else {
                     return done(MacUIError.invalidInput(
@@ -304,7 +310,7 @@ enum Commands {
         wasLastClickOnPopUpButton = hit.map { Elements.node(of: $0).role == "AXPopUpButton" } ?? false
         capturedMenu = nil
         makeKey(window)
-        VirtualMouse.move(to: point)
+        try VirtualMouse.move(to: point)
         lastPoint = point
         let local = window.convertPoint(fromScreen: point)
         let types: [NSEvent.EventType] = button == .right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
@@ -583,7 +589,7 @@ enum Commands {
     /// looked up then, for the app may have rebuilt the menu since.
     private static func perform(_ item: NSMenuItem, in menu: NSMenu, _ done: @escaping (Error?) -> Void) {
         server.after(0) {
-            runUntilModalOpens({
+            runUntilReturnOrNestedLoop({
                 guard let index = menu.items.firstIndex(of: item) else {
                     return MacUIError.invalidInput("The menu changed before its item could be chosen; nothing was chosen")
                 }

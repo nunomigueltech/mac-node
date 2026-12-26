@@ -42,7 +42,7 @@ extension Commands {
         if let hit = window.accessibilityHitTest(from) as? NSObject { try checkIsEnabled(hit) }
         capturedMenu = nil
         makeKey(window)
-        VirtualMouse.move(to: from)
+        try VirtualMouse.move(to: from)
         VirtualMouse.modifiers = flags(of: drag.modifiers)
         let mouseDown = VirtualMouse.event(.leftMouseDown, from, window)
         // The window to move: the pressed one, or the one the app asks for later (see `refusedDragStart`).
@@ -225,7 +225,7 @@ extension Commands {
             if destination !== next { destination?.draggingExited(info) }
             destination = next
             guard step < dragSteps else {
-                return server.after(drag.holdSeconds) { runUntilModalOpens(performDrop, done) }
+                return server.after(drag.holdSeconds) { runUntilReturnOrNestedLoop(performDrop, done) }
             }
             server.after(dragStepSeconds) { moveOver(step: step + 1) }
         }

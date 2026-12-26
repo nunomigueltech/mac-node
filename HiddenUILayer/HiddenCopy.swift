@@ -22,7 +22,7 @@ final class HiddenCopy {
     /// The element clicked last: XCUITest lists an open menu under the control that opened it.
     private var menuOpener: HiddenElementNode?
     private var openBarMenu: String?
-    /// The app answered a quit request with an alert, so the next click or key may be the answer that quits it.
+    /// The app answered a quit request with a dialog, so a click or a key may be the answer that quits it.
     private var isQuitAwaitingAnswer = false
     /// The test asked the app to quit and it did, cleanly. It then has no windows, and its end is no failure.
     private(set) var hasQuit = false
@@ -86,8 +86,9 @@ final class HiddenCopy {
     /// Sends a click or a key press, which is what may answer an app that asks something before it quits.
     private func actOnControl(_ command: DriverCommand, file: StaticString, line: UInt) {
         guard isQuitAwaitingAnswer else { return act(command, file: file, line: line) }
-        isQuitAwaitingAnswer = false
         sendThatMayQuit(command, file: file, line: line)
+        // One answer may lead to the next dialog, as "Save" leads to a save panel.
+        updateIsQuitAwaitingAnswer()
     }
 
     /// Sends the shortcut or the menu item that quits the app.
@@ -98,6 +99,10 @@ final class HiddenCopy {
         if hasQuit, let unanswered {
             XCTFail("The app quit with \(unanswered) that nobody answered", file: file, line: line)
         }
+        updateIsQuitAwaitingAnswer()
+    }
+
+    private func updateIsQuitAwaitingAnswer() {
         isQuitAwaitingAnswer = !hasQuit && isRunning && findUnansweredDialog() != nil
     }
 
@@ -108,6 +113,10 @@ final class HiddenCopy {
         switch process.waitForExit(seconds: Self.quitWaitSeconds) {
         case "exit 0":
             hasQuit = true
+            // A refusal, such as for a dialog that the copy cannot show, counts also when the app then quits.
+            if case .success(let response) = reply, response.exitCode != 0 {
+                XCTFail(response.message ?? "exit \(response.exitCode)", file: file, line: line)
+            }
         case let exit?:
             XCTFail("The app ended (\(exit)) instead of quitting: \(CopyLaunch.tail(of: log))", file: file, line: line)
         case nil:
