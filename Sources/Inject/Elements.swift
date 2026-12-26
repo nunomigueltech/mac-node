@@ -1,5 +1,6 @@
 import AppKit
 import UICore
+import XCDriverCore
 
 /// The app's accessibility tree as `macui` reports it, with the object behind each node, in the order of
 /// `AccessibilityNode.flattened()`, so a match in the tree leads back to what to press.
@@ -12,6 +13,8 @@ struct Elements {
 
     var roots: [AccessibilityNode] = []
     var elements: [Element] = []
+    /// Segments whose own frame is false (see `hasStandInSegments`); the tree gives them their group's.
+    var standInSegments = Set<ObjectIdentifier>()
 
     static func read() -> Elements {
         flushViews()
@@ -29,8 +32,12 @@ struct Elements {
         }
         if let menu = capturedMenu { result.roots.append(reader.read(menu: menu)) }
         result.elements = reader.elements
+        result.standInSegments = reader.standInSegments
         return result
     }
+
+    /// One element on its own, without its children.
+    static func node(of object: NSObject) -> AccessibilityNode { Reader().makeNode(object) }
 
     static func isToolTip(_ window: NSWindow) -> Bool { "\(type(of: window))".contains("ToolTip") }
 
@@ -46,6 +53,7 @@ struct Elements {
         private static let maximumDepth = 60
 
         var elements: [Element] = []
+        var standInSegments = Set<ObjectIdentifier>()
         private var seen = Set<ObjectIdentifier>()
 
         /// The window with its sheets and popovers as its last children.
@@ -60,15 +68,20 @@ struct Elements {
         private mutating func read(_ object: NSObject, in window: NSWindow, depth: Int) -> AccessibilityNode? {
             guard depth < Self.maximumDepth, seen.insert(ObjectIdentifier(object)).inserted else { return nil }
             elements.append(Element(object: object, window: window))
+            let firstDescendant = elements.count
             var node = makeNode(object)
             let selector = NSSelectorFromString("accessibilityChildren")
             if object.responds(to: selector), let children = object.perform(selector)?.takeUnretainedValue() as? [Any] {
                 node.children = children.compactMap { $0 as? NSObject }.compactMap { read($0, in: window, depth: depth + 1) }
             }
+            if node.hasStandInSegments {
+                for index in node.children.indices { node.children[index].frame = node.frame }
+                standInSegments.formUnion(elements[firstDescendant...].map { ObjectIdentifier($0.object) })
+            }
             return node
         }
 
-        private func makeNode(_ object: NSObject) -> AccessibilityNode {
+        func makeNode(_ object: NSObject) -> AccessibilityNode {
             let server = Server.shared
             func text(_ name: String) -> String? {
                 let value = server.string(name, object)

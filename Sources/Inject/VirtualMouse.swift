@@ -39,11 +39,13 @@ enum VirtualMouse {
         NSApp.windows.filter { $0.isVisible && $0.frame.contains(point) }
             .max { rank($0) < rank($1) }
     }
+    /// Higher is further in front. Among windows of one level the key window is, as in the real app: a copy that
+    /// is never on screen has no other order for them.
     static func rank(_ window: NSWindow) -> Int {
         var depth = 0
         var parent = window.parent ?? window.sheetParent
         while let p = parent, depth < 5 { depth += 1; parent = p.parent ?? p.sheetParent }
-        return depth * 1000 + window.level.rawValue
+        return depth * 1000 + window.level.rawValue * 2 + (window.isKeyWindow ? 1 : 0)
     }
 
     // MARK: event building

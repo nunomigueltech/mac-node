@@ -117,7 +117,11 @@ enum Commands {
             menu.performActionForItem(at: index)
             return
         }
+        try checkIsEnabled(element.object)
         if let window = element.window { server.reveal(element.object, in: window) }
+        if elements.standInSegments.contains(ObjectIdentifier(element.object)) {
+            return try pressThroughAccessibility(element.object, query)
+        }
         let frame = server.frame(of: element.object)
         guard frame.width > 0, frame.height > 0 else {
             throw MacUIError.invalidInput("The element with \(query.description) has no place on screen")
@@ -127,7 +131,9 @@ enum Commands {
 
     private static func press(at point: NSPoint) throws {
         guard let window = VirtualMouse.topWindow(at: point) else { throw MacUIError.invalidInput("No window at that point") }
+        if let hit = window.accessibilityHitTest(point) as? NSObject { try checkIsEnabled(hit) }
         capturedMenu = nil
+        makeKey(window)
         VirtualMouse.move(to: point)
         lastPoint = point
         let local = window.convertPoint(fromScreen: point)
@@ -139,6 +145,33 @@ enum Commands {
             else { continue }
             server.post(event)
         }
+    }
+
+    private static func checkIsEnabled(_ object: NSObject) throws {
+        let node = Elements.node(of: object)
+        guard !node.isDisabledControl else {
+            let name = node.identifier ?? node.label ?? node.role
+            throw MacUIError.invalidInput("\(name.debugDescription) is disabled")
+        }
+    }
+
+    /// For a segment with no frame of its own: its press action reaches that segment and no other. The pointer
+    /// does not move.
+    private static func pressThroughAccessibility(_ object: NSObject, _ query: ElementQuery) throws {
+        guard object.responds(to: NSSelectorFromString("accessibilityPerformPress")),
+            object.value(forKey: "accessibilityPerformPress") as? Bool == true
+        else {
+            throw MacUIError.invalidInput("The segment with \(query.description) has no frame of its own and cannot be pressed")
+        }
+        capturedMenu = nil
+    }
+
+    /// A click on a window of the real app makes it key before anything else, so that the click and the keys
+    /// after it reach that window.
+    private static func makeKey(_ window: NSWindow) {
+        guard !window.isKeyWindow, window.canBecomeKey else { return }
+        window.makeKey()
+        if window.canBecomeMain { window.makeMain() }
     }
 
     // MARK: keys

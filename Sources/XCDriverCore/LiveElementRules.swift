@@ -1,0 +1,28 @@
+import UICore
+
+// What a live session's clicks ask of an element before they act. Kept out of UICore, which `macui` links:
+// a change there voids `macui`'s privacy grants.
+
+extension AccessibilityNode {
+    /// Roles whose disabled state AppKit and SwiftUI report truthfully. Windows, groups and text areas can
+    /// read as disabled although they work.
+    private static let rolesRefusedWhenDisabled: Set<String> = [
+        "AXButton", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton",
+    ]
+
+    public var isDisabledControl: Bool { !enabled && Self.rolesRefusedWhenDisabled.contains(role) }
+
+    /// The share of its group's width that a real segmented control's segments exceed.
+    private static let filledShare = 0.75
+
+    /// True for a segmented group whose segments do not fill it. SwiftUI's `accessibilityRepresentation` gives
+    /// such segments: the group's frame is where the control is drawn, the segments' frames are not.
+    public var hasStandInSegments: Bool {
+        guard role == "AXTabGroup" || role == "AXRadioGroup", let first = children.first,
+            children.allSatisfy({ $0.role == "AXRadioButton" && $0.frame.y == first.frame.y })
+        else { return false }
+        let left = children.map(\.frame.x).min() ?? 0
+        let right = children.map { $0.frame.x + $0.frame.width }.max() ?? 0
+        return right - left < frame.width * Self.filledShare
+    }
+}
