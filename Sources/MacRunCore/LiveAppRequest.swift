@@ -1,4 +1,5 @@
 import Foundation
+import LiveCopyCore
 
 // `ui launch` and `ui terminate` of a live app are done by the session keeper: the copy is its child and it holds the
 // copy's pipe. The call writes a request into the session's folder and waits for the result there.
@@ -45,8 +46,8 @@ extension SessionFiles {
 
 extension SessionStore {
     private static let requestLifetimeSeconds: TimeInterval = 10
-    /// Longer than a quit and a start at their slowest, and shorter than the VM waits for a `ui` call.
-    private static let resultWaitSeconds: TimeInterval = 45
+    /// Longer than the keeper takes at its slowest, and shorter than the 50 s the VM waits for a `ui` call.
+    private static let resultWaitSeconds = CopyWaits.slowestRestartSeconds + 5
     private static let resultPollSeconds: TimeInterval = 0.1
 
     /// Asks the keeper to change the app and waits for its answer. The caller holds the session's `action.lock`.

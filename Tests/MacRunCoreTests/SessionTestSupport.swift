@@ -548,6 +548,8 @@ final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
         var exit: String?
         private(set) var isStopped = false
         private(set) var isQuit = false
+        var onQuit: () -> Void = {}
+        private(set) var wasQuitAbandoned = false
 
         init(processID: Int32, openDatabases: [String]) {
             self.processID = processID
@@ -558,9 +560,11 @@ final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
 
         func stop(log: (String) -> Void) { isStopped = true }
 
-        func quit(log: (String) -> Void) -> Bool {
+        func quit(log: (String) -> Void, isAbandoned: () -> Bool) -> Bool {
             isQuit = true
-            return false
+            onQuit()
+            wasQuitAbandoned = isAbandoned()
+            return wasQuitAbandoned
         }
     }
 
@@ -574,6 +578,7 @@ final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
     /// Why the launch with this number fails, if it does.
     var launchFailure: @Sendable (Int) -> String? = { _ in nil }
     var onLaunch: @Sendable (Int) -> Void = { _ in }
+    var onQuit: @Sendable () -> Void = {}
     private(set) var launches: [Launch] = []
     private(set) var preparedBundleIDs: [String] = []
     private(set) var startedCopies: [Copy] = []
@@ -590,13 +595,16 @@ final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws {}
 
     func launch(
-        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void
+        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void,
+        isAbandoned: () -> Bool
     ) throws -> any LiveCopyProcess {
         launches.append(Launch(arguments: arguments, emptiesPreferences: emptiesPreferences))
         let number = launches.count
         onLaunch(number)
         if let failure = launchFailure(number) { throw LiveCopyError(failure) }
+        if isAbandoned() { throw LiveCopyError("The wait for the hidden copy was given up") }
         let copy = Copy(processID: Int32(4241 + number), openDatabases: openDatabases(number, arguments))
+        copy.onQuit = onQuit
         startedCopies.append(copy)
         return copy
     }

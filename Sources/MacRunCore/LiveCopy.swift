@@ -10,9 +10,11 @@ protocol LiveCopyHosting: Sendable {
     func prepare(_ app: SessionApp, bundleID: String) throws -> SessionApp
     /// Proves that the harness keeps this build invisible; throws when it is not proven. The proofs' files go to `files`.
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws
-    /// Starts a copy of a proven app with these arguments and returns once it has a window.
+    /// Starts a copy of a proven app with these arguments and returns once it has a window. Once `isAbandoned`
+    /// answers yes, the start fails.
     func launch(
-        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void
+        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void,
+        isAbandoned: () -> Bool
     ) throws -> any LiveCopyProcess
 }
 
@@ -177,10 +179,11 @@ struct LiveCopyHost: LiveCopyHosting {
     // MARK: Starting
 
     func launch(
-        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void
+        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void,
+        isAbandoned: () -> Bool
     ) throws -> any LiveCopyProcess {
         try makeLaunch(app, arguments: arguments, proof: nil, emptiesPreferences: emptiesPreferences)
-            .startAndAwaitWindow(files: files.liveCopyFiles, log: log)
+            .startAndAwaitWindow(files: files.liveCopyFiles, log: log, isAbandoned: isAbandoned)
     }
 
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws {

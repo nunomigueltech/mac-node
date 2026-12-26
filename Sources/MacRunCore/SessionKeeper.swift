@@ -187,7 +187,8 @@ struct SessionKeeper {
             session.status.app, files: store.files(for: session.id),
             arguments: CopyLaunch.arguments(
                 fixture: isInKeptStore ? nil : session.request.fixture, keptStore: keptStore, extra: extraArguments),
-            emptiesPreferences: isFirstStart, log: { log($0, session) })
+            emptiesPreferences: isFirstStart, log: { log($0, session) },
+            isAbandoned: { !isFirstStart && isEndAsked(of: session) })
         let data: LiveData = !copy.openDatabases.isEmpty && copy.openDatabases == session.openDatabases ? .kept : .new
         session.liveCopy = copy
         session.openDatabases = copy.openDatabases
@@ -288,10 +289,13 @@ struct SessionKeeper {
     /// A start that fails leaves the session with no app, so that the next call can start it with other arguments.
     private func relaunchLiveCopy(of session: RunningSession, request: String, arguments: [String]) -> LiveAppResult {
         let isKilled = quitLiveCopy(of: session)
+        let endingResult = LiveAppResult(id: request, error: LiveAppResult.sessionEndingError)
+        guard !isEndAsked(of: session) else { return endingResult }
         do {
             let data = try launchLiveCopy(of: session, extraArguments: arguments, isFirstStart: false)
             return LiveAppResult(id: request, data: data, note: isKilled ? LiveAppResult.killedNote : nil)
         } catch {
+            if isEndAsked(of: session) { return endingResult }
             let failure = "The app did not start again: \(describeForUser(error)). "
                 + "The session has no app now; call app_launch again"
             log(failure, session)
@@ -299,12 +303,17 @@ struct SessionKeeper {
         }
     }
 
+    /// The keeper's own loop looks for this once a second; the waits of a quit and a start look for it too.
+    private func isEndAsked(of session: RunningSession) -> Bool {
+        store.isEndRequested(session.id) || isTerminationRequested()
+    }
+
     /// Returns whether the copy had to be killed.
     private func quitLiveCopy(of session: RunningSession) -> Bool {
         guard let copy = session.liveCopy else { return false }
         session.liveCopy = nil
         session.status.app.pid = nil
-        return copy.quit(log: { log($0, session) })
+        return copy.quit(log: { log($0, session) }, isAbandoned: { isEndAsked(of: session) })
     }
 
     private func takeLiveAppRequest(of session: RunningSession) -> LiveAppRequest? {
@@ -313,11 +322,6 @@ struct SessionKeeper {
         else { return nil }
         session.answeredRequestID = request.id
         return request
-    }
-
-    private func refuseLiveAppRequest(of session: RunningSession) {
-        guard let request = takeLiveAppRequest(of: session) else { return }
-        answer(LiveAppResult(id: request.id, error: LiveAppResult.sessionEndingError), of: session)
     }
 
     private func answer(_ result: LiveAppResult, of session: RunningSession) {
@@ -333,11 +337,16 @@ struct SessionKeeper {
     /// whatever is left over is for the next dead-session sweep. Returns whether the final state was written.
     private func tearDown(_ session: RunningSession, reason: SessionEndReason, message: String) -> Bool {
         log("Ending the session: \(reason.rawValue): \(message)", session)
+        // A `ui launch` or `terminate` holds the action lock while it waits for this keeper, and stops waiting when
+        // it reads that the session is ending. So a live session says so before it takes the lock. No action of a
+        // live session writes its status, which one of another target may do until the lock is taken.
+        let isLive = session.request.target == .live
+        if isLive { recordEnding(of: session) }
         let actionLock = acquireActionLockForTeardown(of: session)
         defer { actionLock?.release() }
 
         if session.request.target == .mac { attempt("read the app's current pid", session) { try adoptStoredAppPid(of: session) } }
-        attempt("write the ending state", session) { try record(session, state: .ending, message: "Ending") }
+        if !isLive { recordEnding(of: session) }
         if let driver = session.xcTestDriver {
             appControl.stopXCTestDriver(driver, files: store.files(for: session.id), log: { log($0, session) })
         }
@@ -360,6 +369,10 @@ struct SessionKeeper {
             try record(session, state: .ended, message: message)
             return true
         } ?? false
+    }
+
+    private func recordEnding(of session: RunningSession) {
+        attempt("write the ending state", session) { try record(session, state: .ending, message: "Ending") }
     }
 
     /// The XCTest driver's `xcodebuild` writes to the desktop temp folder, which is this session's while it holds
@@ -396,11 +409,9 @@ struct SessionKeeper {
     private func acquireActionLockForTeardown(of session: RunningSession) -> HeldLock? {
         let holder = LockHolder(sessionID: session.id.rawValue, client: session.request.client, since: now())
         do {
-            // Whoever holds the lock may be waiting for this keeper to start the app: it is told the session ends.
-            return try LockAcquisition.acquireFirst(
-                of: [store.actionLock(for: session.id)], holder: holder,
-                deadline: Date().addingTimeInterval(actionLockWaitSeconds), pollInterval: 0.5,
-                onWaiting: { _, _ in refuseLiveAppRequest(of: session) })
+            return try LockAcquisition.acquire(
+                store.actionLock(for: session.id), holder: holder, waitSeconds: actionLockWaitSeconds,
+                pollInterval: 0.5)
         } catch {
             log("An action still runs after \(Int(actionLockWaitSeconds)) s; ending the session anyway", session)
             return nil

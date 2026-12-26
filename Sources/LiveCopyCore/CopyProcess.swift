@@ -9,10 +9,20 @@ public protocol LiveCopyProcess: AnyObject {
     /// How the copy ended, or nil while it runs.
     func findExit() -> String?
     /// Asks the app to quit, as its Quit item does, so that what it saves on quitting is saved; a copy that stays
-    /// is killed. Returns whether it had to be.
-    func quit(log: (String) -> Void) -> Bool
+    /// for `CopyWaits.exitSeconds`, or until `isAbandoned` answers yes, is killed. Returns whether it had to be.
+    func quit(log: (String) -> Void, isAbandoned: () -> Bool) -> Bool
     /// Closes the copy's pipe, which ends it, and kills it if it stays.
     func stop(log: (String) -> Void)
+}
+
+/// How long the steps of quitting a copy and starting one may take.
+public enum CopyWaits {
+    /// For a copy to end once it is asked to quit or its pipe is closed; then it is killed.
+    public static let exitSeconds: TimeInterval = 5
+    /// For a started copy to have its window and its database.
+    public static let windowSeconds: TimeInterval = 30
+    /// A quit, then a start that fails, and the end of that copy.
+    public static let slowestRestartSeconds = exitSeconds + windowSeconds + exitSeconds
 }
 
 /// The files through which a copy is driven and reports.
@@ -30,8 +40,6 @@ public struct CopyFiles: Sendable {
 
 /// One start of an app as a hidden copy: the app's binary with the harness loaded into it.
 public struct CopyLaunch: Sendable {
-    private static let windowTimeoutSeconds: TimeInterval = 30
-
     let executable: URL
     let arguments: [String]
     let harness: URL
@@ -109,11 +117,14 @@ public struct CopyLaunch: Sendable {
 
     // MARK: Starting
 
-    /// Starts the copy and returns once it has a window.
-    public func startAndAwaitWindow(files: CopyFiles, log: (String) -> Void) throws -> SpawnedCopy {
+    /// Starts the copy and returns once it has a window. Once `isAbandoned` answers yes, the start fails.
+    public func startAndAwaitWindow(
+        files: CopyFiles, log: (String) -> Void, isAbandoned: () -> Bool = { false }
+    ) throws -> SpawnedCopy {
         let copy = try spawn(files: files)
         do {
-            let response = try copy.pipe.exchange(.hello, timeoutSeconds: Self.windowTimeoutSeconds)
+            let response = try copy.pipe.exchange(
+                .hello, timeoutSeconds: CopyWaits.windowSeconds, isAbandoned: isAbandoned)
             guard response.exitCode == 0 else {
                 throw LiveCopyError(response.message ?? "The hidden copy opened no window")
             }
@@ -176,8 +187,6 @@ public struct CopyLaunch: Sendable {
 
 /// A child process of this one, and the write end of the pipe that is its standard input.
 public final class SpawnedCopy: LiveCopyProcess {
-    private static let quitWaitSeconds: TimeInterval = 5
-
     public let processID: Int32
     public fileprivate(set) var openDatabases: [String] = []
     fileprivate let pipe: LiveCopyPipe
@@ -205,26 +214,28 @@ public final class SpawnedCopy: LiveCopyProcess {
         return exit
     }
 
-    public func waitForExit(seconds: TimeInterval) -> String? {
+    public func waitForExit(seconds: TimeInterval, isAbandoned: () -> Bool = { false }) -> String? {
         let deadline = Date().addingTimeInterval(seconds)
-        while findExit() == nil, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        while findExit() == nil, Date() < deadline, !isAbandoned() { Thread.sleep(forTimeInterval: 0.05) }
         return findExit()
     }
 
     public func stop(log: (String) -> Void) {
         if let writer { close(writer) }
         writer = nil
-        guard waitForExit(seconds: Self.quitWaitSeconds) == nil else { return }
+        guard waitForExit(seconds: CopyWaits.exitSeconds) == nil else { return }
         killAndReap(after: "did not end when its pipe closed", log: log)
     }
 
-    public func quit(log: (String) -> Void) -> Bool {
+    public func quit(log: (String) -> Void, isAbandoned: () -> Bool) -> Bool {
+        // One limit for the answer and the exit together.
+        let deadline = Date().addingTimeInterval(CopyWaits.exitSeconds)
         do {
-            _ = try pipe.exchange(.quit, timeoutSeconds: Self.quitWaitSeconds)
+            _ = try pipe.exchange(.quit, timeoutSeconds: CopyWaits.exitSeconds, isAbandoned: isAbandoned)
         } catch {
             log("The hidden copy did not answer the quit request: \(error)")
         }
-        let isStillRunning = waitForExit(seconds: Self.quitWaitSeconds) == nil
+        let isStillRunning = waitForExit(seconds: deadline.timeIntervalSinceNow, isAbandoned: isAbandoned) == nil
         if isStillRunning { killAndReap(after: "did not quit", log: log) }
         stop(log: log)
         return isStillRunning
@@ -234,6 +245,6 @@ public final class SpawnedCopy: LiveCopyProcess {
         // Still our unreaped child, so the pid cannot belong to another process.
         kill(processID, SIGKILL)
         log("Killed the hidden copy, pid \(processID), which \(failure)")
-        _ = waitForExit(seconds: Self.quitWaitSeconds)
+        _ = waitForExit(seconds: CopyWaits.exitSeconds)
     }
 }

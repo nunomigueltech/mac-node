@@ -105,7 +105,21 @@ struct LiveAppRequestTests {
         #expect(try client.environment.store.readStoredStatus(client.id).endReason == .endedByClient)
     }
 
-    @Test func endsAfterAStartDuringWhichTheEndWasAskedFor() throws {
+    @Test func killsACopyThatIsSlowToQuitAndStartsNoOtherOnceTheEndIsAskedFor() throws {
+        let client = try RequestingClient([.launch(arguments: [])])
+        let store = client.environment.store
+        let id = client.id
+        client.copies.onQuit = { try! store.requestEnd(id) }
+
+        client.runKeeper()
+
+        #expect(client.copies.startedCopies.first?.wasQuitAbandoned == true)
+        #expect(client.copies.launches.count == 1)
+        let result = try ContractJSON.read(LiveAppResult.self, from: store.files(for: id).liveAppResult)
+        #expect(result.error == LiveAppResult.sessionEndingError)
+    }
+
+    @Test func givesUpAStartDuringWhichTheEndIsAskedFor() throws {
         let client = try RequestingClient([.launch(arguments: [])])
         let store = client.environment.store
         let id = client.id
@@ -113,9 +127,10 @@ struct LiveAppRequestTests {
 
         client.runKeeper()
 
+        #expect(client.copies.startedCopies.count == 1)
+        let result = try ContractJSON.read(LiveAppResult.self, from: store.files(for: id).liveAppResult)
+        #expect(result.error == LiveAppResult.sessionEndingError)
         #expect(try store.readStoredStatus(id).endReason == .endedByClient)
-        #expect(client.copies.launches.count == 2)
-        #expect(client.copies.startedCopies.allSatisfy { $0.isStopped || $0.isQuit })
     }
 
     @Test func leavesAnExpiredRequestAlone() throws {
@@ -129,24 +144,6 @@ struct LiveAppRequestTests {
 
         #expect(environment.liveCopies.launches.count == 1)
         #expect(!FileManager.default.fileExists(atPath: environment.store.files(for: id).liveAppResult.path))
-    }
-
-    @Test func tellsAWaitingCallThatTheSessionEndsBeforeItWaitsForThatCallsLock() throws {
-        let environment = try SessionTestEnvironment()
-        let id = try environment.createSession(target: .live)
-        let store = environment.store
-        let file = store.files(for: id).liveAppRequest
-        let request = LiveAppRequest(change: .terminate, expiresAt: sessionTestStart.addingTimeInterval(60))
-        let caller = try #require(try LockAcquisition.tryAcquire(store.actionLock(for: id), holder: nil))
-        defer { caller.release() }
-
-        _ = environment.makeKeeper(onSleep: {
-            try! ContractJSON.write(request, to: file)
-            try! store.requestEnd(id)
-        }).run(id)
-
-        let result = try ContractJSON.read(LiveAppResult.self, from: store.files(for: id).liveAppResult)
-        #expect(result == LiveAppResult(id: request.id, error: LiveAppResult.sessionEndingError))
     }
 
     // MARK: The calling side
@@ -166,6 +163,36 @@ struct LiveAppRequestTests {
         #expect(throws: CommandLineError.self) {
             try environment.store.askKeeper(to: .terminate, of: id, now: sessionTestStart)
         }
+    }
+
+    @Test func aCallThatHoldsTheActionLockIsToldThatTheSessionEndsByItself() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .live)
+        let store = environment.store
+        let isToldToEnd = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            while (try? store.readStoredStatus(id).state) != .active { Thread.sleep(forTimeInterval: 0.01) }
+            let lock = try! LockAcquisition.tryAcquire(store.actionLock(for: id), holder: nil)!
+            defer { lock.release() }
+            #expect(throws: CommandLineError.self) {
+                try store.askKeeper(to: .terminate, of: id, now: sessionTestStart)
+            }
+            isToldToEnd.signal()
+        }
+        let copies = environment.liveCopies
+
+        // The copy ends by itself once the call waits, so nobody asked for the end.
+        _ = environment.makeKeeper(
+            actionLockWaitSeconds: 20,
+            onSleep: {
+                while store.readLiveAppRequest(of: id) == nil { Thread.sleep(forTimeInterval: 0.01) }
+                copies.startedCopies.first?.exit = "exit 0"
+            }
+        ).run(id)
+
+        // Before the lock was given up: the keeper took it only after the call let go.
+        #expect(isToldToEnd.wait(timeout: .now()) == .success)
+        #expect(try store.readStoredStatus(id).endReason == .appExited)
     }
 
     @Test func takesOnlyTheResultWithItsOwnRequestsID() throws {
