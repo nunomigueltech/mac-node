@@ -435,8 +435,9 @@ struct MacRun {
 
     private func reap() throws -> ReapOutput {
         let endedSessions = try makeDeadSessionSweeper().sweepAll()
-        let removedSimulatorCopies = try simulatorPool.removeStaleCopies()
+        // Before `simctl`, which can hang while an orphan fills the memory.
         stopOrphanedPackageTests()
+        let removedSimulatorCopies = try simulatorPool.removeStaleCopies()
         return ReapOutput(
             endedSessions: endedSessions.map(\.rawValue), removedSimulatorCopies: removedSimulatorCopies)
     }

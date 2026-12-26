@@ -594,8 +594,8 @@ The only thing `drain --resume` removes is the one file `<root>/drain`, with `un
 Housekeeping the VM runs every 10 minutes. It takes no options.
 
 1. Sweeps dead sessions of every session (see UI sessions, Dead sessions): marks each one whose keeper died as `ended` / `keeper_died`, stops its macOS app when it is certainly the session's and deletes its folder on the internal disk.
-2. Removes stale simulator copies (see Simulator pool, Stale copies). This runs `simctl`, like an iOS checkout does; a stuck simulator service makes `reap` exit 70 after the sessions were swept, without step 3.
-3. [Stops](#stopping-processes) the package test processes of every workspace that no job holds, holding its workspace lock meanwhile; what it stops goes to standard error. A workspace that cannot be swept is reported there and the others are still swept. Processes of a running job are never touched.
+2. [Stops](#stopping-processes) the package test processes of every workspace that no job holds, holding its workspace lock meanwhile; what it stops goes to standard error. A workspace that cannot be swept is reported there and the others are still swept. Processes of a running job are never touched. This comes before the simulators because `simctl` can hang while a leftover process fills the memory.
+3. Removes stale simulator copies (see Simulator pool, Stale copies). This runs `simctl`, like an iOS checkout does; a stuck simulator service makes `reap` exit 70 after steps 1 and 2.
 
 ```json
 { "sessions_ended": ["20260131-141000-d4e5f6"], "simulator_copies_removed": ["mac-node copy sim-slot-1 job 20260131-140309-a1b2c3"] }

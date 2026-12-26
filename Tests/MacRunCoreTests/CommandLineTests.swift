@@ -1045,6 +1045,15 @@ struct OrphanedPackageTestTests {
         #expect(!events.events.contains("quit 700"))
     }
 
+    @Test func reapStopsTestProcessesThoughTheSimulatorsCannotBeSwept() throws {
+        leaveTestProcesses(in: [try fixture.initializeWorkspace()])
+        try FileManager.default.removeItem(at: fixture.root.appending(path: "Devices"))
+
+        #expect(fixture.failureExitCode(["reap"]) != nil)
+
+        #expect(events.events.contains("force 700"))
+    }
+
     @Test func reapContinuesPastAWorkspaceItCannotSweep() throws {
         let unsweepable = "0000000000000000"
         let workspace = try fixture.initializeWorkspace()

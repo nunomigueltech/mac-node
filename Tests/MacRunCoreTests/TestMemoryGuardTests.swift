@@ -17,7 +17,7 @@ import Testing
         RunningProcess(name: name, pid: pid, executablePath: "/usr/bin/\(name)", startedAt: startedAt)
     }
 
-    /// Watches for a moment, with the tool as process 800.
+    /// Watches until something is killed, for at most a second, with the tool as process 800.
     private func watch(
         simulatorUDID: String? = nil, isWatchingTestDaemon: Bool = false, afterLaunch: () -> Void = {}
     ) -> MemoryBreach? {
@@ -27,7 +27,8 @@ import Testing
         memoryGuard.toolDidLaunch(processID: 800)
         afterLaunch()
         memoryGuard.start()
-        Thread.sleep(forTimeInterval: 0.2)
+        let deadline = Date().addingTimeInterval(1)
+        while Date() < deadline && kills.isEmpty { Thread.sleep(forTimeInterval: 0.01) }
         return memoryGuard.stop()
     }
 
