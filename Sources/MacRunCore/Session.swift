@@ -76,7 +76,7 @@ enum SessionEndReason: String, Codable, Sendable {
         case .endedByClient: "Ended by the client"
         case .idle: "No activity for \(Int(timeouts.idleSeconds)) s"
         case .timeLimit: "Reached the \(Int(timeouts.durationSeconds / 60)) minute limit"
-        case .appExited: "The hidden copy of the app exited; start a new session"
+        case .appExited: "The live app exited; start a new session"
         case .startFailed: "The session could not start"
         case .keeperDied: "Session keeper exited without finishing"
         }

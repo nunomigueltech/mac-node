@@ -89,7 +89,7 @@ test("workspaceInitAddsBranchOnlyWhenGiven", async () => {
 });
 
 test("resultsCancelAndStatusUseTheirTimeouts", async () => {
-  const { client, calls } = createRecordingClient("{}");
+  const { client, calls } = createRecordingClient('{"sessions":[]}');
 
   await client.results("20260131-140309-a1b2c3");
   await client.cancel("20260131-140309-a1b2c3");
@@ -132,6 +132,23 @@ test("sessionStartPassesTheDriverOnlyWhenGiven", async () => {
   assert.deepEqual(calls, [
     { words: ["session-start", "--target", "mac", "--app-job", "20260131-140309-a1b2c3", "--driver", "macui"], timeoutMs: 30_000 },
   ]);
+});
+
+test("sessionStartSendsTheDesktopTargetAsMac", async () => {
+  const { client, calls } = createRecordingClient('{"session_id":"s","state":"starting","target":"mac"}');
+
+  const started = await client.sessionStart({ target: "desktop", appJobId: "20260131-140309-a1b2c3" });
+
+  assert.deepEqual(calls[0]?.words, ["session-start", "--target", "mac", "--app-job", "20260131-140309-a1b2c3"]);
+  assert.equal(started.target, "desktop");
+});
+
+test("reportsTheMacTargetAsDesktopForASessionAndInStatus", async () => {
+  const { client } = createRecordingClient('{"session_id":"s","target":"mac","sessions":[{"target":"mac"},{"target":"live"}]}');
+
+  assert.equal((await client.session("20260131-140309-a1b2c3", 0)).target, "desktop");
+  assert.equal((await client.sessionEnd("20260131-140309-a1b2c3")).target, "desktop");
+  assert.deepEqual((await client.status()).sessions.map((session) => session.target), ["desktop", "live"]);
 });
 
 test("sessionAndSessionEndUseTheirTimeouts", async () => {

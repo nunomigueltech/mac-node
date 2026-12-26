@@ -35,7 +35,7 @@ struct LiveCopyPipe {
             guard hasCopy else { throw Self.makeExitedError() }
             guard Date() < deadline else {
                 throw CommandLineError.internalFailure(
-                    "The hidden copy did not answer within \(Int(timeoutSeconds)) s; end the session and start a new one")
+                    "The live app did not answer within \(Int(timeoutSeconds)) s; end the session and start a new one")
             }
             Thread.sleep(forTimeInterval: Self.pollSeconds)
         }
@@ -50,7 +50,7 @@ struct LiveCopyPipe {
     }
 
     private static func makeExitedError() -> CommandLineError {
-        .internalFailure("The hidden copy of the app has exited; end the session and start a new one")
+        .internalFailure("The live app has exited; end the session and start a new one")
     }
 
     /// Opening a FIFO for writing fails at once when no process reads it, which is how a dead copy shows.

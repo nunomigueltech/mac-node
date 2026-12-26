@@ -29,7 +29,7 @@ extension Commands {
             throw MacUIError.invalidInput("No window at that point")
         }
         let windowDragRefusal = MacUIError.invalidInput(
-            "A drag from the title bar or a window edge would move or resize the window; a live session cannot")
+            "A drag from the title bar or a window edge would move or resize the window; a live app cannot")
         guard !movesOrResizes(window, byDragFrom: from) else { throw windowDragRefusal }
         if let hit = window.accessibilityHitTest(from) as? NSObject { try checkIsEnabled(hit) }
         capturedMenu = nil
@@ -59,7 +59,7 @@ extension Commands {
             }
             guard blockedDragStarts == blockedBefore else {
                 return release(at: from, MacUIError.invalidInput(
-                    "The app answered this drag with a system drag that a live session cannot imitate; nothing was dropped"))
+                    "The app answered this drag with a system drag that a live app cannot imitate; nothing was dropped"))
             }
             guard step <= dragSteps else {
                 // A system drag can also start on the last step or while the pointer rests: look again after the rest.

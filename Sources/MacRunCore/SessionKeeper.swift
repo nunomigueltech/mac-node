@@ -155,7 +155,10 @@ struct SessionKeeper {
             throw SessionKeeperError.gaveUpWaiting(lockLabel: lockLabel, holder: place.firstCandidateHolder)
         case .giveUp(.nobodyPolled): throw SessionKeeperError.nobodyPolled(lockLabel: lockLabel)
         }
-        let message = place.waitingMessage(for: candidates)
+        var message = place.waitingMessage(for: candidates)
+        if session.request.target == .mac && session.status.app.bundleID == LiveCopy.supportedBundleID {
+            message += " For Carrel Writer, end this and start target live unless you need the real desktop."
+        }
         if message != session.status.message {
             try record(session, state: .waiting, message: message, waitingFor: candidates.map(\.name))
         }

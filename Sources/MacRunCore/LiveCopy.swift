@@ -38,10 +38,10 @@ struct LiveCopy {
     /// Why an app with these entitlements could open the owner's real library as a copy, or nil when it cannot.
     static func findEntitlementsProblem(_ entitlements: [String: Any]) -> String? {
         guard entitlements["com.apple.security.app-sandbox"] as? Bool == true else {
-            return "is not sandboxed; a live session needs a signed, sandboxed Debug app"
+            return "is not sandboxed; a live app needs a signed, sandboxed Debug app"
         }
         guard entitlements["com.apple.security.application-groups"] == nil else {
-            return "has app groups, which a hidden copy would share with the installed app"
+            return "has app groups, which a live app would share with the installed app"
         }
         return nil
     }
@@ -96,7 +96,7 @@ struct LiveCopyHost: LiveCopyHosting {
 
     func requireInstalledHarness() throws {
         guard FileManager.default.fileExists(atPath: harness.path) else {
-            throw CommandLineError.internalFailure("Live sessions need \(harness.path), which is not installed")
+            throw CommandLineError.internalFailure("Live apps need \(harness.path), which is not installed")
         }
     }
 
@@ -149,11 +149,11 @@ struct LiveCopyHost: LiveCopyHosting {
             let pipe = LiveCopyPipe(files: files)
             let response = try pipe.exchange(.hello, timeoutSeconds: Self.windowTimeoutSeconds)
             guard response.exitCode == 0 else {
-                throw CommandLineError.internalFailure(response.message ?? "The hidden copy opened no window")
+                throw CommandLineError.internalFailure(response.message ?? "The live app opened no window")
             }
             return copy
         } catch {
-            log("The hidden copy did not start: \(Self.tail(of: files.liveHarnessLog))")
+            log("The live app did not start: \(Self.tail(of: files.liveHarnessLog))")
             copy.stop(log: log)
             throw error
         }

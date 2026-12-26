@@ -177,7 +177,7 @@ private func blockOtherProcesses() {
     }
     func refusal(_ name: String) -> NSError {
         say("BLOCKED \(name)")
-        return NSError(domain: "harness", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not available in a live session"])
+        return NSError(domain: "harness", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not available in a live app"])
     }
     /// The caller waits for its completion handler, which AppKit also calls on a queue of its own.
     func answer(_ work: @escaping @Sendable () -> Void) { DispatchQueue.global().async(execute: work) }

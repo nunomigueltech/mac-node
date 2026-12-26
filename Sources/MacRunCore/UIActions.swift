@@ -116,13 +116,13 @@ extension MacRun {
         guard !request.operation.isSupported(on: target) else { return }
         if target == .live {
             throw CommandLineError.invalidInput(
-                "\(request.action.rawValue) is not supported in a live session; end the session and start a new one")
+                "\(request.action.rawValue) is not supported in a live app; end the session and start a new one, with target desktop if you need this action")
         }
         switch request.operation {
         case .hover, .menuList:
-            throw CommandLineError.invalidInput("\(request.action.rawValue) is for live sessions only")
+            throw CommandLineError.invalidInput("\(request.action.rawValue) is for target live only")
         case .tap:
-            throw CommandLineError.invalidInput("\(request.action.rawValue) --button right, --count 2 and --modifier are for live sessions only")
+            throw CommandLineError.invalidInput("\(request.action.rawValue) --button right, --count 2 and --modifier are for target live only")
         default: break
         }
         let supportedPlatform = target == .mac ? "iOS" : "macOS"

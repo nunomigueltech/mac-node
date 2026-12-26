@@ -28,7 +28,7 @@ enum Commands {
                 let named = title.isEmpty ? "" : ": \(title.debugDescription)"
                 response = DriverResponse(
                     id: request.id,
-                    error: MacUIError.invalidInput("The app asked something in a dialog that a live session cannot show\(named). "
+                    error: MacUIError.invalidInput("The app asked something in a dialog that a live app cannot show\(named). "
                         + "The app may show no further dialog: start a new session"))
             }
             server.reply(response)
@@ -75,7 +75,7 @@ enum Commands {
                 answer(DriverResponse(id: request.id, window: canvasFrame, menu: try listMenu(path)))
             case .macui(let arguments):
                 guard case .targetBound(_, let action) = try MacUICommandLine.parse(arguments) else {
-                    throw MacUIError.invalidInput("\(arguments.first ?? "") is not supported in a live session")
+                    throw MacUIError.invalidInput("\(arguments.first ?? "") is not supported in a live app")
                 }
                 switch action {
                 case .capture:
@@ -104,7 +104,7 @@ enum Commands {
                         answerWhenQuiet(ok)
                     }
                 case .terminate, .resize:
-                    throw MacUIError.invalidInput("\(arguments.first ?? "") is not supported in a live session")
+                    throw MacUIError.invalidInput("\(arguments.first ?? "") is not supported in a live app")
                 }
             }
         } catch {
@@ -300,11 +300,11 @@ enum Commands {
     private static func checkStaysInApp(_ key: Key, _ modifiers: [Modifier]) throws {
         let isSystemChord = modifiers.contains(.cmd) && modifiers.contains(.control) && ["d", "space"].contains(key.name)
         guard !isSystemChord else {
-            throw MacUIError.refused("control-cmd-\(key.name) opens a system window; it is not allowed in a live session")
+            throw MacUIError.refused("control-cmd-\(key.name) opens a system window; it is not allowed in a live app")
         }
         let isHelpSearchChord = modifiers.contains(.cmd) && modifiers.contains(.shift) && key.name == "slash"
         guard !isHelpSearchChord else {
-            throw MacUIError.refused("shift-cmd-slash opens the Help menu; it is not allowed in a live session")
+            throw MacUIError.refused("shift-cmd-slash opens the Help menu; it is not allowed in a live app")
         }
     }
 
@@ -343,7 +343,7 @@ enum Commands {
     /// happen where the action is replaced; this tells the caller why.
     private static func checkStaysHidden(_ item: NSMenuItem) throws {
         guard !isAvailable(item) else { return }
-        throw MacUIError.refused("\(item.title.debugDescription) is not available in a live session")
+        throw MacUIError.refused("\(item.title.debugDescription) is not available in a live app")
     }
 
     static func findItem(_ title: String, in menu: NSMenu) throws -> (item: NSMenuItem, index: Int) {
