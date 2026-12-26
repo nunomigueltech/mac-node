@@ -20,7 +20,6 @@ enum Commands {
             return
         }
         blockedDialogs = []
-        let requestID = request.id
         func answer(_ response: DriverResponse) {
             VirtualMouse.modifiers = []
             var response = response
@@ -63,7 +62,7 @@ enum Commands {
                 }
             case .drag(let gesture):
                 try drag(gesture) { error in
-                    if let error { return answer(DriverResponse(id: requestID, error: error)) }
+                    if let error { return answer(DriverResponse(id: request.id, error: error)) }
                     answerWhenQuiet(ok)
                 }
             case .click(let target, let button, let count, let modifiers):
@@ -100,8 +99,10 @@ enum Commands {
                     try choose(items)
                     answerWhenQuiet(ok)
                 case .scroll(let direction, let amount, let windowPoint):
-                    try scroll(direction, amount: amount, at: windowPoint)
-                    answerWhenQuiet(ok)
+                    try scroll(direction, amount: amount, at: windowPoint) { error in
+                        if let error { return answer(DriverResponse(id: request.id, error: error)) }
+                        answerWhenQuiet(ok)
+                    }
                 case .terminate, .resize:
                     throw MacUIError.invalidInput("\(arguments.first ?? "") is not supported in a live session")
                 }
@@ -148,11 +149,13 @@ enum Commands {
         return (element, nodes[index], elements.standInSegments.contains(ObjectIdentifier(element.object)))
     }
 
-    /// The point the pointer goes to for the element, after scrolling it into view. Refuses a disabled or covered
+    /// The point the pointer goes to for the element, scrolled into view unless `reveals` is false. Refuses a disabled or covered
     /// element. A stand-in segment has a false frame of its own, so `standInFrame`, its group's, is used.
-    static func centre(of element: Elements.Element, standInFrame: Frame?, _ query: ElementQuery) throws -> NSPoint {
+    static func centre(
+        of element: Elements.Element, standInFrame: Frame?, _ query: ElementQuery, reveals: Bool = true
+    ) throws -> NSPoint {
         try checkIsEnabled(element.object)
-        if let window = element.window { server.reveal(element.object, in: window) }
+        if reveals, let window = element.window { server.reveal(element.object, in: window) }
         let frame = standInFrame.map {
             NSRect(x: $0.x, y: Elements.primaryHeight - $0.y - $0.height, width: $0.width, height: $0.height)
         } ?? server.frame(of: element.object)
@@ -267,11 +270,6 @@ enum Commands {
         "slash": "/", "left-bracket": "[", "right-bracket": "]", "semicolon": ";", "quote": "'", "backslash": "\\",
         "grave": "`",
     ]
-    /// What shift makes of the punctuation keys of an ANSI keyboard; it matters for shortcuts such as ⌘?.
-    private static let shiftedCharacters = [
-        "=": "+", "-": "_", ",": "<", ".": ">", "/": "?", "[": "{", "]": "}", ";": ":", "'": "\"", "\\": "|", "`": "~",
-    ]
-
     static func flags(of modifiers: [Modifier]) -> NSEvent.ModifierFlags {
         modifiers.reduce(into: []) { flags, modifier in
             switch modifier {
@@ -288,7 +286,7 @@ enum Commands {
         var flags = flags(of: modifiers)
         if ["up", "down", "left", "right"].contains(key.name) { flags.formUnion([.numericPad, .function]) }
         let plain = namedKeyCharacters[key.name] ?? key.name
-        let characters = flags.contains(.shift) ? shiftedCharacters[plain] ?? plain.uppercased() : plain
+        let characters = flags.contains(.shift) ? KeyChord.shiftedPunctuation[plain] ?? plain.uppercased() : plain
         if flags.contains(.command) || flags.contains(.control) {
             // A real key equivalent validates the menu first; a background app's menus can be stale.
             for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] { server.refresh(menu) }
@@ -314,11 +312,18 @@ enum Commands {
     private static func checkRunsNoService(_ characters: String, _ flags: NSEvent.ModifierFlags) throws {
         guard let servicesMenu = NSApp.servicesMenu else { return }
         server.refresh(servicesMenu)
-        let chord = shortcut(key: characters, modifiers: flags)
+        func chord(_ key: String, _ flags: NSEvent.ModifierFlags) -> KeyChord {
+            let held = Modifier.allCases.filter { flags.rawValue & UInt($0.eventFlagMask) != 0 }
+            return KeyChord(key: key, modifiers: Set(held))
+        }
+        let typed = chord(characters, flags)
         func items(of menu: NSMenu) -> [NSMenuItem] {
             menu.items.flatMap { [$0] + ($0.submenu.map(items) ?? []) }
         }
-        if let item = items(of: servicesMenu).first(where: { shortcut(of: $0) == chord }) { try checkStaysHidden(item) }
+        let service = items(of: servicesMenu).first {
+            !$0.keyEquivalent.isEmpty && chord($0.keyEquivalent, $0.keyEquivalentModifierMask) == typed
+        }
+        if let service { try checkStaysHidden(service) }
     }
 
     // MARK: menus

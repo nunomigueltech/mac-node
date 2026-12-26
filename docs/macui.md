@@ -54,7 +54,7 @@ Target-bound commands all take `--pid <2..2147483647> --bundle-id <id> --app-pat
 
 - A tree node is `{role, subrole?, identifier?, label?, value?, frame: {x, y, width, height}, enabled, children}`. `label` is the accessibility description, else the title, else, for role `AXStaticText` only, the value (SwiftUI `Text` on macOS exposes its string only as the value). Frames are in global screen points, origin at the top left of the main display. `--id` and `--label` match `identifier` and `label` exactly.
 - `--x`/`--y` of `click` and `scroll` are points relative to the top left corner of the capture area (0 to 10000). A `scroll` without a point aims at the middle of the area's main window.
-- `key` names: `return`, `escape`, `tab`, `space`, `delete`, `forward-delete`, `up`, `down`, `left`, `right`, `home`, `end`, `page-up`, `page-down`, `equal`, `minus`, `a` to `z`, `0` to `9` (US layout key codes); modifiers `cmd`, `shift`, `option`, `control`.
+- `key` names: `return`, `escape`, `tab`, `space`, `delete`, `forward-delete`, `up`, `down`, `left`, `right`, `home`, `end`, `page-up`, `page-down`, `equal`, `minus`, `comma`, `period`, `slash`, `left-bracket`, `right-bracket`, `semicolon`, `quote`, `backslash`, `grave`, `a` to `z`, `0` to `9` (US layout key codes); modifiers `cmd`, `shift`, `option`, `control`.
 - `type` posts the text in pieces of at most 20 UTF-16 units without splitting a character.
 - `press` uses the element's `AXPress` action. An element without one is clicked at the centre of its frame, after the point check below; `method` says which happened.
 

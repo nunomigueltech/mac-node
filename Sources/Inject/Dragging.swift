@@ -1,4 +1,5 @@
 import AppKit
+import ObjectiveC
 import UICore
 import UniformTypeIdentifiers
 import XCDriverCore
@@ -11,15 +12,25 @@ extension Commands {
     private static let pressBeforeDragSeconds: TimeInterval = 0.15
 
     static func drag(_ drag: DriverDrag, _ done: @escaping (Error?) -> Void) throws {
+        flushViews()
+        let originsBefore = scrollOrigins(of: allScrollViews)
         let from = try dragPoint(of: drag.from)
         let to = try dragPoint(of: drag.to)
-        // Scrolling the end into view can move the start.
-        guard try dragPoint(of: drag.from) == from else {
-            throw MacUIError.invalidInput("Both ends of the drag cannot be in view at once; scroll first or drag between points")
+        // Scrolling one end into view moves what was found for the other, or what lies under its point.
+        // An end that was scrolled away is not found at all without a reveal.
+        let isEachEndInPlace = (try? dragPoint(of: drag.from, reveals: false)) == from
+            && (try? dragPoint(of: drag.to, reveals: false)) == to
+        let isAnyEndAPoint = [drag.from, drag.to].contains { if case .windowPoint = $0 { true } else { false } }
+        guard isEachEndInPlace, !isAnyEndAPoint || scrollOrigins(of: allScrollViews) == originsBefore else {
+            throw MacUIError.invalidInput("Scrolling one end of the drag into view moved the other; nothing was dragged. "
+                + "Bring both ends into view, then drag again")
         }
         guard let window = VirtualMouse.topWindow(at: from), let endWindow = VirtualMouse.topWindow(at: to) else {
             throw MacUIError.invalidInput("No window at that point")
         }
+        let windowDragRefusal = MacUIError.invalidInput(
+            "A drag from the title bar or a window edge would move or resize the window; a live session cannot")
+        guard !movesOrResizes(window, byDragFrom: from) else { throw windowDragRefusal }
         if let hit = window.accessibilityHitTest(from) as? NSObject { try checkIsEnabled(hit) }
         capturedMenu = nil
         makeKey(window)
@@ -27,6 +38,7 @@ extension Commands {
         VirtualMouse.modifiers = flags(of: drag.modifiers)
         startedDrag = nil
         let blockedBefore = blockedDragStarts
+        let windowDragsBefore = blockedWindowDrags
 
         func post(_ type: NSEvent.EventType, _ point: NSPoint) {
             VirtualMouse.location = point
@@ -39,8 +51,9 @@ extension Commands {
             done(error)
         }
         func move(step: Int) {
+            guard blockedWindowDrags == windowDragsBefore else { return release(at: from, windowDragRefusal) }
             if let started = startedDrag {
-                return deliverDrop(of: started, from: from, to: to, in: endWindow, holdSeconds: drag.holdSeconds) {
+                return deliverDrop(of: started, from: from, to: to, in: endWindow, drag) {
                     release(at: to, $0)
                 }
             }
@@ -48,7 +61,11 @@ extension Commands {
                 return release(at: from, MacUIError.invalidInput(
                     "The app answered this drag with a system drag that a live session cannot imitate; nothing was dropped"))
             }
-            guard step <= dragSteps else { return server.after(drag.holdSeconds) { release(at: to, nil) } }
+            guard step <= dragSteps else {
+                // A system drag can also start on the last step or while the pointer rests: look again after the rest.
+                guard step == dragSteps + 1 else { return release(at: to, nil) }
+                return server.after(drag.holdSeconds) { move(step: step + 1) }
+            }
             post(.leftMouseDragged, point(between: from, and: to, step: step))
             server.after(dragStepSeconds) { move(step: step + 1) }
         }
@@ -56,10 +73,10 @@ extension Commands {
         server.after(pressBeforeDragSeconds) { move(step: 1) }
     }
 
-    private static func dragPoint(of end: DragEndpoint) throws -> NSPoint {
+    private static func dragPoint(of end: DragEndpoint, reveals: Bool = true) throws -> NSPoint {
         switch end {
-        case .elementIdentifier(let identifier): return try hoverPoint(.identifier(identifier))
-        case .elementLabel(let label): return try hoverPoint(.label(label))
+        case .elementIdentifier(let identifier): return try hoverPoint(.identifier(identifier), reveals: reveals)
+        case .elementLabel(let label): return try hoverPoint(.label(label), reveals: reveals)
         case .windowPoint(let point): return screenPoint(of: point)
         }
     }
@@ -69,11 +86,32 @@ extension Commands {
         return NSPoint(x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part)
     }
 
+    private static var allScrollViews: [NSScrollView] {
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrollViews)
+        }
+        return server.visible.compactMap(\.contentView).flatMap(scrollViews)
+    }
+
+    private static let resizeEdgeWidth: CGFloat = 4
+
+    /// The window server moves and resizes windows for the real pointer without asking the app, so such a drag is
+    /// told by where it starts, before any event of it is sent.
+    private static func movesOrResizes(_ window: NSWindow, byDragFrom point: NSPoint) -> Bool {
+        let isOnResizeEdge = window.styleMask.contains(.resizable)
+            && !window.frame.insetBy(dx: resizeEdgeWidth, dy: resizeEdgeWidth).contains(point)
+        if isOnResizeEdge { return true }
+        let inWindow = window.convertPoint(fromScreen: point)
+        let isInTitleBar = inWindow.y > window.contentLayoutRect.maxY
+        guard window.isMovable, isInTitleBar || window.isMovableByWindowBackground else { return false }
+        return window.contentView?.superview?.hitTest(inWindow)?.mouseDownCanMoveWindow == true
+    }
+
     // MARK: the drop
 
     /// What AppKit does between the start of a drag and its end, for the views of this app.
     private static func deliverDrop(
-        of started: StartedDrag, from: NSPoint, to: NSPoint, in window: NSWindow, holdSeconds: Double,
+        of started: StartedDrag, from: NSPoint, to: NSPoint, in window: NSWindow, _ drag: DriverDrag,
         _ done: @escaping (Error?) -> Void
     ) {
         // The copy's own drag pasteboard, never the system's.
@@ -82,7 +120,10 @@ extension Commands {
         pasteboard.writeObjects(started.items.compactMap { $0.item as? NSPasteboardWriting })
         let source = started.source as? NSDraggingSource
         source?.draggingSession?(started.session, willBeginAt: from)
-        let mask = source?.draggingSession(started.session, sourceOperationMaskFor: .withinApplication) ?? .every
+        let offered = source?.draggingSession(started.session, sourceOperationMaskFor: .withinApplication) ?? .every
+        let ignoresModifierKeys = source?.ignoreModifierKeys?(for: started.session) == true
+        let askedByKeys = ignoresModifierKeys ? [] : operations(askedBy: drag.modifiers)
+        let mask = askedByKeys.isEmpty ? offered : offered.intersection(askedByKeys)
         let info = VirtualDrag(pasteboard: pasteboard, window: window, source: started.source, mask: mask)
         var destination: NSView?
         var operation: NSDragOperation = []
@@ -113,7 +154,10 @@ extension Commands {
             operation = []
             // Asked from the innermost view out until one takes the drag, as AppKit does.
             for view in destinations(at: info.draggingLocation, in: window, for: pasteboard) {
-                operation = view === destination ? view.draggingUpdated(info) : view.draggingEntered(info)
+                let wanted = view === destination ? view.draggingUpdated(info) : view.draggingEntered(info)
+                // Only held keys limit the answer: SwiftUI's `.onDrag` offers a copy alone and its targets answer
+                // with a move, which the real app carries out.
+                operation = askedByKeys.isEmpty ? wanted : wanted.intersection(mask)
                 if !operation.isEmpty {
                     next = view
                     break
@@ -122,10 +166,22 @@ extension Commands {
             }
             if destination !== next { destination?.draggingExited(info) }
             destination = next
-            guard step < dragSteps else { return server.after(holdSeconds) { drop() } }
+            guard step < dragSteps else { return server.after(drag.holdSeconds) { drop() } }
             server.after(dragStepSeconds) { moveOver(step: step + 1) }
         }
         moveOver(step: 1)
+    }
+
+    /// What the keys held during a drag ask for, as AppKit reads them.
+    private static func operations(askedBy modifiers: [Modifier]) -> NSDragOperation {
+        NSDragOperation(modifiers.compactMap { modifier -> NSDragOperation? in
+            switch modifier {
+            case .control: .link
+            case .option: .copy
+            case .cmd: .generic
+            case .shift: nil
+            }
+        })
     }
 
     /// The views under the point that take one of the pasteboard's types, the innermost first.
@@ -183,5 +239,100 @@ private final class VirtualDrag: NSObject, NSDraggingInfo {
             guard !stop.boolValue, let writer = object as? NSPasteboardWriting else { continue }
             block(NSDraggingItem(pasteboardWriter: writer), index, &stop)
         }
+    }
+}
+
+// MARK: what may not start
+
+/// A system drag that the app asked for. It never starts; `Commands.drag` delivers its drop inside the process.
+private struct StartedDrag {
+    let items: [NSDraggingItem]
+    let source: AnyObject
+    let session: NSDraggingSession
+}
+
+nonisolated(unsafe) private var startedDrag: StartedDrag?
+/// Every blocked start of a system drag, also the ones through which no drop can be delivered.
+nonisolated(unsafe) private var blockedDragStarts = 0
+nonisolated(unsafe) private var blockedWindowDrags = 0
+nonisolated(unsafe) private var keptSessions: [AnyObject] = []
+
+/// Replaces every method that can start a system drag, or move or resize a window after the pointer. None calls
+/// through.
+@MainActor
+func blockAllDragStarts() {
+    let systemDragPrefixes = [
+        "beginDragging", "_beginDragging", "dragImage", "_dragImage", "dragFile", "dragPromisedFiles", "startDrag",
+        "_startDrag", "beginDrag", "_beginDrag",
+    ]
+    let windowDragPrefixes = [
+        "performWindowDrag", "_beginWindowDrag", "_startWindowDrag", "_startWindowMove", "_tryWindowDrag",
+        "_attemptWindowDrag", "_attemptTouchWindowDrag", "_beginATUWindowDrag", "_dragWindowRelativeToMouseDown",
+        "_windowDragRecognized", "_resizeWithEvent",
+    ]
+    // The entry point SwiftUI uses on macOS 26, and the other public one: what they are asked to drag is kept.
+    let sessionStarts = ["beginDraggingSessionWithItems:gesture:source:", "beginDraggingSessionWithItems:event:source:"]
+    var blocked: [String] = []
+    let classes = [
+        "NSView", "NSWindow", "NSCoreDragManager", "NSDragManager", "NSApplication", "NSTableView", "NSOutlineView",
+        "NSCollectionView", "NSToolbarView",
+    ]
+    for name in classes {
+        guard let cls: AnyClass = NSClassFromString(name) else { continue }
+        var count: UInt32 = 0
+        guard let list = class_copyMethodList(cls, &count) else { continue }
+        defer { free(list) }
+        for index in 0..<Int(count) {
+            let method = list[index]
+            let selector = NSStringFromSelector(method_getName(method))
+            let isSystemDrag = systemDragPrefixes.contains { selector.hasPrefix($0) }
+            guard isSystemDrag || windowDragPrefixes.contains(where: { selector.hasPrefix($0) }) else { continue }
+            var returnType = [CChar](repeating: 0, count: 8)
+            method_getReturnType(method, &returnType, 8)
+            let returnsObject = returnType[0] == CChar(UInt8(ascii: "@"))
+            let block: Any = name == "NSView" && sessionStarts.contains(selector)
+                ? recordedDragStart(selector)
+                : refusedDragStart(
+                    "\(name) \(selector)", isSystemDrag: isSystemDrag,
+                    isAskedByApp: selector.hasPrefix("performWindowDrag"), returnsSession: returnsObject)
+            method_setImplementation(method, imp_implementationWithBlock(block))
+            blocked.append("\(name).\(selector)")
+        }
+    }
+    let needed = sessionStarts.map { "NSView.\($0)" } + ["NSWindow.performWindowDragWithEvent:"]
+    let missing = needed.filter { !blocked.contains($0) }
+    say("drag blocked=\(blocked.count) gesture=\(blocked.contains(needed[0]) ? "yes" : "NO") names=\(blocked.joined(separator: ","))")
+    if !missing.isEmpty {
+        say("FATAL drag entry points not replaced: \(missing)")
+        _exit(94)
+    }
+}
+
+/// AppKit asks itself on every mouse down whether to drag the window, so of the window drags only those that the
+/// app asks for fail a drag.
+private func refusedDragStart(
+    _ what: String, isSystemDrag: Bool, isAskedByApp: Bool, returnsSession: Bool
+) -> @convention(block) (AnyObject) -> AnyObject? {
+    { me in
+        say("BLOCKED drag \(what) by \(type(of: me))")
+        if isSystemDrag { blockedDragStarts += 1 }
+        if isAskedByApp { blockedWindowDrags += 1 }
+        guard returnsSession else { return nil }
+        let session = class_createInstance(NSDraggingSession.self, 0) as AnyObject
+        keptSessions.append(session)
+        return session
+    }
+}
+
+private func recordedDragStart(
+    _ selector: String
+) -> @convention(block) (AnyObject, NSArray, AnyObject, AnyObject) -> AnyObject {
+    { me, items, _, source in
+        say("BLOCKED drag NSView \(selector) by \(type(of: me))")
+        blockedDragStarts += 1
+        let session = class_createInstance(NSDraggingSession.self, 0) as! NSDraggingSession
+        keptSessions.append(session)
+        startedDrag = StartedDrag(items: items as? [NSDraggingItem] ?? [], source: source, session: session)
+        return session
     }
 }

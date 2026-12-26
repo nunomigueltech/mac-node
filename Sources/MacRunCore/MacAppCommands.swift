@@ -15,7 +15,7 @@ struct MacAppAnswer: Decodable, Equatable {
 /// Accessibility and Screen Recording grants; the XCTest driver needs none.
 protocol MacAppCommandRunning {
     func run(_ arguments: [String]) throws -> MacAppAnswer
-    /// Only the XCTest driver can drag; `macui` refuses.
+    /// The XCTest driver and the hidden copy of a live session can drag; `macui` refuses.
     func drag(_ drag: DriverDrag) throws
     /// Only the hidden copy of a live session takes these.
     func click(at target: DragEndpoint, button: MouseButton, count: Int, modifiers: [Modifier]) throws

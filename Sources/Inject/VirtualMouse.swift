@@ -81,6 +81,8 @@ enum VirtualMouse {
             let wheel = CGEvent(
                 scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(deltaY), wheel2: Int32(deltaX),
                 wheel3: 0)
+            // Without this the event carries the keys that are held on the desktop.
+            wheel?.flags = CGEventFlags(rawValue: UInt64(modifiers.rawValue))
             wheel?.location = CGPoint(x: point.x, y: screenHeight - point.y)
             wheel?.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.windowNumber))
             wheel?.setIntegerValueField(

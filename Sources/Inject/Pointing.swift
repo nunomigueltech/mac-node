@@ -26,10 +26,10 @@ extension Commands {
         tellHostingView(at: point)
     }
 
-    static func hoverPoint(_ query: ElementQuery) throws -> NSPoint {
+    static func hoverPoint(_ query: ElementQuery, reveals: Bool = true) throws -> NSPoint {
         let (element, _, isStandIn) = try findElement(query)
         if isStandIn { throw makeStandInError(query) }
-        return try centre(of: element, standInFrame: nil, query)
+        return try centre(of: element, standInFrame: nil, query, reveals: reveals)
     }
 
     /// SwiftUI shows its hover effects only when the hosting view under the pointer is told directly: the events
@@ -41,39 +41,41 @@ extension Commands {
         view?.mouseMoved(with: VirtualMouse.event(.mouseMoved, point, window))
     }
 
-    /// Sends a wheel event to the view under the point, or under the middle of the key window without one.
-    static func scroll(_ direction: ScrollDirection, amount: Int, at windowPoint: Point?) throws {
+    /// Sends a wheel event to the view under the point, or under the middle of the key window without one, and
+    /// succeeds when a scroll view there has then moved.
+    static func scroll(
+        _ direction: ScrollDirection, amount: Int, at windowPoint: Point?, _ done: @escaping (Error?) -> Void
+    ) throws {
         let middle = server.keyWindow.map { NSPoint(x: $0.frame.midX, y: $0.frame.midY) }
         guard let point = windowPoint.map({ screenPoint(of: $0) }) ?? middle,
             let window = VirtualMouse.topWindow(at: point), let root = window.contentView?.superview,
             let view = root.hitTest(window.convertPoint(fromScreen: point))
         else { throw MacUIError.invalidInput("No window at that point") }
-        if let hit = window.accessibilityHitTest(point) as? NSObject { try checkIsEnabled(hit) }
         capturedMenu = nil
         VirtualMouse.move(to: point)
         lastPoint = point
         let scrollViews = sequence(first: view, next: \.superview).compactMap { $0 as? NSScrollView }
-        let canScrollThere = scrollViews.contains { canScroll($0, direction) }
+        flushViews()
+        let originsBefore = scrollOrigins(of: scrollViews)
         let delta = ScrollDelta.delta(for: direction, amount: amount)
         view.scrollWheel(with: try VirtualMouse.scrollEvent(deltaX: delta.deltaX, deltaY: delta.deltaY, point, window))
-        // The event is sent all the same: a view may use the wheel for something else than a scroll view.
-        guard canScrollThere else {
-            throw MacUIError.invalidInput("No scroll view at that point can scroll \(direction.rawValue): it is at its end, "
-                + "or nothing there scrolls that way")
+        // Some views move later, with an animation or after other work on the main thread.
+        let deadline = Date(timeIntervalSinceNow: scrollStartSeconds)
+        func waitForMovement() {
+            if scrollOrigins(of: scrollViews) != originsBefore { return done(nil) }
+            guard Date() < deadline else {
+                return done(MacUIError.invalidInput("No scroll view at that point scrolled \(direction.rawValue): "
+                    + "it is at its end, or nothing there scrolls that way"))
+            }
+            server.after(0.05, waitForMovement)
         }
+        waitForMovement()
     }
 
-    private static func canScroll(_ scrollView: NSScrollView, _ direction: ScrollDirection) -> Bool {
-        guard let document = scrollView.documentView else { return false }
-        let visible = scrollView.contentView.bounds, all = document.frame
-        let slack = 0.5
-        let isBeforeHigher = visible.minY > all.minY + slack, isBeyondHigher = visible.maxY < all.maxY - slack
-        switch direction {
-        case .left: return visible.minX > all.minX + slack
-        case .right: return visible.maxX < all.maxX - slack
-        case .up: return scrollView.contentView.isFlipped ? isBeforeHigher : isBeyondHigher
-        case .down: return scrollView.contentView.isFlipped ? isBeyondHigher : isBeforeHigher
-        }
+    private static let scrollStartSeconds: TimeInterval = 0.5
+
+    static func scrollOrigins(of scrollViews: [NSScrollView]) -> [NSPoint] {
+        scrollViews.map(\.contentView.bounds.origin)
     }
 
     static func screenPoint(of windowPoint: Point) -> NSPoint {
