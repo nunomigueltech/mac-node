@@ -276,7 +276,16 @@ private func copyTmp(_ name: String) -> String { "Library/Containers/com.carrelw
 
         #expect(!paths.existsInHome("\(path)/old"))
         #expect(paths.existsInHome("\(path)/recent"))
-        #expect(log.values == ["Deleted from ~/\(path): 1 entries older than 24 hours"])
+        #expect(log.values == ["Deleted from the hidden copies: 1 entries older than 24 hours"])
+    }
+
+    @Test func logsOneTotalForAllCopiesAndALineForEachFolderInGCLog() throws {
+        try addOldFileForEveryCopy()
+
+        try cleanUITestCopies()
+
+        #expect(log.values == ["Deleted from the hidden copies: 8 entries older than 24 hours"])
+        #expect(paths.gcLog.split(separator: "\n").count == 8)
     }
 
     @Test func leavesTheCopyOfAHeldSlot() throws {
@@ -312,7 +321,7 @@ private func copyTmp(_ name: String) -> String { "Library/Containers/com.carrelw
     @Test func startsNoFurtherCopyAfterAnInterruption() throws {
         try addOldFileForEveryCopy()
 
-        try cleanUITestCopies(isInterrupted: { !log.values.isEmpty })
+        try cleanUITestCopies(isInterrupted: { !paths.gcLog.isEmpty })
 
         #expect(numbersOfCopiesWithTheOldFile == Array(2...8))
     }
