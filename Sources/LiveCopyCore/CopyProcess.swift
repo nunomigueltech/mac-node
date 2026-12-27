@@ -79,7 +79,7 @@ public struct CopyLaunch: Sendable {
     public func startAndAwaitWindow(files: CopyFiles, log: (String) -> Void) throws -> SpawnedCopy {
         let copy = try spawn(files: files)
         do {
-            let pipe = LiveCopyPipe(requestFIFO: files.requestFIFO, replyFile: files.replyFile)
+            let pipe = LiveCopyPipe(files: files)
             let response = try pipe.exchange(.hello, timeoutSeconds: Self.windowTimeoutSeconds)
             guard response.exitCode == 0 else {
                 throw LiveCopyError(response.message ?? "The hidden copy opened no window")

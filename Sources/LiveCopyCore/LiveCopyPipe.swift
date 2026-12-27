@@ -17,10 +17,13 @@ public struct LiveCopyPipe {
 
     let requestFIFO: URL
     let replyFile: URL
+    /// Says why a copy that has exited did so.
+    let harnessLog: URL
 
-    public init(requestFIFO: URL, replyFile: URL) {
-        self.requestFIFO = requestFIFO
-        self.replyFile = replyFile
+    public init(files: CopyFiles) {
+        requestFIFO = files.requestFIFO
+        replyFile = files.replyFile
+        harnessLog = files.harnessLog
     }
 
     /// Sends one command and waits for its reply. The caller holds the session's `action.lock`.
@@ -38,7 +41,7 @@ public struct LiveCopyPipe {
             if let response = Self.findReply(to: request.id, in: (try? Data(contentsOf: replyFile)) ?? Data()) {
                 return response
             }
-            guard hasCopy else { throw Self.makeExitedError() }
+            guard hasCopy else { throw makeExitedError() }
             guard Date() < deadline else {
                 throw LiveCopyError(
                     "The hidden copy did not answer within \(Int(timeoutSeconds)) s; end the session and start a new one")
@@ -55,8 +58,11 @@ public struct LiveCopyPipe {
             .first { $0.id == requestID }
     }
 
-    private static func makeExitedError() -> LiveCopyError {
-        LiveCopyError("The hidden copy of the app has exited; end the session and start a new one")
+    private func makeExitedError() -> LiveCopyError {
+        let log = (try? String(contentsOf: harnessLog, encoding: .utf8)) ?? ""
+        return LiveCopyError(
+            CopyEnd.explanation(ofHarnessLog: log)
+                ?? "The hidden copy of the app has exited; end the session and start a new one")
     }
 
     /// Opening a FIFO for writing fails at once when no process reads it, which is how a dead copy shows.
@@ -74,7 +80,7 @@ public struct LiveCopyPipe {
     private func send(_ line: Data, deadline: Date) throws {
         signal(SIGPIPE, SIG_IGN)
         let writer = openWriter()
-        guard writer >= 0 else { throw Self.makeExitedError() }
+        guard writer >= 0 else { throw makeExitedError() }
         defer { close(writer) }
         // The leading line break ends whatever an earlier, interrupted request left in the pipe.
         let bytes = [UInt8(ascii: "\n")] + line + [UInt8(ascii: "\n")]
@@ -85,7 +91,7 @@ public struct LiveCopyPipe {
                 offset += written
                 continue
             }
-            guard errno == EAGAIN, Date() < deadline else { throw Self.makeExitedError() }
+            guard errno == EAGAIN, Date() < deadline else { throw makeExitedError() }
             Thread.sleep(forTimeInterval: Self.pollSeconds)
         }
     }

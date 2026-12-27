@@ -52,7 +52,7 @@ final class HiddenCopy {
             executable: URL(filePath: appPath).appending(path: "Contents/MacOS/\(executableName)"), arguments: arguments,
             harness: URL(filePath: harness), limitSeconds: limitSeconds)
         process = try launch.startAndAwaitWindow(files: files) { print($0) }
-        pipe = LiveCopyPipe(requestFIFO: files.requestFIFO, replyFile: files.replyFile)
+        pipe = LiveCopyPipe(files: files)
         target = ["--pid", "\(process.processID)", "--bundle-id", bundleID, "--app-path", appPath]
         checkStaysHidden()
     }

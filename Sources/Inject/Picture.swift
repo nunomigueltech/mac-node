@@ -23,13 +23,13 @@ enum Picture {
     static func png() -> Data? {
         flushViews()
         let canvas = self.canvas
+        // In the pixel format of the windows' pictures: to draw them into any other, Core Graphics converts each one
+        // and keeps both in a cache that grows until the memory guard ends the copy.
         guard canvas.width > 0,
-            let out = NSBitmapImageRep(
-                bitmapDataPlanes: nil, pixelsWide: Int((canvas.width * scale).rounded()),
-                pixelsHigh: Int((canvas.height * scale).rounded()), bitsPerSample: 8, samplesPerPixel: 4,
-                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-            let context = NSGraphicsContext(bitmapImageRep: out)
+            let bitmap = Renderer.bitmap(
+                width: Int((canvas.width * scale).rounded()), height: Int((canvas.height * scale).rounded()))
         else { return nil }
+        let context = NSGraphicsContext(cgContext: bitmap, flipped: false)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = context
         context.imageInterpolation = .high
@@ -39,7 +39,7 @@ enum Picture {
         for window in windows { draw(window, at: window.frame.offsetBy(dx: -canvas.minX, dy: -canvas.minY)) }
         if let menu = capturedMenu { draw(menu, in: canvas.size) }
         NSGraphicsContext.restoreGraphicsState()
-        return out.representation(using: .png, properties: [:])
+        return bitmap.makeImage().flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
     }
 
     /// Core Animation's renderer draws the window; when it cannot, `cacheDisplay` draws the views.
