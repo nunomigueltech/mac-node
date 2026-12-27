@@ -130,7 +130,7 @@ enum Commands {
                 }
                 switch action {
                 case .capture:
-                    guard let png = Picture.png() else { throw MacUIError.invalidInput(noWindowMessage) }
+                    guard let png = Picture.png() else { throw MacUIError.invalidInput(DriverWire.noWindowMessage) }
                     answer(DriverResponse(id: request.id, window: canvasFrame, pngBase64: png.base64EncodedString()))
                 case .tree(let maxDepth):
                     let elements = Elements.read()
@@ -177,16 +177,12 @@ enum Commands {
         }
     }
 
-    private static let noWindowMessage =
-        "The app has no open window (cmd-W closes it). Reopen it from the Window menu with menu_select, "
-        + "for Carrel Writer: [\"Window\", \"Carrel Writer\"]"
-
     /// Gives the main window the size, within the limits that hold when a user resizes it, and keeps its top left
     /// corner. Returns the window.
     private static func resizeMainWindow(to requested: Size) throws -> NSWindow {
         let titled = server.visible.filter { $0.styleMask.contains(.titled) && !($0 is NSPanel) && $0.sheetParent == nil }
         guard let window = NSApp.mainWindow.flatMap({ $0.isVisible && $0.sheetParent == nil ? $0 : nil }) ?? titled.first
-        else { throw MacUIError.invalidInput(noWindowMessage) }
+        else { throw MacUIError.invalidInput(DriverWire.noWindowMessage) }
         try checkIsNotBehindModalDialog(window)
         // As for a drag, and as for a user. A new frame would also be lost on leaving full screen.
         guard !isInImitatedFullScreen(window) else {

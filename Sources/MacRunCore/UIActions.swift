@@ -135,7 +135,7 @@ extension MacRun {
             default:
                 guard session.status.app.pid != nil else {
                     throw CommandLineError.invalidInput(
-                        "No app is running in this session (app_terminate quit it, or it did not start again); call app_launch")
+                        "No app is running in this session (app_terminate quit it, it crashed, or it did not start again); call app_launch")
                 }
             }
             return try perform(request, with: &driver, in: session)

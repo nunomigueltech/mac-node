@@ -98,13 +98,16 @@ public struct CopyLaunch: Sendable {
         }
     }
 
-    /// The arguments of a copy that a test launches with `testArguments`. A test that names neither a prepared data
-    /// set nor an empty store is refused: it expects the user's own library, which a copy never opens.
+    /// The arguments of a copy that a test launches with `testArguments`. A test that names no prepared data set, empty
+    /// store or kept store is refused: it expects the user's own library, which a copy never opens. A test that names
+    /// only a kept store gets an empty store too, so a build that does not know the argument opens no library.
     public static func arguments(forTestLaunch testArguments: [String]) throws -> [String] {
         let fixtureArgument = testArguments.first { $0.hasPrefix(fixturePrefix) }
-        guard fixtureArgument != nil || testArguments.contains(cleanStore) else {
+        let namesKeptStore = testArguments.contains { $0.hasPrefix(keptStorePrefix) }
+        guard fixtureArgument != nil || testArguments.contains(cleanStore) || namesKeptStore else {
             throw LiveCopyError(
-                "A launch needs \(fixturePrefix) or \(cleanStore): a hidden copy never opens a real library")
+                "A launch needs \(fixturePrefix), \(cleanStore) or \(keptStorePrefix): "
+                    + "a hidden copy never opens a real library")
         }
         let given = arguments(fixture: fixtureArgument.map { String($0.dropFirst(fixturePrefix.count)) })
         var own = testArguments

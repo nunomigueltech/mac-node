@@ -2,6 +2,18 @@ import Testing
 import XCDriverCore
 
 struct CopyEndTests {
+    /// The harness turns a crash into exit 91; SIGSEGV is 11 and SIGABRT 6.
+    @Test(arguments: ["exit 91", "signal 11", "signal 6"])
+    func countsTheHarnesssExitAndACrashSignalAsACrash(_ exit: String) {
+        #expect(CopyEnd.isCrash(exit))
+    }
+
+    /// Its own ends for memory, time and safety, a clean exit, and SIGKILL (9) and SIGTERM (15) from outside.
+    @Test(arguments: ["exit 0", "exit 92", "exit 97", "exit 99", "signal 9", "signal 15", "signal 1"])
+    func countsNoOtherEndAsACrash(_ exit: String) {
+        #expect(!CopyEnd.isCrash(exit))
+    }
+
     @Test func aCopyOverItsMemoryLimitIsNamedAsSuch() {
         let log = "HARNESS loaded\nHARNESS END footprint 1044940528\n"
         #expect(

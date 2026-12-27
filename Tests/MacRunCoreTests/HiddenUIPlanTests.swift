@@ -123,6 +123,23 @@ struct HiddenUIPlanTests {
         ])
     }
 
+    @Test func givesATestNoLiveSessionAdviceWhenItsCopyExited() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // No process reads the pipe, as after a crash.
+        let files = CopyFiles(
+            requestFIFO: directory.appending(path: "fifo"), replyFile: directory.appending(path: "replies"),
+            harnessLog: directory.appending(path: "log"))
+        let exited = #expect(throws: LiveCopyError.self) {
+            try LiveCopyPipe(files: files).exchange(.hello, timeoutSeconds: 1)
+        }
+        var report = HiddenTestReport(outcome: .failed, failures: [.init(message: "\(try #require(exited))")])
+
+        report.adviseKindUI()
+
+        #expect(report.failures.map(\.message) == ["The hidden copy of the app has exited"])
+    }
+
     @Test func namesTheClientsFileInACopiedSource() {
         let copied = HiddenUIPlan.keepingLocation(of: "let one = 1\n", at: "/src/A \"B\".swift")
 
@@ -131,6 +148,12 @@ struct HiddenUIPlanTests {
 
     @Test func refusesALaunchThatCouldOpenARealLibrary() {
         #expect(throws: LiveCopyError.self) { try CopyLaunch.arguments(forTestLaunch: ["-AppleLanguages", "(de)"]) }
+    }
+
+    @Test func givesALaunchThatNamesOnlyAKeptStoreAnEmptyStoreToo() throws {
+        let arguments = try CopyLaunch.arguments(forTestLaunch: ["--kept-store=again"])
+
+        #expect(arguments == CopyLaunch.arguments(fixture: nil) + ["--kept-store=again"])
     }
 
     @Test func startsACopyWithTheTestsOwnArgumentsAfterThePreparedData() throws {
