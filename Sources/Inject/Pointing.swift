@@ -30,7 +30,6 @@ extension Commands {
         }
         try VirtualMouse.move(to: point)
         lastPoint = point
-        tellHostingView(at: point)
     }
 
     private static func findMenuItem(_ target: DragEndpoint) throws -> NSMenuItem? {
@@ -46,15 +45,6 @@ extension Commands {
         let (element, _, standIn) = try findElement(query)
         if standIn != nil { throw makeStandInError(query) }
         return try centre(of: element, standInFrame: nil, query, reveals: reveals)
-    }
-
-    /// SwiftUI shows its hover effects only when the hosting view under the pointer is told directly: the events
-    /// that `VirtualMouse.move` makes for its tracking area do not reach them.
-    private static func tellHostingView(at point: NSPoint) {
-        guard let window = VirtualMouse.topWindow(at: point), let root = window.contentView?.superview else { return }
-        var view = root.hitTest(window.convertPoint(fromScreen: point))
-        while let here = view, !String(describing: Swift.type(of: here)).contains("HostingView") { view = here.superview }
-        view?.mouseMoved(with: VirtualMouse.event(.mouseMoved, point, window))
     }
 
     /// Sends a wheel event to the view under the point, or under the middle of the key window without one, and

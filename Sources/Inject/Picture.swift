@@ -50,6 +50,7 @@ enum Picture {
         if capturedMenu != nil {
             menuAppearance.performAsCurrentDrawingAppearance { drawOpenMenus(in: canvas.size) }
         }
+        Cursor.draw(on: canvas)
         NSGraphicsContext.restoreGraphicsState()
         return bitmap.makeImage()
     }

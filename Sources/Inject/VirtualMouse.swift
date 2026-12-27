@@ -8,6 +8,8 @@ import XCDriverCore
 @MainActor
 enum VirtualMouse {
     static var location = NSPoint(x: -30000, y: -30000) { didSet { Pointer.shared.location = location } }  // screen
+    /// The pointer is nowhere, and has no cursor, until it is first moved.
+    static var hasMoved: Bool { location.x > -20000 }
     static var eventNumber = 100
     static var installed = false
 
@@ -150,8 +152,10 @@ enum VirtualMouse {
         view.updateTrackingAreas()
     }
 
-    /// What the window server does for tracking areas: enter, move, cursor update and exit, by geometry.
-    static func deliverTracking(at screen: NSPoint) {
+    /// What the window server does for one step of the pointer: exits from the tracking areas it left, the move
+    /// event, the cursor that belongs there, then enter, cursor update and move, by geometry.
+    static func deliverMove(at screen: NSPoint) {
+        Cursor.pointerMoved()
         swizzleTrackingArea()
         let top = topWindow(at: screen)
         var now: [(NSTrackingArea, NSView, String)] = []
@@ -162,7 +166,9 @@ enum VirtualMouse {
                 let local = view.convert(point, from: nil)
                 for area in view.trackingAreas {
                     if area.options.contains(.activeInKeyWindow) && !window.isKeyWindow { continue }
-                    let rect = area.options.contains(.inVisibleRect) ? view.visibleRect : area.rect.intersection(view.visibleRect)
+                    // The visible rectangle of a view that does not clip can reach far beyond its bounds.
+                    let visible = view.visibleRect.intersection(view.bounds)
+                    let rect = area.options.contains(.inVisibleRect) ? visible : area.rect.intersection(visible)
                     if rect.contains(local) { now.append((area, view, key(area, view))) }
                 }
             }
@@ -172,21 +178,35 @@ enum VirtualMouse {
                 send("mouseExited:", to: area, enterExit(.mouseExited, screen, window, area))
             }
         }
+        if let window = top { NSApp.sendEvent(event(.mouseMoved, screen, window)) }
+        Cursor.applyWindowAnswer(in: top, at: screen, areasUnderPointer: Set(now.map(\.2)))
+        // Before the areas' own handlers, so that SwiftUI's default does not undo what a view inside it asks for.
+        tellHostingView(at: screen)
         if let window = top {
             for (area, _, this) in now {
                 let entered = !inside.contains { $0.2 == this }
                 if entered && area.options.contains(.mouseEnteredAndExited) {
                     send("mouseEntered:", to: area, enterExit(.mouseEntered, screen, window, area))
                 }
+                // As the window server does, a cursor update is only for an area the pointer came into.
+                if entered && area.options.contains(.cursorUpdate) {
+                    send("cursorUpdate:", to: area, enterExit(.cursorUpdate, screen, window, area))
+                }
                 if area.options.contains(.mouseMoved) {
                     send("mouseMoved:", to: area, event(.mouseMoved, screen, window))
-                }
-                if area.options.contains(.cursorUpdate) {
-                    send("cursorUpdate:", to: area, enterExit(.cursorUpdate, screen, window, area))
                 }
             }
         }
         inside = now
+    }
+
+    /// SwiftUI shows its hover effects, and asks for its cursors, only when the hosting view under the pointer is told
+    /// directly: the events made for its tracking area do not reach them.
+    private static func tellHostingView(at point: NSPoint) {
+        guard let window = topWindow(at: point), let root = window.contentView?.superview else { return }
+        var view = root.hitTest(window.convertPoint(fromScreen: point))
+        while let here = view, !String(describing: Swift.type(of: here)).contains("HostingView") { view = here.superview }
+        view?.mouseMoved(with: event(.mouseMoved, point, window))
     }
 
     // MARK: moving
@@ -213,13 +233,12 @@ enum VirtualMouse {
         defer { watch.invalidate() }
         let steps = 4
         installPointerState()
-        let start = location.x < -20000 ? NSPoint(x: target.x - 12, y: target.y - 12) : location
+        let start = hasMoved ? location : NSPoint(x: target.x - 12, y: target.y - 12)
         for step in 1...steps {
             let t = CGFloat(step) / CGFloat(steps)
             location = NSPoint(x: start.x + (target.x - start.x) * t, y: start.y + (target.y - start.y) * t)
             eventNumber += 1
-            if let window = topWindow(at: location) { NSApp.sendEvent(event(.mouseMoved, location, window)) }
-            deliverTracking(at: location)
+            deliverMove(at: location)
             Harness.pump(0.016)
         }
         Harness.pump(0.15)

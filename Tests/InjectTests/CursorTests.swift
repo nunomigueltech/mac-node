@@ -1,0 +1,369 @@
+import AppKit
+import SwiftUI
+import WebKit
+import XCTest
+
+@testable import Inject
+
+private let size = NSSize(width: 400, height: 200)
+/// Where the pointer comes from, in the plain left half of the window.
+private let beside = NSPoint(x: 100, y: 100)
+/// The middle of the right half, where the view under test lies.
+private let over = NSPoint(x: 300, y: 100)
+private let targetFrame = NSRect(x: 200, y: 0, width: 200, height: 200)
+
+/// The harness's pointer and cursor on windows of this process, as a hidden copy has them: transparent, click-through
+/// and never active. XCTest, not Swift Testing: the pointer's glide runs the run loop from the main thread, which
+/// ends the async main of Swift Testing's runner early.
+@MainActor
+final class CursorTests: XCTestCase {
+    override func setUp() async throws {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        Cursor.interceptRequests()
+        capturedMenu = nil
+        // Each test's pointer comes from nowhere, not from across the next test's window.
+        VirtualMouse.location = NSPoint(x: -30000, y: -30000)
+    }
+
+    func testThisMacOSHasEveryMethodTheCursorTakes() {
+        XCTAssertTrue(Cursor.isAvailable)
+    }
+
+    func testNoCursorIsNamedBeforeThePointerHasMoved() {
+        XCTAssertNil(Cursor.shapeName)
+    }
+
+    func testNamesEachStandardCursorOfACursorRect() throws {
+        let names = [
+            "arrow", "iBeam", "iBeamVertical", "pointingHand", "openHand", "closedHand", "crosshair", "resizeLeft",
+            "resizeRight", "resizeUp", "resizeDown", "disappearingItem",
+            "operationNotAllowed", "dragLink", "dragCopy", "contextualMenu", "columnResize", "rowResize", "zoomIn",
+            "zoomOut",
+        ]
+        for name in names {
+            try withWindow(RectView(cursor: try XCTUnwrap(standardCursor(name)))) { window in
+                try move(to: over, in: window)
+
+                XCTAssertEqual(Cursor.shapeName, name)
+            }
+        }
+    }
+
+    func testDrawsACustomCursorFromItsOwnImageAndHotSpot() throws {
+        let image = NSImage(size: NSSize(width: 20, height: 20), flipped: true) { rect in
+            NSColor.red.setFill()
+            rect.fill()
+            return true
+        }
+
+        try withWindow(RectView(cursor: NSCursor(image: image, hotSpot: .zero))) { window in
+            try move(to: over, in: window)
+
+            XCTAssertEqual(Cursor.shapeName, "custom")
+            // Below and to the right of the hot spot, and nowhere above or to the left of it.
+            let picture = try XCTUnwrap(drawCursor(over: window))
+            XCTAssertTrue(isRed(picture, at: NSPoint(x: over.x + 10, y: over.y - 10)))
+            XCTAssertFalse(isRed(picture, at: NSPoint(x: over.x - 2, y: over.y + 2)))
+        }
+    }
+
+    func testShowsWhatATrackingAreaAsksForOnACursorUpdate() throws {
+        try expect("crosshair", over: CursorUpdateView())
+    }
+
+    func testShowsWhatAViewSetsAsThePointerMoves() throws {
+        try expect("pointingHand", over: SetOnMoveView())
+    }
+
+    func testShowsAPushedCursorUntilItIsPopped() throws {
+        try withWindow(PushView()) { window in
+            try move(to: over, in: window)
+            XCTAssertEqual(Cursor.shapeName, "dragCopy")
+
+            try move(to: beside, in: window)
+            XCTAssertEqual(Cursor.shapeName, "arrow")
+        }
+    }
+
+    func testShowsATextBeamOverAppKitText() throws {
+        let text = NSTextView(frame: targetFrame)
+        text.string = String(repeating: "plain text ", count: 80)
+
+        try expect("iBeam", over: text)
+        try expect("iBeam", over: NSTextField(string: "field"), filling: false)
+    }
+
+    func testShowsAResizeCursorOverASplitViewsDivider() throws {
+        let split = NSSplitView(frame: targetFrame)
+        split.isVertical = true
+        split.dividerStyle = .thick
+        let left = NSView(), right = NSView()
+        split.addArrangedSubview(left)
+        split.addArrangedSubview(right)
+
+        try withWindow(split) { window in
+            split.setPosition(100, ofDividerAt: 0)
+            settle()
+
+            try move(to: NSPoint(x: targetFrame.minX + left.frame.maxX + split.dividerThickness / 2, y: 100), in: window)
+
+            XCTAssertTrue(["resizeLeftRight", "columnResize"].contains(Cursor.shapeName), Cursor.shapeName ?? "none")
+        }
+    }
+
+    func testShowsSwiftUIsPointerStyles() throws {
+        try expect("pointingHand", over: host(Color.green.pointerStyle(.link)))
+        try expect("columnResize", over: host(Color.green.pointerStyle(.columnResize)))
+        try expect("openHand", over: host(Color.green.pointerStyle(.grabIdle)))
+        try expect("zoomIn", over: host(Color.green.pointerStyle(.zoomIn)))
+        try expect("custom", over: host(Color.green.pointerStyle(
+            .image(Image(systemName: "star.fill"), hotSpot: .center))))
+    }
+
+    func testShowsWhatASwiftUIHoverHandlerAsksForUntilThePointerLeaves() throws {
+        let view = host(Color.green.onHover { inside in
+            if inside { NSCursor.crosshair.push() } else { NSCursor.pop() }
+        })
+
+        try withWindow(view) { window in
+            try move(to: over, in: window)
+            XCTAssertEqual(Cursor.shapeName, "crosshair")
+
+            try move(to: beside, in: window)
+            XCTAssertEqual(Cursor.shapeName, "arrow")
+        }
+    }
+
+    func testShowsATextBeamOverASwiftUITextField() throws {
+        try expect("iBeam", over: host(TextField("name", text: .constant("typed")).frame(width: 180)))
+    }
+
+    func testShowsWhatAWebPageAsksFor() throws {
+        for (style, name) in [("pointer", "pointingHand"), ("text", "iBeam"), ("crosshair", "crosshair")] {
+            let web = WKWebView(frame: targetFrame)
+            web.loadHTMLString("<body style='cursor:\(style);height:200px'></body>", baseURL: nil)
+            try withWindow(web) { window in
+                // WebKit answers a move from another process, some time after it.
+                try move(to: over, in: window)
+                for attempt in 0..<50 where Cursor.shapeName != name {
+                    settle()
+                    try move(to: NSPoint(x: over.x + CGFloat(attempt % 2), y: over.y), in: window)
+                }
+
+                XCTAssertEqual(Cursor.shapeName, name)
+            }
+        }
+    }
+
+    func testShowsTheCursorOfAPopoverUnderThePointer() throws {
+        try withWindow(NSView(frame: targetFrame)) { window in
+            let content = NSViewController()
+            content.view = RectView(cursor: .openHand, frame: NSRect(x: 0, y: 0, width: 100, height: 60))
+            let popover = NSPopover()
+            popover.animates = false
+            popover.contentViewController = content
+            popover.show(relativeTo: targetFrame, of: try XCTUnwrap(window.contentView), preferredEdge: .maxY)
+            defer { popover.close() }
+            settle()
+            let shown = try XCTUnwrap(content.view.window)
+            shown.alphaValue = 0
+            shown.ignoresMouseEvents = true
+
+            try VirtualMouse.move(to: shown.convertPoint(toScreen: content.view.convert(NSPoint(x: 50, y: 30), to: nil)))
+
+            XCTAssertEqual(Cursor.shapeName, "openHand")
+        }
+    }
+
+    func testShowsTheCursorOfASheetUnderThePointer() throws {
+        try withWindow(NSView(frame: targetFrame)) { window in
+            let sheet = makeWindow(size: NSSize(width: 200, height: 100))
+            sheet.contentView = RectView(cursor: .openHand, frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+            window.beginSheet(sheet, completionHandler: nil)
+            defer { window.endSheet(sheet) }
+            settle()
+
+            try VirtualMouse.move(to: NSPoint(x: sheet.frame.midX, y: sheet.frame.midY))
+
+            XCTAssertEqual(Cursor.shapeName, "openHand")
+        }
+    }
+
+    func testShowsAnArrowWhileAMenuIsOpen() throws {
+        try withWindow(RectView(cursor: .iBeam)) { window in
+            try move(to: over, in: window)
+
+            capturedMenu = NSMenu()
+            defer { capturedMenu = nil }
+
+            XCTAssertEqual(Cursor.shapeName, "arrow")
+        }
+    }
+
+    func testShowsNoCursorWhileTheAppHidesIt() throws {
+        try withWindow(RectView(cursor: .iBeam)) { window in
+            try move(to: over, in: window)
+
+            NSCursor.hide()
+            XCTAssertEqual(Cursor.shapeName, "hidden")
+            NSCursor.unhide()
+            XCTAssertEqual(Cursor.shapeName, "iBeam")
+
+            NSCursor.setHiddenUntilMouseMoves(true)
+            XCTAssertEqual(Cursor.shapeName, "hidden")
+            try move(to: NSPoint(x: over.x + 5, y: over.y), in: window)
+            XCTAssertEqual(Cursor.shapeName, "iBeam")
+        }
+    }
+
+    func testACursorHiddenUntilItChangesStaysHiddenWhenTheSameOneIsAskedFor() throws {
+        try withWindow(RectView(cursor: .iBeam)) { window in
+            try move(to: over, in: window)
+
+            _ = (NSCursor.self as AnyObject).perform(NSSelectorFromString("hideUntilChanged"))
+            NSCursor.iBeam.set()
+            XCTAssertEqual(Cursor.shapeName, "hidden")
+
+            NSCursor.crosshair.set()
+            XCTAssertEqual(Cursor.shapeName, "crosshair")
+        }
+    }
+
+    func testCatchesASubclassWithRequestMethodsOfItsOwn() throws {
+        try withWindow(NSView(frame: targetFrame)) { window in
+            try move(to: over, in: window)
+
+            let cursor: NSCursor = OwnSetCursor(image: NSImage(size: NSSize(width: 4, height: 4)), hotSpot: .zero)
+            cursor.set()
+
+            XCTAssertEqual(Cursor.shapeName, "custom")
+        }
+    }
+
+    // MARK: windows and pointer
+
+    private func makeWindow(size: NSSize) -> NSWindow {
+        let window = KeyWindow(
+            contentRect: NSRect(origin: NSPoint(x: 200, y: 200), size: size), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.animationBehavior = .none
+        window.isReleasedWhenClosed = false
+        return window
+    }
+
+    /// A shown window with `target` in its right half, its pointer at `beside`.
+    private func withWindow(
+        _ target: NSView, filling: Bool = true, _ body: (NSWindow) throws -> Void
+    ) throws {
+        let window = makeWindow(size: size)
+        let content = NSView(frame: NSRect(origin: .zero, size: size))
+        target.frame = filling ? targetFrame : NSRect(x: 220, y: 88, width: 160, height: 24)
+        content.addSubview(target)
+        window.contentView = content
+        window.orderFrontRegardless()
+        defer { window.close() }
+        settle()
+        try move(to: beside, in: window)
+        try body(window)
+    }
+
+    private func expect(
+        _ name: String, over target: NSView, filling: Bool = true, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        try withWindow(target, filling: filling) { window in
+            try move(to: over, in: window)
+
+            XCTAssertEqual(Cursor.shapeName, name, file: file, line: line)
+        }
+    }
+
+    private func move(to point: NSPoint, in window: NSWindow) throws {
+        try VirtualMouse.move(to: window.convertPoint(toScreen: point))
+    }
+
+    /// Time for layout, and for the run loop to do what the views asked of it.
+    private func settle() {
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+    }
+
+    private func host(_ view: some View) -> NSView {
+        NSHostingView(rootView: view.frame(maxWidth: .infinity, maxHeight: .infinity))
+    }
+
+    // MARK: looking
+
+    private func standardCursor(_ name: String) -> NSCursor? {
+        let selector = name == "iBeamVertical" ? "IBeamCursorForVerticalLayout" : "\(name == "iBeam" ? "IBeam" : name)Cursor"
+        return (NSCursor.self as AnyObject).perform(NSSelectorFromString(selector))?.takeUnretainedValue() as? NSCursor
+    }
+
+    private func drawCursor(over window: NSWindow) -> NSBitmapImageRep? {
+        let frame = window.frame
+        guard let picture = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(frame.width), pixelsHigh: Int(frame.height), bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0,
+            bitsPerPixel: 0)
+        else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: picture)
+        Cursor.draw(on: frame)
+        NSGraphicsContext.restoreGraphicsState()
+        return picture
+    }
+
+    /// `point` is in the window, from its bottom left corner.
+    private func isRed(_ picture: NSBitmapImageRep, at point: NSPoint) -> Bool {
+        let color = picture.colorAt(x: Int(point.x), y: picture.pixelsHigh - Int(point.y))
+        return (color?.alphaComponent ?? 0) > 0.5 && (color?.redComponent ?? 0) > 0.5
+    }
+}
+
+/// A copy's window is key inside its own process, where SwiftUI and text views look for that. Under the test runner
+/// `makeKey` makes no window key.
+private final class KeyWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+}
+
+private final class RectView: NSView {
+    private let cursor: NSCursor
+
+    init(cursor: NSCursor, frame: NSRect = .zero) {
+        self.cursor = cursor
+        super.init(frame: frame)
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: cursor) }
+}
+
+private class TrackingView: NSView {
+    var options: NSTrackingArea.Options { [] }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: options.union([.inVisibleRect, .activeAlways]), owner: self))
+    }
+}
+
+private final class CursorUpdateView: TrackingView {
+    override var options: NSTrackingArea.Options { [.cursorUpdate] }
+    override func cursorUpdate(with event: NSEvent) { NSCursor.crosshair.set() }
+}
+
+private final class SetOnMoveView: TrackingView {
+    override var options: NSTrackingArea.Options { [.mouseMoved] }
+    override func mouseMoved(with event: NSEvent) { NSCursor.pointingHand.set() }
+}
+
+private final class PushView: TrackingView {
+    override var options: NSTrackingArea.Options { [.mouseEnteredAndExited] }
+    override func mouseEntered(with event: NSEvent) { NSCursor.dragCopy.push() }
+    override func mouseExited(with event: NSEvent) { NSCursor.pop() }
+}
+
+private final class OwnSetCursor: NSCursor {
+    override func set() {}
+}

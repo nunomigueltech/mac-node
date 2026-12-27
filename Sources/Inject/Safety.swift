@@ -21,6 +21,7 @@ public func harnessBoot() {
     if environment["HARNESS_EMPTY_PREFERENCES"] != nil { emptyOwnPreferences() }
     separatePreferences("com.carrelwriter.clean-store", suffix: "-harness\(getpid())")
     MainActor.assumeIsolated {
+        Cursor.interceptRequests()
         hideAllWindows()
         stayInBackground()
         blockAllDragStarts()
@@ -34,6 +35,27 @@ public func harnessBoot() {
         Server.shared.start()
         if let mode = environment["HARNESS_PROVE_VISIBLE"] { proveGuard(mode) }
     }
+}
+
+/// `base` and every class loaded so far that inherits from it.
+func findClasses(inheritingFrom base: AnyClass) -> [AnyClass] {
+    var count: UInt32 = 0
+    guard let all = objc_copyClassList(&count) else { say("FATAL no class list"); _exit(94) }
+    var classes: [AnyClass] = []
+    // Raw pointers: reading the list as objects sends `retain` to every class, and one system class traps on it.
+    let raw = UnsafeRawPointer(OpaquePointer(all)).assumingMemoryBound(to: UnsafeRawPointer.self)
+    let wanted = unsafeBitCast(base, to: UnsafeRawPointer.self)
+    for index in 0..<Int(count) {
+        var current: AnyClass? = unsafeBitCast(raw[index], to: AnyClass.self)
+        while let cls = current {
+            if unsafeBitCast(cls, to: UnsafeRawPointer.self) == wanted {
+                classes.append(unsafeBitCast(raw[index], to: AnyClass.self))
+                break
+            }
+            current = class_getSuperclass(cls)
+        }
+    }
+    return classes
 }
 
 /// Replaces a method on this class only, adding an override when the class only inherits it.
@@ -476,22 +498,7 @@ nonisolated(unsafe) var wrappedOnce = Set<Method>()
 
 @MainActor
 func blockOrderingAtTheSource() {
-    var count: UInt32 = 0
-    guard let all = objc_copyClassList(&count) else { say("FATAL no class list"); _exit(94) }
-    var classes: [AnyClass] = []
-    // Raw pointers: reading the list as objects sends `retain` to every class, and one system class traps on it.
-    let raw = UnsafeRawPointer(OpaquePointer(all)).assumingMemoryBound(to: UnsafeRawPointer.self)
-    let window = unsafeBitCast(NSWindow.self as AnyClass, to: UnsafeRawPointer.self)
-    for index in 0..<Int(count) {
-        var current: AnyClass? = unsafeBitCast(raw[index], to: AnyClass.self)
-        while let cls = current {
-            if unsafeBitCast(cls, to: UnsafeRawPointer.self) == window {
-                classes.append(unsafeBitCast(raw[index], to: AnyClass.self))
-                break
-            }
-            current = class_getSuperclass(cls)
-        }
-    }
+    var classes = findClasses(inheritingFrom: NSWindow.self)
     // The scan has been seen to yield no NSWindow, which left its own ordering methods unwrapped. Add the
     // base classes by name, whatever the scan says.
     for base: AnyClass in [NSWindow.self, NSPanel.self] + shownClasses.compactMap({ NSClassFromString($0) }) where !classes.contains(where: { $0 == base }) {

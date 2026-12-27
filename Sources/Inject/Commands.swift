@@ -131,7 +131,10 @@ enum Commands {
                 switch action {
                 case .capture:
                     guard let png = Picture.png() else { throw MacUIError.invalidInput(DriverWire.noWindowMessage) }
-                    answer(DriverResponse(id: request.id, window: canvasFrame, pngBase64: png.base64EncodedString()))
+                    var response = DriverResponse(
+                        id: request.id, window: canvasFrame, pngBase64: png.base64EncodedString())
+                    response.cursor = Cursor.shapeName
+                    answer(response)
                 case .tree(let maxDepth):
                     let elements = Elements.read()
                     var response = DriverResponse(
