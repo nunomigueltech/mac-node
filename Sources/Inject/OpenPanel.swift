@@ -208,7 +208,7 @@ enum ProvidedFiles {
     private static var folder = makeFolderName()
 
     private static func makeFolderName() -> URL {
-        FileManager.default.temporaryDirectory.appending(path: "harness-provided/\(UUID().uuidString)")
+        FileManager.default.temporaryDirectory.appending(path: "\(PanelFiles.providedFolderName)/\(UUID().uuidString)")
     }
 
     /// Nil `bytes` make a folder. A path that is here already is being given again, with all that it holds now: it

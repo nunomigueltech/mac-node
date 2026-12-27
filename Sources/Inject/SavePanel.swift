@@ -14,7 +14,7 @@ final class SavePanelStandIn: PanelStandIn, NSTextFieldDelegate {
     init?(savePanel: NSSavePanel) {
         // Without it, the file that a save panel chooses cannot be written.
         guard Self.canStandIn("save", entitledBy: ["com.apple.security.files.user-selected.read-write"]) else { return nil }
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("harness-saved/\(UUID().uuidString)")
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("\(PanelFiles.savedFolderName)/\(UUID().uuidString)")
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         } catch {

@@ -418,7 +418,7 @@ struct SessionKeeper {
         case .live:
             guard let slot = Resource(rawValue: resource) else { return }
             testFiles.deleteOldEntries(
-                liveBundleID: LiveCopy.bundleID(of: LiveCopy.supportedBundleID, for: .live, in: slot), log: { log($0, session) })
+                copyBundleID: LiveCopy.bundleID(of: LiveCopy.supportedBundleID, for: .live, in: slot), log: { log($0, session) })
         case .ios: break
         }
     }

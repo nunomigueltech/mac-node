@@ -98,6 +98,14 @@ private struct DeletionFixture {
         #expect(fixture.trashEntries[0].hasSuffix("-w1"))
     }
 
+    @Test(arguments: [
+        ConfinedDeletionError.refusedPath(path: "a\nb\r\u{1B}c\u{2028}d", reason: "no"),
+        .systemCall(operation: "unlinkat", path: "a\nb\r\u{1B}c\u{2028}d", code: ENOENT),
+    ])
+    func describesAPathWithoutItsNewlinesAndControlCharacters(error: ConfinedDeletionError) {
+        #expect(error.description.contains(#"'a\nb\r\u{1B}c\u{2028}d'"#))
+    }
+
     @Test func missingTargetIsAlreadyGone() throws {
         let fixture = try DeletionFixture()
         defer { fixture.remove() }

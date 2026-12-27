@@ -102,6 +102,18 @@ private final class Lines: @unchecked Sendable {
         #expect(gcLogLines.contains { $0.contains(" delete rule=test-file-cleanup path=~/\(appTmp) reason=") })
     }
 
+    @Test func agesAHarnessFolderOfADesktopAppOnlyAsAWhole() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try addHomeFile("\(appTmp)/harness-saved/old", modifiedHoursAgo: 48)
+        try FileManager.default.setAttributes(
+            [.modificationDate: now.addingTimeInterval(-3600)],
+            ofItemAtPath: paths.homeDirectory.appending(path: "\(appTmp)/harness-saved").path)
+
+        clean(sessionAppBundleID: "dev.macnode.fixture")
+
+        #expect(paths.existsInHome("\(appTmp)/harness-saved/old"))
+    }
+
     @Test func cleansTheContainerOfASessionsAppThatIsInNoStage() throws {
         defer { try? FileManager.default.removeItem(at: root) }
         try addHomeFile("\(appTmp)/old", modifiedHoursAgo: 48)
@@ -199,6 +211,146 @@ private final class Lines: @unchecked Sendable {
         #expect(!paths.existsInHome("\(appTmp)/old"))
         #expect(log.values.count == 1)
         #expect(log.values.allSatisfy { $0.hasPrefix("Could not clean ~/\(appTmp): ") })
+    }
+}
+
+// MARK: - Hidden copies
+
+private func copyTmp(_ name: String) -> String { "Library/Containers/com.carrelwriter.\(name)/Data/tmp" }
+
+@Suite struct TestFileCleanupOfCopiesTests {
+    private let environment: SessionTestEnvironment
+    private let log = Lines()
+
+    init() throws {
+        environment = try SessionTestEnvironment()
+    }
+
+    private var paths: MacTestPaths { environment.paths }
+
+    private func addHomeFile(_ relativePath: String, modifiedHoursAgo: Double) throws {
+        try paths.addHomeFile(relativePath, modifiedHoursAgo: modifiedHoursAgo, before: sessionTestStart)
+    }
+
+    private func cleanUITestCopies(isInterrupted: () -> Bool = { false }) throws {
+        let holder = LockHolder(jobID: "job", client: .agent, since: sessionTestStart)
+        let slots = CopySlots(locks: environment.locks, holder: holder, now: { sessionTestStart })
+        try TestFileFolders(paths: paths, now: { sessionTestStart })
+            .deleteOldEntriesOfUITestCopies(in: slots, isInterrupted: isInterrupted, log: log.add)
+    }
+
+    private func addOldFileForEveryCopy() throws {
+        for number in 1...8 {
+            try addHomeFile("\(copyTmp("uitest-\(number)"))/old", modifiedHoursAgo: 48)
+        }
+    }
+
+    private var numbersOfCopiesWithTheOldFile: [Int] {
+        (1...8).filter { paths.existsInHome("\(copyTmp("uitest-\($0)"))/old") }
+    }
+
+    @Test func deletesWhatIsOverADayOldOfEveryUITestCopyAndNothingElse() throws {
+        try addOldFileForEveryCopy()
+        try addHomeFile("\(copyTmp("uitest-1"))/recent", modifiedHoursAgo: 23.99)
+        try addHomeFile("\(copyTmp("live-1"))/old", modifiedHoursAgo: 48)
+        try addHomeFile("Library/Containers/com.carrelwriter/Data/tmp/old", modifiedHoursAgo: 48)
+
+        try cleanUITestCopies()
+
+        #expect(numbersOfCopiesWithTheOldFile == [])
+        #expect(paths.existsInHome("\(copyTmp("uitest-1"))/recent"))
+        #expect(paths.existsInHome("\(copyTmp("live-1"))/old"))
+        #expect(paths.existsInHome("Library/Containers/com.carrelwriter/Data/tmp/old"))
+        #expect(paths.gcLog.contains("delete rule=test-file-cleanup path=~/\(copyTmp("uitest-8")) "))
+        let areAllFree = CopyUse.uiTest.slots.allSatisfy { !LockAcquisition.isHeld(environment.locks.lock(for: $0)) }
+        #expect(areAllFree)
+    }
+
+    @Test(arguments: ["harness-saved", "harness-provided"])
+    func agesWhatIsInAHarnessFolderThatIsItselfNew(folder: String) throws {
+        let path = "\(copyTmp("uitest-1"))/\(folder)"
+        try addHomeFile("\(path)/old", modifiedHoursAgo: 48)
+        try addHomeFile("\(path)/recent", modifiedHoursAgo: 1)
+
+        try cleanUITestCopies()
+
+        #expect(!paths.existsInHome("\(path)/old"))
+        #expect(paths.existsInHome("\(path)/recent"))
+        #expect(log.values == ["Deleted from the hidden copies: 1 entries older than 24 hours"])
+    }
+
+    @Test func logsOneTotalForAllCopiesAndALineForEachFolderInGCLog() throws {
+        try addOldFileForEveryCopy()
+
+        try cleanUITestCopies()
+
+        #expect(log.values == ["Deleted from the hidden copies: 8 entries older than 24 hours"])
+        #expect(paths.gcLog.split(separator: "\n").count == 8)
+    }
+
+    @Test func leavesTheCopyOfAHeldSlot() throws {
+        try addOldFileForEveryCopy()
+        let held = try environment.holdResource(
+            .uiCopySlot2, as: LockHolder(jobID: "other", client: .agent, since: sessionTestStart))
+        defer { held.release() }
+
+        try cleanUITestCopies()
+
+        #expect(numbersOfCopiesWithTheOldFile == [2])
+    }
+
+    @Test func leavesTheSharedCopiesToAWaitingLiveSession() throws {
+        try addOldFileForEveryCopy()
+        let keeper = try environment.addWaitingSession(
+            "20231114-221320-aaaaaa", waitingFor: CopyUse.live.slots.map(\.rawValue))
+        defer { keeper.release() }
+
+        try cleanUITestCopies()
+
+        #expect(numbersOfCopiesWithTheOldFile == [5, 6, 7, 8])
+    }
+
+    @Test func cleansNothingOnceTheJobIsInterrupted() throws {
+        try addOldFileForEveryCopy()
+
+        try cleanUITestCopies(isInterrupted: { true })
+
+        #expect(numbersOfCopiesWithTheOldFile == Array(1...8))
+    }
+
+    @Test func startsNoFurtherCopyAfterAnInterruption() throws {
+        try addOldFileForEveryCopy()
+
+        try cleanUITestCopies(isInterrupted: { !paths.gcLog.isEmpty })
+
+        #expect(numbersOfCopiesWithTheOldFile == Array(2...8))
+    }
+
+    @Test(arguments: ["", "/harness-saved", "/harness-provided"])
+    func refusesAPlantedLinkAndStillCleansTheOtherCopies(below: String) throws {
+        let linkPath = copyTmp("uitest-1") + below
+        try addHomeFile("outside/kept", modifiedHoursAgo: 48)
+        try addHomeFile("\(copyTmp("uitest-2"))/old", modifiedHoursAgo: 48)
+        let link = paths.homeDirectory.appending(path: linkPath)
+        try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: link, withDestinationURL: paths.homeDirectory.appending(path: "outside"))
+
+        try cleanUITestCopies()
+
+        #expect(paths.existsInHome("outside/kept"))
+        #expect(!paths.existsInHome("\(copyTmp("uitest-2"))/old"))
+        #expect(log.values.contains { $0.hasPrefix("Could not clean ~/\(linkPath): ") })
+    }
+
+    @Test func agesWhatIsInTheHarnessFoldersOfALiveCopy() throws {
+        let path = "\(copyTmp("live-1"))/harness-provided"
+        try addHomeFile("\(path)/old", modifiedHoursAgo: 48)
+
+        TestFileFolders(paths: paths, now: { sessionTestStart })
+            .deleteOldEntries(copyBundleID: "com.carrelwriter.live-1", log: log.add)
+
+        #expect(!paths.existsInHome("\(path)/old"))
     }
 }
 
