@@ -180,8 +180,8 @@ private func blockModalLoopsButAlerts() {
 }
 
 /// The actions of the Spelling panel's controls that change or open something outside the copy: the user's dictionary
-/// (Learn), Dictionary (Define) and the spelling language of every app.
-let spellingPanelActions = ["_learn:", "_define:", "_changeLanguage:"]
+/// (Learn) and Dictionary (Define).
+let spellingPanelActions = ["_learn:", "_define:"]
 /// Also the text view's own "Learn Spelling".
 let sharedSpellingActions = spellingPanelActions + ["learnSpelling:"]
 
@@ -204,6 +204,7 @@ private func blockSharedSpelling() {
     }
     say("shared spelling blocked unblocked=\(unblocked)")
     if !unblocked.isEmpty { say("FATAL shared spelling not blocked: \(unblocked)"); _exit(94) }
+    keepSpellingLanguageInTheCopy()
 }
 
 /// Replaces the method and checks that a message to the class now reaches the block.

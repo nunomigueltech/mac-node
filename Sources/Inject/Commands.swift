@@ -560,7 +560,7 @@ enum Commands {
         }
         guard let action = item.action.map(NSStringFromSelector) else { return true }
         return !desktopChangingActions.contains(action) && !otherProcessActions.contains(action)
-            && !sharedSpellingActions.contains(action)
+            && !sharedSpellingActions.contains(action) && !choosesNoSpellingLanguage(item)
     }
 
     /// Choosing such an item would change what the owner of the desktop sees or hears, or nothing at all would
