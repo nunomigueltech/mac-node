@@ -150,15 +150,9 @@ private func noteBlockedDialog(_ what: String, _ dialog: AnyObject?) {
 func blockExits() {
     func blocked(_ what: String) { say("BLOCKED \(what)") }
     // An NSAlert is drawn by this process, so AppKit runs it itself, in a window that stays hidden like every other.
-    // Open and save panels are drawn by another process.
-    // A save panel's `runModal` gets a stand-in (see `standInForSavePanels`).
-    replace(NSOpenPanel.self, "runModal", { (dialog: AnyObject) -> Int in noteBlockedDialog("runModal", dialog); return 0 } as @convention(block) (AnyObject) -> Int)
-    for cls in [NSSavePanel.self, NSOpenPanel.self] as [AnyClass] {
-        replace(cls, "beginSheetModalForWindow:completionHandler:", { (dialog: AnyObject, _: AnyObject?, _: AnyObject?) in noteBlockedDialog("panel sheet", dialog) } as @convention(block) (AnyObject, AnyObject?, AnyObject?) -> Void)
-        replace(cls, "beginWithCompletionHandler:", { (dialog: AnyObject, _: AnyObject?) in noteBlockedDialog("panel begin", dialog) } as @convention(block) (AnyObject, AnyObject?) -> Void)
-    }
+    // Open and save panels are drawn by another process, so a stand-in answers them (see `standInForPanels`).
     blockModalLoopsButAlerts()
-    standInForSavePanels { noteBlockedDialog("runModal", $0) }
+    standInForPanels { noteBlockedDialog($0, $1) }
     replace(NSPrintOperation.self, "runOperation", { (_: AnyObject) -> Bool in blocked("print"); return false } as @convention(block) (AnyObject) -> Bool)
     blockOtherProcesses()
     blockDesktopChanges()
@@ -166,7 +160,7 @@ func blockExits() {
     imitateFullScreen()
 }
 
-/// The modal loop of an alert and of a save panel's stand-in runs, so that the app gets the answer given to it. Any
+/// The modal loop of an alert and of a panel's stand-in runs, so that the app gets the answer given to it. Any
 /// other stays blocked and reported.
 @MainActor
 private func blockModalLoopsButAlerts() {
@@ -175,8 +169,8 @@ private func blockModalLoopsButAlerts() {
     typealias Fn = @convention(c) (AnyObject, Selector, NSWindow) -> Int
     let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
     let block: @convention(block) (AnyObject, NSWindow) -> Int = { app, window in
-        let isSavePanelStandIn = MainActor.assumeIsolated { window.delegate is SavePanelStandIn }
-        guard NSStringFromClass(type(of: window)) == alertWindowClass || isSavePanelStandIn else {
+        let isPanelStandIn = MainActor.assumeIsolated { window.delegate is PanelStandIn }
+        guard NSStringFromClass(type(of: window)) == alertWindowClass || isPanelStandIn else {
             noteBlockedDialog("runModalForWindow \(type(of: window))", window)
             return NSApplication.ModalResponse.abort.rawValue
         }

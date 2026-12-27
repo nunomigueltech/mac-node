@@ -27,6 +27,7 @@ final class HiddenCopy {
     /// The test asked the app to quit and it did, cleanly. It then has no windows, and its end is no failure.
     private(set) var hasQuit = false
     private static let quitWaitSeconds: TimeInterval = 5
+    private static let providedBytesLimit = 20_000_000
     /// A point on the menu bar, in the screen's top-left coordinates; the titles' own places are not in the copy's tree.
     private static let menuBarPoint = CGPoint(x: 300, y: 12)
 
@@ -129,10 +130,11 @@ final class HiddenCopy {
         }
     }
 
-    /// The alert or save panel that still waits for an answer, in words, from a look at the tree.
+    /// The alert or panel that still waits for an answer, in words, from a look at the tree.
     private func findUnansweredDialog() -> String? {
         let nodes = tree(withMenuBar: false)
         if nodes.contains(where: { $0.identifier == "save-panel" }) { return "a save panel" }
+        if nodes.contains(where: { $0.identifier == "open-panel" }) { return "an open panel" }
         // An alert is listed as the sheet or dialog that its window is.
         guard let alert = nodes.indices.first(where: {
             [.sheet, .dialog].contains(nodes[$0].type) && nodes[$0].label == "alert"
@@ -317,7 +319,30 @@ final class HiddenCopy {
 
     func type(_ text: String, file: StaticString, line: UInt) {
         if openBarMenu != nil { return HiddenTestRun.failUnsupported("typing while a menu bar menu is open", file: file, line: line) }
+        provideFiles(namedBy: text.trimmingCharacters(in: .newlines), file: file, line: line)
         act(macui("type", ["--text-file", "/unused"]), text: text.replacingOccurrences(of: "\r", with: "\n"), file: file, line: line)
+    }
+
+    /// The copy cannot read the files that a test writes, and no panel grants it one. So when a test types the path of
+    /// a file or folder in its own temporary folder, the copy gets the bytes first, for its open panel to find.
+    private func provideFiles(namedBy path: String, file: StaticString, line: UInt) {
+        let temporary = FileManager.default.temporaryDirectory
+        guard path.hasPrefix("/"), PanelFiles.isInside(URL(filePath: path), folders: [temporary]),
+            FileManager.default.fileExists(atPath: path)
+        else { return }
+        let inside = FileManager.default.enumerator(atPath: path)?.compactMap { $0 as? String }.map { "\(path)/\($0)" }
+        let files = (inside ?? []).isEmpty ? [path] : inside!
+        var total = 0
+        for source in files {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: source)
+            // A link is left out: it may lead out of the test's folder.
+            guard attributes?[.type] as? FileAttributeType == .typeRegular else { continue }
+            total += attributes?[.size] as? Int ?? 0
+            guard total <= Self.providedBytesLimit, let bytes = FileManager.default.contents(atPath: source) else {
+                return XCTFail("Cannot give the copy the files of \(path): \(source)", file: file, line: line)
+            }
+            act(.provideFile(path: source), text: bytes.base64EncodedString(), file: file, line: line)
+        }
     }
 
     func key(_ character: String, _ modifiers: XCUIElement.KeyModifierFlags, file: StaticString, line: UInt) {
