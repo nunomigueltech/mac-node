@@ -234,8 +234,10 @@ enum VirtualMouse {
         let steps = 4
         installPointerState()
         let start = hasMoved ? location : NSPoint(x: target.x - 12, y: target.y - 12)
-        for step in 1...steps {
-            let t = CGFloat(step) / CGFloat(steps)
+        // One step more where it ends: AppKit delivers some enters and exits again, after the move they belong to,
+        // and this lets what lies under the pointer have the last word, for its cursor above all.
+        for step in 1...steps + 1 {
+            let t = CGFloat(min(step, steps)) / CGFloat(steps)
             location = NSPoint(x: start.x + (target.x - start.x) * t, y: start.y + (target.y - start.y) * t)
             eventNumber += 1
             deliverMove(at: location)
