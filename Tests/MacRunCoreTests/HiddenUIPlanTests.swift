@@ -133,6 +133,12 @@ struct HiddenUIPlanTests {
         #expect(throws: LiveCopyError.self) { try CopyLaunch.arguments(forTestLaunch: ["-AppleLanguages", "(de)"]) }
     }
 
+    @Test func givesALaunchThatNamesOnlyAKeptStoreAnEmptyStoreToo() throws {
+        let arguments = try CopyLaunch.arguments(forTestLaunch: ["--kept-store=again"])
+
+        #expect(arguments == CopyLaunch.arguments(fixture: nil) + ["--kept-store=again"])
+    }
+
     @Test func startsACopyWithTheTestsOwnArgumentsAfterThePreparedData() throws {
         let arguments = try CopyLaunch.arguments(forTestLaunch: [
             "-ApplePersistenceIgnoreState", "YES", "--fixture=plan", "--wide",

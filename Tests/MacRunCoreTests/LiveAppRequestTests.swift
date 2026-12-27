@@ -89,7 +89,19 @@ struct LiveAppRequestTests {
         client.runKeeper()
 
         #expect(client.results.first?.data == .new)
+        #expect(client.results.first?.note == LiveAppResult.newDataNote)
         #expect(client.copies.launches.last?.arguments.contains("--fixture=plan") == true)
+    }
+
+    @Test func saysThatTheAppCrashedWhileItQuit() throws {
+        let client = try RequestingClient([.terminate])
+        let copies = client.copies
+        copies.onQuit = { copies.startedCopies.first?.exit = "exit 91" }
+
+        client.runKeeper()
+
+        #expect(client.results.first?.note == LiveAppResult.crashedWhileQuittingNote("exit 91"))
+        #expect(client.processIDs == [nil])
     }
 
     @Test func staysActiveWithoutAnAppWhenTheStartFailsAndStartsAtTheNextCall() throws {

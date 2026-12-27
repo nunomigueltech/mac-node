@@ -66,7 +66,8 @@ public struct LiveCopyPipe {
         let log = String(decoding: (try? Data(contentsOf: harnessLog)) ?? Data(), as: UTF8.self)
         return LiveCopyError(
             CopyEnd.explanation(ofHarnessLog: log)
-                ?? "The hidden copy of the app has exited; end the session and start a new one")
+                ?? "The hidden copy of the app has exited. A live session that is still active then has no app, "
+                + "because it crashed: call app_launch")
     }
 
     /// Opening a FIFO for writing fails at once when no process reads it, which is how a dead copy shows.

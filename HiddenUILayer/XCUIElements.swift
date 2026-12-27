@@ -405,6 +405,11 @@ final class XCUIApplication: XCUIElement {
         }
     }
 
+    func terminate() {
+        copy?.terminate()
+        copy = nil
+    }
+
     func look(_ steps: [HiddenQueryStep], from origin: TestSourceOrigin) -> (nodes: [HiddenElementNode], found: [Int]) {
         guard let copy else { return ([], []) }
         for type in steps.compactMap(\.elementType) where !HiddenElementTypes.supported.contains(type) {

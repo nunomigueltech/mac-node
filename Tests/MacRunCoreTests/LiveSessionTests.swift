@@ -125,12 +125,13 @@ struct LiveSessionTests {
         #expect(status.app.bundleID == "com.carrelwriter.live-5")
     }
 
-    @Test func endsTheSessionWhenTheCopyExits() throws {
+    @Test(arguments: ["exit 92", "signal 9"])
+    func endsTheSessionWhenTheCopyEndsWithoutHavingCrashed(_ exit: String) throws {
         let environment = try SessionTestEnvironment()
         let id = try environment.createSession(target: .live, app: liveApp)
         let copies = environment.liveCopies
 
-        _ = environment.makeKeeper(onSleep: { copies.startedCopies.first?.exit = "exit 92" }).run(id)
+        _ = environment.makeKeeper(onSleep: { copies.startedCopies.first?.exit = exit }).run(id)
 
         #expect(try environment.store.readStoredStatus(id).endReason == .appExited)
     }
@@ -154,6 +155,19 @@ struct LiveSessionTests {
         #expect(statusAfterTheCrash?.state == .active)
         #expect(statusAfterTheCrash?.app.pid == nil)
         #expect(try store.readStoredStatus(id).endReason == .endedByClient)
+    }
+
+    @Test func theIdleLimitEndsASessionWhoseAppCrashedAndFreesItsSlot() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .live, app: liveApp)
+        let copies = environment.liveCopies
+
+        _ = environment.makeKeeper(onSleep: { copies.startedCopies.first?.exit = "exit 91" }).run(id)
+
+        #expect(try environment.store.readStoredStatus(id).endReason == .idle)
+        let slot = try environment.holdResource(
+            .liveSlot1, as: LockHolder(owner: .session(id: "s-20261214-080000-deadbe"), client: .agent, since: sessionTestStart))
+        slot.release()
     }
 
     // MARK: Proving that a build stays hidden

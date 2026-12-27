@@ -1,3 +1,5 @@
+import Darwin
+
 /// Why a hidden copy ended by itself, as far as the harness inside it said before it ended.
 public enum CopyEnd {
     /// The most memory a copy may hold.
@@ -9,10 +11,14 @@ public enum CopyEnd {
     /// The line written into a harness log as a copy starts: the log outlives the copy, so it may hold earlier ones.
     public static let startLine = "HARNESS copy start"
 
+    /// The signals of a crash, the ones that the harness catches.
+    private static let crashSignals = [SIGTRAP, SIGILL, SIGABRT, SIGSEGV, SIGBUS, SIGFPE, SIGSYS]
+
     /// Whether `exit` (`exit <code>` or `signal <number>`) is that of an app that crashed. The harness turns a crash
-    /// into exit 91, so that macOS reports none; a signal is one that it does not catch.
+    /// into exit 91, so that macOS reports none; a crash signal ends a copy only where the harness could not catch it.
+    /// Any other signal, SIGKILL among them, is something ending the copy, not a crash.
     public static func isCrash(_ exit: String) -> Bool {
-        exit == "exit 91" || exit.hasPrefix("signal ")
+        exit == "exit 91" || crashSignals.contains { exit == "signal \($0)" }
     }
 
     /// What the caller is told, or nil when the log names no reason since the last copy started.

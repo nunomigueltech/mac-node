@@ -423,7 +423,7 @@ final class HiddenCopy {
     /// be the only one that tells of a dialog the app asked for.
     func picture() -> Data? {
         guard let response = send(macui("capture", ["--output", "/unused"])) else { return nil }
-        if response.exitCode != 0, response.message?.contains("The app has no window to draw") != true {
+        if response.exitCode != 0, response.message?.contains(DriverWire.noWindowMessage) != true {
             XCTFail(response.message ?? "exit \(response.exitCode)")
         }
         return response.pngBase64.flatMap { Data(base64Encoded: $0) }
@@ -443,26 +443,29 @@ final class HiddenCopy {
         XCTFail("A hidden copy was visible or frontmost: windows=\(visible.count) frontmost=\(isFrontmost)")
     }
 
-    /// Keeps the copy's last picture, which the job returns for a failed test, and ends the copy. An app that ended
-    /// before that without being asked to quit, after the test's last look at it, fails the test.
+    /// Ends the copy as the test ends or launches again. An alert or panel that nobody answered fails the test.
     func finish() {
-        checkStaysHidden()
-        if hasQuit { return end() }
-        if process.findExit() == nil {
-            // A last look, which fails for a dialog that the app asked for since the test's last one. It answers
-            // also when no window is left, which a picture does not.
-            if let unanswered = findUnansweredDialog() { XCTFail("The test ended with \(unanswered) that nobody answered") }
-            if let png = picture() {
-                try? png.write(to: HiddenTestRun.folder.appending(path: HiddenTestReport.pictureFileName))
-            }
+        // It answers also when no window is left, which a picture does not.
+        if !hasQuit, isRunning, let unanswered = findUnansweredDialog() {
+            XCTFail("The test ended with \(unanswered) that nobody answered")
         }
-        if let exit = process.findExit() {
-            XCTFail("The app ended by itself (\(exit)) before the test stopped it: \(CopyLaunch.tail(of: log))")
-        }
-        end()
+        terminate()
     }
 
-    private func end() {
+    /// Ends the copy without telling the app, as XCUITest's `terminate()` does, and keeps its last picture, which the
+    /// job returns for a failed test. An app that ended before that without being asked to quit, after the test's last
+    /// look at it, fails the test.
+    func terminate() {
+        checkStaysHidden()
+        if !hasQuit {
+            // A last look, which fails for a dialog that the app asked for since the test's last one.
+            if isRunning, let png = picture() {
+                try? png.write(to: HiddenTestRun.folder.appending(path: HiddenTestReport.pictureFileName))
+            }
+            if let exit = process.findExit() {
+                XCTFail("The app ended by itself (\(exit)) before the test stopped it: \(CopyLaunch.tail(of: log))")
+            }
+        }
         print(CopyLaunch.tail(of: log))
         process.stop { print($0) }
     }

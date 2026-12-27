@@ -86,6 +86,15 @@ enum Picture {
             if case .separator = self { return Picture.menuSeparatorHeight }
             return Picture.menuRowHeight
         }
+
+        func shows(_ item: NSMenuItem?) -> Bool {
+            if case .item(let own) = self { return own === item }
+            return false
+        }
+    }
+
+    private static func totalHeight(of rows: some Sequence<MenuRow>) -> CGFloat {
+        rows.reduce(0) { $0 + $1.height }
     }
 
     /// The window that the open menu belongs to, for the appearance it is drawn in.
@@ -105,7 +114,7 @@ enum Picture {
             let highlighted = highlightedMenuPath.indices.contains(level) && menu.items.indices.contains(highlightedMenuPath[level])
                 ? menu.items[highlightedMenuPath[level]] : nil
             let rows = makeRows(of: menu, isOutermost: level == 0)
-            let height = rows.reduce(0) { $0 + $1.height } + 2 * menuPadding
+            let height = totalHeight(of: rows) + 2 * menuPadding
             var origin = NSPoint(x: min(anchor.x, size.width - menuWidth - 10), y: anchor.y - height)
             if level > 0 {
                 // To the right of its parent; where the picture ends there, below the parent's highlighted row, which
@@ -115,10 +124,7 @@ enum Picture {
                 origin.y = box.maxY - openerTop - height - (fits ? 0 : menuRowHeight + menuPadding)
             }
             box = NSRect(x: max(0, origin.x), y: max(0, origin.y), width: menuWidth, height: height)
-            openerTop = rows.prefix { row in
-                if case .item(let item) = row { return item !== highlighted }
-                return true
-            }.reduce(0) { $0 + $1.height }
+            openerTop = totalHeight(of: rows.prefix { !$0.shows(highlighted) })
             draw(rows, in: box, highlighting: highlighted)
         }
     }
