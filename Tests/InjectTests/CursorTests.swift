@@ -67,6 +67,27 @@ final class CursorTests: XCTestCase {
         }
     }
 
+    func testLeavesTheCursorOutOfAPictureThatIsAskedForWithoutOne() throws {
+        let image = NSImage(size: NSSize(width: 20, height: 20), flipped: true) { rect in
+            NSColor.red.setFill()
+            rect.fill()
+            return true
+        }
+
+        try withWindow(RectView(cursor: NSCursor(image: image, hotSpot: .zero))) { window in
+            try move(to: over, in: window)
+
+            for showsCursor in [true, false] {
+                let picture = NSBitmapImageRep(cgImage: try XCTUnwrap(Picture.image(showsCursor: showsCursor)))
+                // The picture has pixels, not points, and counts from its top left corner.
+                let scale = CGFloat(picture.pixelsWide) / window.frame.width
+                let color = picture.colorAt(
+                    x: Int((over.x + 10) * scale), y: picture.pixelsHigh - Int((over.y - 10) * scale))
+                XCTAssertEqual((color?.redComponent ?? 0) > 0.8 && (color?.greenComponent ?? 1) < 0.4, showsCursor)
+            }
+        }
+    }
+
     func testShowsWhatATrackingAreaAsksForOnACursorUpdate() throws {
         try expect("crosshair", over: CursorUpdateView())
     }

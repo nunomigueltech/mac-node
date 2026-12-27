@@ -30,7 +30,7 @@ enum Picture {
         image().flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
     }
 
-    static func image() -> CGImage? {
+    static func image(showsCursor: Bool = true) -> CGImage? {
         flushViews()
         let canvas = self.canvas
         // In the pixel format of the windows' pictures: to draw them into any other, Core Graphics converts each one
@@ -50,7 +50,7 @@ enum Picture {
         if capturedMenu != nil {
             menuAppearance.performAsCurrentDrawingAppearance { drawOpenMenus(in: canvas.size) }
         }
-        Cursor.draw(on: canvas)
+        if showsCursor { Cursor.draw(on: canvas) }
         NSGraphicsContext.restoreGraphicsState()
         return bitmap.makeImage()
     }
