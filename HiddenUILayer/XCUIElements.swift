@@ -281,9 +281,8 @@ class XCUIElement: XCUIElementTypeQueryProvider, XCUIScreenshotProviding {
     }
 
     func scroll(byDeltaX deltaX: CGFloat, deltaY: CGFloat, file: StaticString = #filePath, line: UInt = #line) {
-        guard deltaX == 0 else { return HiddenTestRun.failUnsupported("sideways scrolling", file: file, line: line) }
         guard let node = settled(file: file, line: line) else { return }
-        app.copy?.scroll(node, deltaY: deltaY, file: file, line: line)
+        app.copy?.scroll(node, deltaX: deltaX, deltaY: deltaY, file: file, line: line)
     }
 
     /// XCUITest refuses to type into an element that does not have the keyboard.

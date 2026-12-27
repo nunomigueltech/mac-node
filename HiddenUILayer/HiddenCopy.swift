@@ -271,23 +271,24 @@ final class HiddenCopy {
         if response.exitCode != 0 { XCTFail("click \(node.description): \(response.message ?? "")", file: file, line: line) }
     }
 
-    func scroll(_ node: HiddenElementNode, deltaY: CGFloat, file: StaticString, line: UInt) {
-        let pointsPerStep: CGFloat = 50
-        var steps = Int((abs(deltaY) / pointsPerStep).rounded(.up))
-        let options = [
-            "--direction", deltaY < 0 ? "down" : "up",
-            "--x", "\(Int(node.frame.midX - canvasOrigin.x))", "--y", "\(Int(node.frame.midY - canvasOrigin.y))",
-        ]
-        while steps > 0 {
-            let amount = min(steps, 20)
-            guard let response = send(macui("scroll", options + ["--amount", "\(amount)"]), file: file, line: line) else { return }
-            if response.exitCode != 0 {
-                // XCUITest does not fail a scroll at the end of the content; the assertions after it tell.
-                let isAtEnd = response.message?.hasPrefix("No scroll view at that point scrolled") == true
-                if isAtEnd { print(response.message ?? "") } else { XCTFail(response.message ?? "scroll", file: file, line: line) }
-                return
+    func scroll(_ node: HiddenElementNode, deltaX: CGFloat, deltaY: CGFloat, file: StaticString, line: UInt) {
+        let at = ["--x", "\(Int(node.frame.midX - canvasOrigin.x))", "--y", "\(Int(node.frame.midY - canvasOrigin.y))"]
+        for move in ScrollDelta.moves(deltaX: deltaX, deltaY: deltaY) {
+            var steps = move.amount
+            while steps > 0 {
+                let amount = min(steps, 20)
+                let options = ["--direction", move.direction.rawValue] + at + ["--amount", "\(amount)"]
+                guard let response = send(macui("scroll", options), file: file, line: line) else { return }
+                if response.exitCode != 0 {
+                    // XCUITest does not fail a scroll at the end of the content; the assertions after it tell.
+                    guard response.message?.hasPrefix("No scroll view at that point scrolled") == true else {
+                        return XCTFail(response.message ?? "scroll", file: file, line: line)
+                    }
+                    print(response.message ?? "")
+                    break
+                }
+                steps -= amount
             }
-            steps -= amount
         }
     }
 
