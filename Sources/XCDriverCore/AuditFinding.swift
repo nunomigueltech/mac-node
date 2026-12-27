@@ -2,6 +2,12 @@ import UICore
 
 /// One finding of Apple's accessibility audit, as the copy that was audited reports it.
 public struct AuditFinding: Equatable, Codable, Sendable {
+    /// Every type that the engine of macOS audits.
+    public static let allTypes = [
+        "testTypeContrast", "testTypeElementDetection", "testTypeHitRegion", "testTypeSufficientElementDescription",
+        "testTypeAction", "testTypeParentChild",
+    ]
+
     /// The engine's name of the audit type, such as `testTypeContrast`.
     public var type: String
     public var summary: String

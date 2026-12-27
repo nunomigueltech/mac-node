@@ -175,6 +175,15 @@ test("uiPassesGivenOptionsAndRepeatsListOptions", async () => {
   assert.equal(calls[0]?.timeoutMs, 50_000);
 });
 
+test("uiGivesTheAuditAsLongAsItMayTake", async () => {
+  const { client, calls } = createRecordingClient('{"session_id":"s","action":"audit","findings":[],"skipped":[]}');
+
+  await client.ui("audit", "20260131-140309-a1b2c3");
+
+  assert.deepEqual(calls[0]?.words, ["ui", "audit", "--session", "20260131-140309-a1b2c3"]);
+  assert.equal(calls[0]?.timeoutMs, 90_000);
+});
+
 test("uiTurnsCamelCaseOptionsIntoKebabCaseFlags", async () => {
   const { client, calls } = createRecordingClient('{"session_id":"s","action":"swipe"}');
 

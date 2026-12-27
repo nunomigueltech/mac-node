@@ -34,6 +34,7 @@ struct MacOSUIDriver: UIDriver {
             try commands.click(at: try endpoint(of: target), button: button, count: count, modifiers: modifiers)
         case .hover(let target): try commands.hover(at: try endpoint(of: target))
         case .menuList(let path): return UIResult(menu: try commands.listMenu(path: path))
+        case .audit: return try auditInScreenshotPixels()
         case .type(let text): try type(text)
         case .key(let key, let modifiers):
             try run("key", ["--key", key.name] + modifiers.flatMap { ["--modifier", $0.rawValue] })
@@ -173,5 +174,18 @@ struct MacOSUIDriver: UIDriver {
         let origin = Point(x: window.x, y: window.y)
         let tree = (answer.tree ?? []).map { $0.mappingFrames { geometry.pixelFrame(of: $0, origin: origin) } }
         return UIResult(tree: tree, treeScale: geometry.scale)
+    }
+
+    private func auditInScreenshotPixels() throws -> UIResult {
+        let answer = try commands.audit(types: AuditFinding.allTypes)
+        let geometry = ScreenshotGeometry(pointSize: Size(width: answer.window.width, height: answer.window.height))
+        let origin = Point(x: answer.window.x, y: answer.window.y)
+        let findings = answer.findings.map { finding in
+            UIAuditFinding(
+                type: finding.type, text: "\(finding.summary): \(finding.details)",
+                element: finding.identifier.isEmpty ? nil : finding.identifier,
+                frame: finding.frame.map { geometry.pixelFrame(of: $0, origin: origin) })
+        }
+        return UIResult(treeScale: geometry.scale, audit: UIAudit(findings: findings, skipped: answer.skipped))
     }
 }

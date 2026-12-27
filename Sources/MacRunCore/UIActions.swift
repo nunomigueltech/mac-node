@@ -42,6 +42,22 @@ struct UIResult: Equatable {
     var treeScale: Double?
     var logs: AppLogChunk?
     var menu: [MenuEntry]?
+    var audit: UIAudit?
+}
+
+/// One finding of an accessibility audit, its frame in screenshot pixels.
+struct UIAuditFinding: Encodable, Equatable {
+    let type: String
+    let text: String
+    /// The accessibility identifier of the element; nil when it has none or the finding names no element.
+    let element: String?
+    let frame: Frame?
+}
+
+/// What an audit found and what it could not check.
+struct UIAudit: Equatable {
+    let findings: [UIAuditFinding]
+    let skipped: [String]
 }
 
 /// The JSON object `mac-run ui` prints.
@@ -54,11 +70,13 @@ struct UIOutput: Encodable {
     var logs: String?
     var truncated: Bool?
     var menu: [MenuEntry]?
+    var findings: [UIAuditFinding]?
+    var skipped: [String]?
     var screenshot: UIScreenshot?
 
     private enum CodingKeys: String, CodingKey {
         case sessionID = "session_id"
-        case action, tree, scale, logs, truncated, menu, screenshot
+        case action, tree, scale, logs, truncated, menu, findings, skipped, screenshot
         case coordinateSpace = "coordinate_space"
     }
 }
@@ -120,7 +138,7 @@ extension MacRun {
                 "\(request.action.rawValue) is not supported in a live session; end the session and start a new one")
         }
         switch request.operation {
-        case .hover, .menuList:
+        case .hover, .menuList, .audit:
             throw CommandLineError.invalidInput("\(request.action.rawValue) is for live sessions only")
         case .tap:
             throw CommandLineError.invalidInput("\(request.action.rawValue) --button right, --count 2 and --modifier are for live sessions only")
@@ -148,7 +166,9 @@ extension MacRun {
 
         var output = UIOutput(sessionID: session.id.rawValue, action: request.action.rawValue)
         output.tree = result.tree
-        if result.tree != nil { output.coordinateSpace = "screenshot_pixels" }
+        output.findings = result.audit?.findings
+        output.skipped = result.audit?.skipped
+        if result.tree != nil || result.audit != nil { output.coordinateSpace = "screenshot_pixels" }
         output.scale = result.treeScale
         output.logs = result.logs?.text
         output.truncated = result.logs?.truncated
