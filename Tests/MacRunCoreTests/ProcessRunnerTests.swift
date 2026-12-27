@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import MacRunCore
@@ -25,13 +26,28 @@ import Testing
         #expect(output.standardError.count == 300_000)
     }
 
-    @Test func runKillsChildAndThrowsTimedOutWhenDeadlinePasses() {
-        let start = Date()
+    @Test func runKillsChildAndThrowsTimedOutWhenDeadlinePasses() throws {
+        // A duration no other process has, so that pgrep finds only this child.
+        let sleepSeconds = "60.\(Int.random(in: 100_000...999_999))"
 
-        #expect(throws: ProcessRunnerError.self) {
-            try ProcessRunner.run("/bin/sleep", ["5"], timeoutSeconds: 0.3)
+        expectTimedOut { try ProcessRunner.run("/bin/sleep", [sleepSeconds], timeoutSeconds: 0.3) }
+
+        let search = try ProcessRunner.run("/usr/bin/pgrep", ["-f", "sleep \(sleepSeconds)"])
+        #expect(search.exitStatus == 1)
+    }
+
+    @Test func runKillsChildWhenTheSharedThreadPoolIsFullOfBlockedWork() {
+        // More than the 64 threads the shared pool has.
+        let blockedBlockCount = 100
+        let release = DispatchSemaphore(value: 0)
+        for _ in 0..<blockedBlockCount {
+            DispatchQueue.global().async { release.wait() }
         }
-        #expect(Date().timeIntervalSince(start) < 2)
+        defer {
+            for _ in 0..<blockedBlockCount { release.signal() }
+        }
+
+        expectTimedOut { try ProcessRunner.run("/bin/sleep", ["60"], timeoutSeconds: 0.3) }
     }
 
     @Test func runSucceedsWhenChildFinishesBeforeTimeout() throws {
@@ -72,20 +88,31 @@ import Testing
     @Test func runAppendingOutputKillsChildAndThrowsTimedOutWhenDeadlinePasses() throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let started = Date()
+        let childPID = Mutex<Int32?>(nil)
 
-        #expect(throws: ProcessRunnerError.self) {
+        expectTimedOut {
             try ProcessRunner.runAppendingOutput(
                 "/bin/sleep", ["60"], currentDirectory: nil, logFile: directory.appending(path: "log.txt"),
-                timeoutSeconds: 0.5)
+                timeoutSeconds: 0.5, onLaunch: { pid in childPID.withLock { $0 = pid } })
         }
 
-        #expect(Date().timeIntervalSince(started) < 30)
+        let launchedPID = try #require(childPID.withLock { $0 })
+        let signalResult = kill(launchedPID, 0)
+        let signalError = errno
+        #expect(signalResult == -1 && signalError == ESRCH)
     }
 
     @Test func relativeExecutablePathThrows() {
         #expect(throws: ProcessRunnerError.self) {
             try ProcessRunner.run("sh", ["-c", "true"])
+        }
+    }
+
+    private func expectTimedOut(_ run: () throws -> some Any) {
+        #expect {
+            _ = try run()
+        } throws: { error in
+            if case ProcessRunnerError.timedOut = error { true } else { false }
         }
     }
 }
