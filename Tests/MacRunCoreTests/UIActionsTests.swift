@@ -237,13 +237,13 @@ struct LiveAppearanceActionTests {
         #expect(scenario.files.readSystemAppearance() == .dark)
     }
 
-    @Test func keepsNoLookThatTheCopyRefused() throws {
+    @Test func keepsTheAskedLookForTheNextStartWhenTheCallFails() throws {
         let scenario = try UIScenario(target: .live)
         var driver = try makeDriver(scenario, commands: AppearanceRunner(refusal: .invalidInput("no hook")))
 
         #expect(throws: CommandLineError.self) { try driver.perform(.appearance(.dark)) }
 
-        #expect(scenario.files.readSystemAppearance() == nil)
+        #expect(scenario.files.readSystemAppearance() == .dark)
     }
 
     private func makeDriver(_ scenario: UIScenario, commands: AppearanceRunner) throws -> MacOSUIDriver {

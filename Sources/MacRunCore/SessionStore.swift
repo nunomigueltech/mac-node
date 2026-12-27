@@ -24,7 +24,7 @@ struct SessionFiles: Sendable {
     var logsCursor: URL { directory.appending(path: "logs-cursor") }
     /// Standard output and standard error of the app under test.
     var appOutputLog: URL { internalDirectory.appending(path: "app-output.log") }
-    /// The system look a live session set, which every later start of its app gets. A file of its own, because
+    /// The system look a live session asked for, which every later start of its app gets. A file of its own, because
     /// UI actions set it and the keeper, which rewrites `state`, would overwrite it there.
     var systemAppearance: URL { directory.appending(path: "appearance") }
     var pushPayload: URL { directory.appending(path: "push.json") }
@@ -57,7 +57,7 @@ extension SessionFiles {
         try Data(mode.rawValue.utf8).write(to: systemAppearance, options: .atomic)
     }
 
-    /// Nil until the session sets one, and for a file that names no look.
+    /// Nil until the session asks for one, and for a file that names no look.
     func readSystemAppearance() -> AppearanceMode? {
         (try? String(contentsOf: systemAppearance, encoding: .utf8)).flatMap(AppearanceMode.init(rawValue:))
     }

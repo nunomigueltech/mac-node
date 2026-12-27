@@ -50,8 +50,9 @@ struct MacOSUIDriver: UIDriver {
         case .windowResize(let width, let height):
             try run("resize", ["--width", String(width), "--height", String(height)])
         case .appearance(let mode):
-            try commands.setAppearance(mode)
+            // Saved first: the copy sets the look before it replies, so a failed call can leave it in that look.
             try files.writeSystemAppearance(mode)
+            try commands.setAppearance(mode)
         case .swipe, .openURL, .setLocation, .push, .grant, .device:
             preconditionFailure("\(operation) is not supported on macOS and was refused before the driver")
         }

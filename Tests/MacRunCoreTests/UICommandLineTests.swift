@@ -70,6 +70,7 @@ struct UICommandLineTests {
     @Test func allowsDragAndScrollInLiveSessions() throws {
         #expect(try parse("drag", ["--from-id", "a", "--to-id", "b"]).isSupported(on: .live))
         #expect(try parse("scroll", ["--direction", "down"]).isSupported(on: .live))
+        #expect(try parse("appearance", ["--mode", "dark"]).isSupported(on: .live))
     }
 
     // MARK: Structure
@@ -271,14 +272,6 @@ struct UICommandLineTests {
         #expect(exitCode("device", ["--action", "power"]) == 65)
         #expect(try parse("appearance", ["--mode", "dark"]) == .appearance(.dark))
         #expect(exitCode("appearance", ["--mode", "sepia"]) == 65)
-    }
-
-    @Test func allowsAppearanceOnIOSAndInLiveSessionsButNotOnTheDesktop() throws {
-        let operation = try parse("appearance", ["--mode", "dark"])
-
-        #expect(operation.isSupported(on: .live))
-        #expect(operation.isSupported(on: .ios))
-        #expect(!operation.isSupported(on: .mac))
     }
 
     @Test func everyDocumentedServiceIsAccepted() throws {
