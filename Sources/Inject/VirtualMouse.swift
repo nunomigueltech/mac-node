@@ -135,7 +135,8 @@ enum VirtualMouse {
 
     private static func views(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(views) }
 
-    private static var updated: [ObjectIdentifier: NSRect] = [:]
+    /// Held weakly: a new view at the address of one that is gone has not had its areas built.
+    private static let updated = NSMapTable<NSView, NSValue>.weakToStrongObjects()
 
     /// An area that AppKit or SwiftUI replaced is still the same place: same owner, view, rectangle and options.
     private static func key(_ area: NSTrackingArea, _ view: NSView) -> String {
@@ -147,8 +148,8 @@ enum VirtualMouse {
     /// Areas are rebuilt once, after layout, and again only when the view's frame changes.
     private static func refreshAreas(of view: NSView) {
         let frame = view.convert(view.bounds, to: nil)
-        if updated[ObjectIdentifier(view)] == frame { return }
-        updated[ObjectIdentifier(view)] = frame
+        if updated.object(forKey: view)?.rectValue == frame { return }
+        updated.setObject(NSValue(rect: frame), forKey: view)
         view.updateTrackingAreas()
     }
 
