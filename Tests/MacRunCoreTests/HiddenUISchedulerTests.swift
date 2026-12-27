@@ -172,6 +172,22 @@ struct HiddenUISchedulerTests {
         others.forEach { $0.release() }
     }
 
+    @Test func asksForNoSlotWhileItHoldsEachFreeOne() throws {
+        let fixture = try SchedulerFixture()
+        let others = try CopyUse.uiTest.slots.map(fixture.hold)
+        let slots = fixture.slots
+        #expect(try slots.take(isRunningNone: true) == nil)
+        others[0].release()
+        var wasAskingForASlot: [Bool] = []
+
+        try slots.holdEachFreeSlot(isInterrupted: { false }) { _ in
+            wasAskingForASlot.append(LockAcquisition.isHeld(fixture.locks.copySlotWanted))
+        }
+
+        #expect(wasAskingForASlot == [false])
+        others.forEach { $0.release() }
+    }
+
     @Test func givesUpWhenNoSlotComesFreeWithinTheWaitLimit() throws {
         let fixture = try SchedulerFixture()
         let others = try CopyUse.uiTest.slots.map(fixture.hold)

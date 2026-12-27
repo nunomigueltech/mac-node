@@ -11,7 +11,7 @@ class PanelStandIn: NSObject, NSWindowDelegate {
     /// The folders that hold every file a stand-in can give the app: the copy's own container, and its bundle.
     static var reachableFolders: [URL] { [URL(filePath: NSHomeDirectory()), Bundle.main.bundleURL] }
     /// Where an open panel starts when the app names no folder: that of the file chosen last, as the real one does.
-    static var lastFolder = FileManager.default.temporaryDirectory.appending(path: "harness-saved")
+    static var lastFolder = FileManager.default.temporaryDirectory.appending(path: PanelFiles.savedFolderName)
     /// The key under which a panel keeps the URLs chosen for it.
     nonisolated(unsafe) static var chosenURLsKey: UInt8 = 0
     /// The key under which a panel keeps its accessory view while the stand-in shows it: a panel forgets the view

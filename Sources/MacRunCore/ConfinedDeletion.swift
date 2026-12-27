@@ -4,13 +4,21 @@ public enum ConfinedDeletionError: Error, Equatable, CustomStringConvertible {
     case refusedPath(path: String, reason: String)
     case systemCall(operation: String, path: String, code: Int32)
 
+    /// A file's name is in the path and may hold any character, so it must not start a log line of its own.
     public var description: String {
         switch self {
         case .refusedPath(let path, let reason):
-            "Refusing to touch '\(path)': \(reason)"
+            "Refusing to touch '\(Self.escapeControlCharacters(path))': \(reason)"
         case .systemCall(let operation, let path, let code):
-            "\(operation) failed for '\(path)': \(String(cString: strerror(code)))"
+            "\(operation) failed for '\(Self.escapeControlCharacters(path))': \(String(cString: strerror(code)))"
         }
+    }
+
+    private static func escapeControlCharacters(_ text: String) -> String {
+        let escapedCharacters = CharacterSet.controlCharacters.union(.newlines)
+        return text.unicodeScalars
+            .map { escapedCharacters.contains($0) ? $0.escaped(asASCII: true) : String($0) }
+            .joined()
     }
 }
 
