@@ -35,6 +35,7 @@ public struct HiddenTestReport: Codable, Equatable, Sendable {
     public mutating func adviseKindUI() {
         for index in failures.indices {
             var message = failures[index].message
+                .replacing(LiveCopyPipe.liveSessionExitedAdvice, with: "")
                 .replacing("; end the session and start a new one", with: "")
                 .replacing(". The app may show no further dialog: start a new session", with: "")
             if message.contains("live app") {

@@ -33,8 +33,9 @@ struct LiveAppResult: Codable, Sendable, Equatable {
     static let killedNote = "The app did not quit and was killed, so what it saves on quitting may be lost"
     static let newDataNote = "The app was not seen to open the database it had before, so do not check what "
         + "survives a restart here. This is expected of a build without --kept-store support"
-    static func crashedWhileQuittingNote(_ exit: String) -> String {
-        "The app crashed while it quit (\(exit)), so what it saves on quitting may be lost"
+    /// For a copy that ended by itself with anything but a clean exit, during a quit or just before it.
+    static func uncleanQuitNote(_ exit: String) -> String {
+        "The app ended (\(exit)) without quitting cleanly, so what it saves on quitting may be lost"
     }
 
     /// The id of the request this answers.

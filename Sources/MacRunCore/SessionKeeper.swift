@@ -333,8 +333,8 @@ struct SessionKeeper {
         session.status.app.pid = nil
         let isKilled = copy.quit(log: { log($0, session) }, isAbandoned: { isEndAsked(of: session) })
         if isKilled { return LiveAppResult.killedNote }
-        guard let exit = copy.findExit(), CopyEnd.isCrash(exit) else { return nil }
-        return LiveAppResult.crashedWhileQuittingNote(exit)
+        guard let exit = copy.findExit(), exit != "exit 0" else { return nil }
+        return LiveAppResult.uncleanQuitNote(exit)
     }
 
     private func takeLiveAppRequest(of session: RunningSession) -> LiveAppRequest? {

@@ -405,9 +405,12 @@ final class XCUIApplication: XCUIElement {
         }
     }
 
+    /// Every `XCUIApplication()` means the same app, so this also ends the copy that another one launched.
     func terminate() {
-        copy?.terminate()
-        copy = nil
+        for app in HiddenTestRun.apps {
+            app.copy?.terminate()
+            app.copy = nil
+        }
     }
 
     func look(_ steps: [HiddenQueryStep], from origin: TestSourceOrigin) -> (nodes: [HiddenElementNode], found: [Int]) {

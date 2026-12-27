@@ -14,6 +14,9 @@ public struct LiveCopyError: Error, CustomStringConvertible {
 /// standard input, and reads the reply from the file that is the copy's standard output.
 public struct LiveCopyPipe {
     private static let pollSeconds: TimeInterval = 0.01
+    /// Added to what says that a copy exited, for the client of a live session; a test's failure leaves it out.
+    static let liveSessionExitedAdvice =
+        ". A live session that is still active then has no app, because it crashed: call app_launch"
 
     let requestFIFO: URL
     let replyFile: URL
@@ -66,8 +69,7 @@ public struct LiveCopyPipe {
         let log = String(decoding: (try? Data(contentsOf: harnessLog)) ?? Data(), as: UTF8.self)
         return LiveCopyError(
             CopyEnd.explanation(ofHarnessLog: log)
-                ?? "The hidden copy of the app has exited. A live session that is still active then has no app, "
-                + "because it crashed: call app_launch")
+                ?? "The hidden copy of the app has exited" + Self.liveSessionExitedAdvice)
     }
 
     /// Opening a FIFO for writing fails at once when no process reads it, which is how a dead copy shows.

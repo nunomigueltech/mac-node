@@ -93,15 +93,26 @@ struct LiveAppRequestTests {
         #expect(client.copies.launches.last?.arguments.contains("--fixture=plan") == true)
     }
 
-    @Test func saysThatTheAppCrashedWhileItQuit() throws {
+    @Test(arguments: ["exit 91", "exit 92", "exit 96", "exit 97", "signal 9"])
+    func saysThatTheAppDidNotQuitCleanly(_ exit: String) throws {
         let client = try RequestingClient([.terminate])
         let copies = client.copies
-        copies.onQuit = { copies.startedCopies.first?.exit = "exit 91" }
+        copies.onQuit = { copies.startedCopies.first?.exit = exit }
 
         client.runKeeper()
 
-        #expect(client.results.first?.note == LiveAppResult.crashedWhileQuittingNote("exit 91"))
+        #expect(client.results.first?.note == LiveAppResult.uncleanQuitNote(exit))
         #expect(client.processIDs == [nil])
+    }
+
+    @Test func addsNoNoteForACleanQuit() throws {
+        let client = try RequestingClient([.terminate])
+        let copies = client.copies
+        copies.onQuit = { copies.startedCopies.first?.exit = "exit 0" }
+
+        client.runKeeper()
+
+        #expect(client.results.first?.note == nil)
     }
 
     @Test func staysActiveWithoutAnAppWhenTheStartFailsAndStartsAtTheNextCall() throws {

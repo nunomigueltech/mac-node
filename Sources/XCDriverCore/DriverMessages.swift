@@ -8,11 +8,11 @@ public enum DriverWire {
     public static let stopFileName = "stop"
     public static let directoryVariable = "MACNODE_XCDRIVER_DIR"
     public static let maxSecondsVariable = "MACNODE_XCDRIVER_MAX_SECONDS"
-    /// The answer to a request whose command this driver cannot read.
     /// What a hidden copy answers when it has no window to show or act on.
     public static let noWindowMessage =
         "The app has no open window (cmd-W closes it). Reopen it from the Window menu with menu_select, "
         + "for Carrel Writer: [\"Window\", \"Carrel Writer\"]"
+    /// The answer to a request whose command this driver cannot read.
     public static let unknownCommandMessage =
         "Unknown command; this session's XCTest driver is older than mac-run: end the session and start a new one."
 }
