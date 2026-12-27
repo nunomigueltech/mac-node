@@ -254,8 +254,9 @@ final class HiddenCopy {
             openBarMenu = node.title
             return
         }
-        // A submenu's items are in the tree already; choosing one of them is the next click.
-        if node.type == .menuItem, !node.children.isEmpty { return }
+        // A menu bar submenu's items are in the tree already; choosing one of them is the next click. In an open menu
+        // the click reaches the copy, which opens the submenu.
+        if node.type == .menuItem, !node.children.isEmpty, node.reference == nil { return }
         if !node.menuPath.isEmpty {
             openBarMenu = nil
             let choice = macui("menu", node.menuPath.flatMap { ["--item", $0] })
@@ -289,6 +290,14 @@ final class HiddenCopy {
             }
             steps -= amount
         }
+    }
+
+    func hover(_ node: HiddenElementNode, file: StaticString, line: UInt) {
+        guard node.type == .menuItem else {
+            return hover(CGPoint(x: node.frame.midX, y: node.frame.midY), file: file, line: line)
+        }
+        // The menu bar's menus are never open in the copy, and an open menu's items have no place to point at.
+        if node.reference != nil { act(.hover(at: .elementLabel(label: node.label)), file: file, line: line) }
     }
 
     func hover(_ screenPoint: CGPoint, file: StaticString, line: UInt) {

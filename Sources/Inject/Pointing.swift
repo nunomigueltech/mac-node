@@ -20,6 +20,8 @@ extension Commands {
     }
 
     static func hover(_ target: DragEndpoint) throws {
+        if let item = try findMenuItem(target) { return try point(at: item) }
+        pointAway()
         let point: NSPoint
         switch target {
         case .elementIdentifier(let identifier): point = try hoverPoint(.identifier(identifier))
@@ -29,6 +31,15 @@ extension Commands {
         try VirtualMouse.move(to: point)
         lastPoint = point
         tellHostingView(at: point)
+    }
+
+    private static func findMenuItem(_ target: DragEndpoint) throws -> NSMenuItem? {
+        guard capturedMenu != nil else { return nil }
+        switch target {
+        case .elementIdentifier(let identifier): return try findElement(.identifier(identifier)).element.object as? NSMenuItem
+        case .elementLabel(let label): return try findElement(.label(label)).element.object as? NSMenuItem
+        case .windowPoint: return nil
+        }
     }
 
     static func hoverPoint(_ query: ElementQuery, reveals: Bool = true) throws -> NSPoint {
@@ -90,9 +101,9 @@ extension Commands {
 
     // MARK: menus
 
-    /// With a path, that menu of the menu bar; else the open menu, or the bar's titles when none is open.
+    /// With a path, that submenu of the open menu or that menu of the menu bar; else the open menu, or the bar's titles when none is open.
     static func listMenu(_ path: [String]) throws -> [MenuEntry] {
-        let menu = try path.isEmpty ? capturedMenu ?? findMenu(path) : findMenu(path)
+        let menu = try path.isEmpty ? capturedMenu ?? findMenu(path) : findMenu(path, in: openMenu(holding: path))
         if menu !== NSApp.mainMenu { server.refresh(menu) }
         return menu.items.filter { !$0.isSeparatorItem && !$0.isHidden }.map { item in
             MenuEntry(

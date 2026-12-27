@@ -150,9 +150,19 @@ final class Server {
     }
 
     func refresh(_ menu: NSMenu) {
-        menu.delegate?.menuNeedsUpdate?(menu)
+        if let delegate = menu.delegate, delegate.menuNeedsUpdate?(menu) == nil { fillItemByItem(menu, from: delegate) }
         menu.update()
         addOnScreenMenuItems(to: menu)
+    }
+
+    /// The other way a delegate fills a menu that opens: it says how many items there are and sets up each of them.
+    private func fillItemByItem(_ menu: NSMenu, from delegate: NSMenuDelegate) {
+        guard let count = delegate.numberOfItems?(in: menu), count >= 0 else { return }
+        while menu.numberOfItems > count { menu.removeItem(at: menu.numberOfItems - 1) }
+        while menu.numberOfItems < count { menu.addItem(NSMenuItem()) }
+        for (index, item) in menu.items.enumerated() {
+            if delegate.menu?(menu, update: item, at: index, shouldCancel: false) == false { break }
+        }
     }
 
     /// XCUITest scrolls an element into view before it clicks it.

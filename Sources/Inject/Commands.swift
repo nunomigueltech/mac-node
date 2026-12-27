@@ -229,13 +229,18 @@ enum Commands {
     ) throws {
         let (element, _, standIn) = listed
         if let item = element.object as? NSMenuItem {
-            guard let menu = item.menu, item.isEnabled, item.submenu == nil else {
-                throw MacUIError.invalidInput("Menu item \(query.description) is disabled or has a submenu")
+            guard let menu = item.menu, item.isEnabled else {
+                throw MacUIError.invalidInput("Menu item \(query.description) is disabled")
             }
             guard VirtualMouse.modifiers.isEmpty else {
                 throw MacUIError.invalidInput("A menu item cannot be clicked with modifier keys")
             }
             try checkStaysHidden(item)
+            try checkIsReachable(item)
+            if item.hasSubmenu {
+                try point(at: item)
+                return done(nil)
+            }
             capturedMenu = nil
             return perform(item, in: menu, done)
         }
@@ -486,7 +491,7 @@ enum Commands {
             path.reduce(menu as NSMenu?) { menu, index in menu?.items[index].submenu }
         }
         func choosableItems(after path: [Int]) -> [Int] {
-            guard let menu = submenu(after: path) else { return [] }
+            guard !path.contains(MenuArrows.noItem), let menu = submenu(after: path) else { return [] }
             server.refresh(menu)
             return menu.items.indices.filter {
                 let item = menu.items[$0]
@@ -499,7 +504,7 @@ enum Commands {
         case "up", "down", "left", "right":
             highlightedMenuPath = MenuArrows.path(after: key.name, from: path, choosableItems: choosableItems)
         case "return", "space":
-            guard let index = path.last, let current = submenu(after: path.dropLast()) else {
+            guard let index = path.last, index != MenuArrows.noItem, let current = submenu(after: path.dropLast()) else {
                 throw makeOpenMenuError(key.name)
             }
             guard current.items[index].submenu == nil else {
@@ -542,7 +547,7 @@ enum Commands {
 
     /// Choosing such an item would change what the owner of the desktop sees or hears, or nothing at all would
     /// happen where the action is replaced; this tells the caller why.
-    private static func checkStaysHidden(_ item: NSMenuItem) throws {
+    static func checkStaysHidden(_ item: NSMenuItem) throws {
         guard !isAvailable(item) else { return }
         throw MacUIError.refused("\(item.title.debugDescription) is not available in a live session")
     }
@@ -555,9 +560,10 @@ enum Commands {
         return item
     }
 
-    /// The menu that `path` leads to in the menu bar, brought up to date; with an empty path, the menu bar.
-    static func findMenu(_ path: some Sequence<String>) throws -> NSMenu {
-        guard var menu = NSApp.mainMenu else { throw MacUIError.invalidInput("The app has no menu bar") }
+    /// The menu that `path` leads to from `root`, or else in the menu bar, brought up to date; with an empty path,
+    /// that menu itself.
+    static func findMenu(_ path: some Sequence<String>, in root: NSMenu? = nil) throws -> NSMenu {
+        guard var menu = root ?? NSApp.mainMenu else { throw MacUIError.invalidInput("The app has no menu bar") }
         for title in path {
             // A menu may hold a plain or hidden item of the same title before the submenu.
             let namesake = menu.items.first { !$0.isHidden && ($0.title == title || $0.submenu?.title == title) && $0.hasSubmenu }
@@ -572,17 +578,20 @@ enum Commands {
 
     private static func choose(_ path: [String], _ done: @escaping (Error?) -> Void) throws {
         guard let title = path.last else { return done(nil) }
-        let menu = try findMenu(path.dropLast())
+        let open = openMenu(holding: path)
+        let menu = try findMenu(path.dropLast(), in: open)
         let item = try findItem(title, in: menu)
         guard item.submenu == nil else { throw MacUIError.invalidInput("\(title) is a submenu; name an item in it") }
-        guard item.isEnabled else { throw makeDisabledItemError(title) }
+        guard item.isEnabled, !item.isHidden else { throw makeDisabledItemError(title) }
         try checkStaysHidden(item)
-        try checkIsNotBehindModalDialog(nil)
+        try checkIsReachable(item)
+        // An open menu's item is chosen as a click on it, also while a dialog is open.
+        if open == nil { try checkIsNotBehindModalDialog(nil) }
         capturedMenu = nil
         perform(item, in: menu, done)
     }
 
-    private static func makeDisabledItemError(_ title: String) -> MacUIError {
+    static func makeDisabledItemError(_ title: String) -> MacUIError {
         .invalidInput("Menu item \(title.debugDescription) is disabled")
     }
 

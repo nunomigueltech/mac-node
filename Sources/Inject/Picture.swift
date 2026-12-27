@@ -37,7 +37,7 @@ enum Picture {
         NSColor(white: 0.5, alpha: 1).setFill()
         NSRect(origin: .zero, size: canvas.size).fill()
         for window in windows { draw(window, at: window.frame.offsetBy(dx: -canvas.minX, dy: -canvas.minY)) }
-        if let menu = capturedMenu { draw(menu, in: canvas.size) }
+        if capturedMenu != nil { drawOpenMenus(in: canvas.size) }
         NSGraphicsContext.restoreGraphicsState()
         return bitmap.makeImage().flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
     }
@@ -60,27 +60,54 @@ enum Picture {
         NSBezierPath(roundedRect: frame, xRadius: cornerRadius, yRadius: cornerRadius).stroke()
     }
 
-    /// A stand-in for a menu that was never put on screen. It says so in its first row.
-    private static func draw(_ menu: NSMenu, in size: NSSize) {
-        var rows = ["(menu, drawn by the harness)"]
-        // The submenu that the arrow keys are in is drawn in place of its parents.
-        var menu = menu
-        for index in highlightedMenuPath.dropLast() { menu = menu.items[index].submenu ?? menu }
-        let highlighted = highlightedMenuPath.last.map { menu.items[$0] }
-        for item in menu.items where !item.isHidden {
-            if item.isSeparatorItem { rows.append("  ────"); continue }
-            rows.append((item === highlighted ? "▶ " : "") + (item.state == .on ? "✓ " : "  ") + item.title + (item.submenu != nil ? " ▸" : "") + (item.isEnabled ? "" : " (disabled)"))
+    private static let menuRowHeight: CGFloat = 20
+    private static let menuWidth: CGFloat = 250
+
+    /// A stand-in for a menu that was never put on screen: the open menu, which says so in its first row, and beside
+    /// it each open submenu at the height of the item it belongs to.
+    private static func drawOpenMenus(in size: NSSize) {
+        let anchor = openMenuAnchor.map { NSPoint(x: $0.x - canvas.minX, y: $0.y - canvas.minY) }
+            ?? NSPoint(x: 40, y: size.height - 40)
+        var box = NSRect.zero
+        var opener = 0
+        for (level, menu) in openMenuChain().enumerated() {
+            let highlighted = highlightedMenuPath.indices.contains(level) && menu.items.indices.contains(highlightedMenuPath[level])
+                ? menu.items[highlightedMenuPath[level]] : nil
+            var rows = level == 0 ? ["(menu, drawn by the harness)"] : []
+            var highlightedRow = 0
+            for item in menu.items where !item.isHidden {
+                if item === highlighted { highlightedRow = rows.count }
+                rows.append(row(for: item, isHighlighted: item === highlighted))
+            }
+            let height = CGFloat(rows.count) * menuRowHeight + 10
+            var origin = NSPoint(x: min(anchor.x, size.width - menuWidth - 10), y: anchor.y - height)
+            if level > 0 {
+                // To the right of its parent; where the picture ends there, below the parent's highlighted row, which
+                // must stay readable.
+                let fits = box.maxX + menuWidth <= size.width
+                origin.x = fits ? box.maxX : min(box.minX + 40, size.width - menuWidth)
+                origin.y = box.maxY - CGFloat(opener + (fits ? 0 : 1)) * menuRowHeight - height - (fits ? 0 : 6)
+            }
+            box = NSRect(x: max(0, origin.x), y: max(0, origin.y), width: menuWidth, height: height)
+            opener = highlightedRow
+            draw(rows, in: box)
         }
-        let height = CGFloat(rows.count) * 20 + 10
-        let anchor = Commands.lastPoint.map { NSPoint(x: $0.x - canvas.minX, y: $0.y - canvas.minY) } ?? NSPoint(x: 40, y: size.height - 40)
-        let box = NSRect(x: min(anchor.x, size.width - 260), y: max(0, anchor.y - height), width: 250, height: height)
+    }
+
+    private static func row(for item: NSMenuItem, isHighlighted: Bool) -> String {
+        if item.isSeparatorItem { return "  ────" }
+        return (isHighlighted ? "▶ " : "") + (item.state == .on ? "✓ " : "  ") + item.title
+            + (item.submenu != nil ? " ▸" : "") + (item.isEnabled ? "" : " (disabled)")
+    }
+
+    private static func draw(_ rows: [String], in box: NSRect) {
         NSColor(white: 0.97, alpha: 1).setFill()
         NSBezierPath(roundedRect: box, xRadius: 8, yRadius: 8).fill()
         NSColor.gray.setStroke()
         NSBezierPath(roundedRect: box, xRadius: 8, yRadius: 8).stroke()
         for (index, row) in rows.enumerated() {
             (row as NSString).draw(
-                at: NSPoint(x: box.minX + 10, y: box.maxY - 25 - CGFloat(index) * 20),
+                at: NSPoint(x: box.minX + 10, y: box.maxY - 25 - CGFloat(index) * menuRowHeight),
                 withAttributes: [.font: NSFont.menuFont(ofSize: 13), .foregroundColor: NSColor.black])
         }
     }

@@ -191,11 +191,21 @@ let spellingPanelActions = ["_learn:", "_define:", "_changeLanguage:"]
 /// Also the text view's own "Learn Spelling".
 let sharedSpellingActions = spellingPanelActions + ["learnSpelling:"]
 
-/// `learnWord:` and `unlearnWord:` write the user's dictionary also for the app and its text views.
+/// What writes the user's dictionary: the public ways to learn and forget a word, which text views use too, and the
+/// one method through which they and the Spelling panel reach the spell server.
+private let dictionaryWriters = [
+    "learnWord:", "unlearnWord:", "forgetWord:", "learnWord:language:", "forgetWord:language:",
+    "_learnOrForgetOrInvalidate:word:dictionary:language:ephemeral:",
+]
+
 @MainActor
 private func blockSharedSpelling() {
-    let unblocked = (spellingPanelActions + ["learnWord:", "unlearnWord:"]).filter { name in
-        let block: @convention(block) (AnyObject, AnyObject?) -> Void = { _, _ in say("BLOCKED \(name)") }
+    let unblocked = (spellingPanelActions + dictionaryWriters).filter { name in
+        // Returns nil for those that return an object; the others ignore it.
+        let block: @convention(block) (AnyObject) -> AnyObject? = { _ in
+            say("BLOCKED \(name)")
+            return nil
+        }
         return !replaceAndProve(NSSpellChecker.self, name, block)
     }
     say("shared spelling blocked unblocked=\(unblocked)")
@@ -316,8 +326,10 @@ let otherProcessActions = [
 ]
 
 nonisolated(unsafe) var capturedMenu: NSMenu? { didSet { highlightedMenuPath = [] } }
-/// The item of the open menu that the arrow keys have moved to, after the items whose submenus lead to it.
-nonisolated(unsafe) var highlightedMenuPath: [Int] = []
+/// The highlighted item of the open menu, after the items whose open submenus lead to it (see `MenuArrows`).
+nonisolated(unsafe) var highlightedMenuPath: [Int] = [] { didSet { tellDelegatesOfOpenMenus() } }
+/// Where the open menu was asked for, which the picture draws it at.
+nonisolated(unsafe) var openMenuAnchor: NSPoint?
 
 /// Every way NSMenu has to put itself on screen hands the menu to the harness instead. Nothing is ever drawn.
 @MainActor
@@ -332,7 +344,11 @@ func interceptAllPopUps() {
             // A class method gets the menu as its first argument; an instance method is the menu.
             let block: @convention(block) (AnyObject, AnyObject?) -> Int = { me, first in
                 MainActor.assumeIsolated {
-                    capturedMenu = (isClass ? first : me) as? NSMenu
+                    let menu = (isClass ? first : me) as? NSMenu
+                    // AppKit lets the delegate fill the menu before it shows it.
+                    if let menu { Server.shared.refresh(menu) }
+                    openMenuAnchor = Commands.lastPoint
+                    capturedMenu = menu
                     // A menu asked to open with an item under the pointer starts highlighted there.
                     if let item = first as? NSMenuItem, let index = capturedMenu?.items.firstIndex(of: item) {
                         highlightedMenuPath = [index]
