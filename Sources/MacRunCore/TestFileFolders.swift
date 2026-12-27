@@ -3,7 +3,8 @@ import Foundation
 /// The folders of builder's home where sandboxed test processes leave files that nothing else removes: the `tmp`
 /// folder of the container of every app and UI test runner in a test stage, and the attachments folder of
 /// `testmanagerd`. `TemporaryFolder` cannot reach them, because sandboxed processes ignore its suffix.
-/// Old entries are deleted by the holder of `mac-desktop`, once its tests and app have stopped.
+/// Old entries are deleted by the holder of `mac-desktop`, once its tests and app have stopped. The `tmp` folder of a
+/// hidden copy's container is cleaned by the holder of the copy's slot.
 /// Every path is relative to the home folder, and a symbolic link anywhere below it is refused.
 struct TestFileFolders {
     private static let maximumEntryAgeSeconds: TimeInterval = 24 * 60 * 60
@@ -11,6 +12,9 @@ struct TestFileFolders {
     private static let daemonContainersPath = "Library/Daemon Containers"
     private static let daemonContainerMetadataName = ".com.apple.containermanagerd.metadata.plist"
     private static let testManagerIdentifier = "com.apple.testmanagerd"
+    /// Where the harness keeps the files of its open and save panels in a copy's `tmp` folder. Each gets a new
+    /// folder for every file, so their own times stay new.
+    private static let harnessFolderNames = ["harness-saved", "harness-provided"]
 
     let paths: MacTestPaths
     let now: @Sendable () -> Date
@@ -29,13 +33,23 @@ struct TestFileFolders {
         deleteOldEntries(inEach: folderPaths, log: log)
     }
 
-    /// The same for the `tmp` folder of a live session's copy, which only the holder of its slot writes to.
-    func deleteOldEntries(liveBundleID: String, log: (String) -> Void) {
-        guard Self.isSafeBundleID(liveBundleID) else { return }
-        let path = "\(Self.containersPath)/\(liveBundleID)/Data/tmp"
-        guard FileManager.default.fileExists(atPath: paths.homeDirectory.appending(path: path).path(percentEncoded: false))
-        else { return }
-        deleteOldEntries(inEach: [path], log: log)
+    /// The same for the `tmp` folder of a hidden copy, live or of a UI test, which only the holder of its slot writes
+    /// to, and for what is in the harness's folders there.
+    func deleteOldEntries(copyBundleID: String, log: (String) -> Void) {
+        guard Self.isSafeBundleID(copyBundleID) else { return }
+        let temporaryPath = "\(Self.containersPath)/\(copyBundleID)/Data/tmp"
+        let harnessPaths = Self.harnessFolderNames.map { "\(temporaryPath)/\($0)" }
+        deleteOldEntries(inEach: [temporaryPath] + harnessPaths, log: log)
+    }
+
+    /// Cleans the container of every UI test copy whose slot is free.
+    func deleteOldEntriesOfUITestCopies(
+        in slots: CopySlots, isInterrupted: () -> Bool, log: (String) -> Void
+    ) throws {
+        try slots.holdEachFreeSlot(isInterrupted: isInterrupted) { slot in
+            deleteOldEntries(
+                copyBundleID: LiveCopy.bundleID(of: LiveCopy.supportedBundleID, for: .uiTest, in: slot), log: log)
+        }
     }
 
     private func deleteOldEntries(inEach folderPaths: [String], log: (String) -> Void) {
