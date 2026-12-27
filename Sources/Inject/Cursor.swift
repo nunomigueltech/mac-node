@@ -20,18 +20,22 @@ enum Cursor {
     /// Set while AppKit is asked which cursor belongs under the pointer: its `set` is then the answer, not a request.
     private static var isAskingWindow = false
     private static var windowAnswer: NSCursor?
+    /// Set while AppKit tells an area of a covered window that the pointer came in, which the window server never
+    /// does: what that area then sets, as a text view under a popover does, is not taken.
+    private static var isEnteringCoveredWindow = false
     private static var lastAnswer: NSCursor?
     private static var lastAreas: Set<String> = []
     private static var scannedImageCount: UInt32 = 0
     private static var interceptedSubclasses: Set<ObjectIdentifier> = []
 
     private static let resolveSelector = NSSelectorFromString("_setCursorForMouseLocation:")
+    private static let routeSelector = NSSelectorFromString("routeEnterExitEvent:")
 
     // MARK: requests
 
     private static let onSet: @convention(block) (NSCursor) -> Void = { cursor in
         MainActor.assumeIsolated {
-            if isAskingWindow { windowAnswer = cursor } else { show(cursor) }
+            if isAskingWindow { windowAnswer = cursor } else if !isEnteringCoveredWindow { show(cursor) }
         }
     }
     private static let onPush: @convention(block) (NSCursor) -> Void = { cursor in
@@ -91,13 +95,34 @@ enum Cursor {
 
         var missing = replacements.filter { class_getInstanceMethod($0.0, NSSelectorFromString($0.1)) == nil }
             .map { "\($0.0).\($0.1)" }
+        if let manager, class_getInstanceMethod(manager, routeSelector) == nil {
+            missing.append("\(manager).\(routeSelector)")
+        }
         if manager == nil { missing.append("_NSTrackingAreaAKManager") }
         if !NSWindow.instancesRespond(to: resolveSelector) { missing.append("NSWindow.\(resolveSelector)") }
         guard missing.isEmpty else { return say("cursor off: this macOS has no \(missing.joined(separator: ", "))") }
+        if let manager { replacements.append((manager, "\(routeSelector)", makeEnterExitRoute(of: manager))) }
         let unreplaced = replacements.filter { !replaceAndProve($0.0, $0.1, $0.2) }.map { "\($0.0).\($0.1)" }
         guard unreplaced.isEmpty else { return say("cursor off: not replaced: \(unreplaced.joined(separator: ", "))") }
         isAvailable = true
         interceptLoadedSubclasses()
+    }
+
+    /// AppKit's own routing, with note taken of an enter event for a window that is not under the pointer.
+    private static func makeEnterExitRoute(of manager: AnyClass) -> Any {
+        typealias Fn = @convention(c) (AnyObject, Selector, NSEvent) -> Void
+        let method = class_getInstanceMethod(manager, routeSelector)!
+        let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
+        let block: @convention(block) (AnyObject, NSEvent) -> Void = { router, event in
+            MainActor.assumeIsolated {
+                let wasEnteringCoveredWindow = isEnteringCoveredWindow
+                isEnteringCoveredWindow = event.type == .mouseEntered
+                    && event.window !== VirtualMouse.topWindow(at: VirtualMouse.location)
+                defer { isEnteringCoveredWindow = wasEnteringCoveredWindow }
+                original(router, routeSelector, event)
+            }
+        }
+        return block
     }
 
     /// A framework may bring cursor classes of its own, also one loaded long after the start.
