@@ -772,18 +772,23 @@ A live session (`--target live`) drives a hidden copy of the macOS Debug app of 
 
 A picture of a hidden copy, in a live session and in a `hidden-ui` test (`screenshot()` and the kept picture of a failed test), shows the mouse cursor where the copy's own pointer is. The Mac's real cursor is neither read nor changed. The pictures that the [accessibility audit](#hidden-ui-tests) judges have no cursor.
 
-**How it is chosen.** The harness keeps what the app asks macOS for, and does not pass it on: `NSCursor`'s `set`, `push`, `pop`, `hide`, `unhide`, `hideUntilChanged` and `setHiddenUntilMouseMoves`, also of subclasses, and at each pointer move what the window under the pointer answers for its cursor rects. So it follows the app at run time, with no list of controls and nothing specific to one app: AppKit, SwiftUI `pointerStyle` and `onHover`, web views and custom cursors, which are drawn from their own image at their own hot spot. While a menu is open the cursor is the arrow. A request that comes from a window covered by another at the pointer, a text view under a popover for example, is not taken. A drag ends with one more pointer move at the release point, and every move ends with one extra step there.
+**How it is chosen.** The harness keeps what the app asks macOS for, and does not pass it on: `NSCursor`'s `set`, `push`, `pop`, `hide`, `unhide`, `hideUntilChanged` and `setHiddenUntilMouseMoves`, on any thread, and what the window under the pointer answers for its cursor rects. So it follows the app at run time, with no list of controls and nothing specific to one app: AppKit, SwiftUI `pointerStyle` and `onHover`, web views and custom cursors, which are drawn from their own image at their own hot spot.
+
+- **How long a request holds.** What the app asked for stays until the pointer leaves a tracking area or the window it was asked over, or the window's answer changes. So a parent's cursor stays while the pointer is over a child that asks for none.
+- **A resting pointer.** Before each picture of a live session or a `hidden-ui` test, what is under the pointer is looked at again, as after a scroll, a new window size or a closed window: the tracking areas it left or came into hear of it, SwiftUI is told of the pointer once, and no mouse move is sent to AppKit. So an `onContinuousHover` handler can be called once more with the same place.
+- **Other rules.** While a menu is open the cursor is the arrow. A request that comes from a window covered by another at the pointer, a text view under a popover for example, is not taken. A drag ends with one more pointer move at the release point, and every move ends with one extra step there.
+- **Subclasses of `NSCursor`** are left as they are: what they ask for reaches `NSCursor`'s own methods. One that overrides `set`, `push` or `pop` and never calls `NSCursor`'s asks AppKit for nothing, so the picture keeps the cursor before it.
 
 **`screenshot.cursor`** (live sessions only) is one of:
 
 - the name of a standard `NSCursor`: `arrow`, `iBeam`, `iBeamVertical`, `pointingHand`, `openHand`, `closedHand`, `crosshair`, `columnResize`, `rowResize`, `resizeLeft`, `resizeRight`, `resizeLeftRight`, `resizeUp`, `resizeDown`, `resizeUpDown`, `disappearingItem`, `operationNotAllowed`, `dragLink`, `dragCopy`, `contextualMenu`, `zoomIn` or `zoomOut`. Where macOS gives one object for two names, the first of the two in this list is given;
 - `custom`: any other cursor;
 - `hidden`: the app hides the cursor, as while text is typed; the picture then has none;
-- no field: the pointer has not moved yet, or the harness cannot tell (below).
+- no field: the pointer has not moved yet or is outside every window of the app, the cursor's image is larger than 512 points a side, or the harness cannot tell (below). The picture then has no cursor.
 
 **Limits.**
 
-- It takes private AppKit methods (among them `-[NSWindow _setCursorForMouseLocation:]` and `_NSTrackingAreaAKManager`). Where a macOS lacks one, pictures show no cursor, there is no `cursor` field and the copy's log says `cursor off` with what is missing; the app runs as before. A macOS update can also change what the methods do while they still exist, which shows as a wrong shape. `swift test` on the Mac (`InjectTests`, `Tests/InjectTests/CursorTests.swift`) is the check to run after an update.
+- It takes private AppKit methods (among them `-[NSWindow _setCursorForMouseLocation:]` and `_NSTrackingAreaAKManager`). Where a macOS lacks one, or has it with other types, pictures show no cursor, there is no `cursor` field and the copy's log says `cursor off` with what is missing; the app's requests are still not passed on to macOS. A macOS update can also change what the methods do while they still exist, which shows as a wrong shape. `swift test` on the Mac (`InjectTests`, `Tests/InjectTests/CursorTests.swift`) is the check to run after an update.
 - SwiftUI's `Link`, and a link in SwiftUI `Text`, show the arrow in a hidden copy.
 - What another process would draw, such as the cursor of a system drag and drop, is not shown.
 

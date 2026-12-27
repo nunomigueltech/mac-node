@@ -1,19 +1,30 @@
 import AppKit
-import MachO
 import ObjectiveC
 
 /// The cursor the app asks for, kept in this process, never passed on to macOS, and drawn into the pictures.
 ///
-/// It takes private AppKit methods. Where this macOS lacks one of them, nothing is replaced, and pictures show no
-/// cursor and name none: a wrong shape would mislead more than a missing one.
+/// Which cursor belongs under the pointer is what the window there answers for its cursor rects, until the app asks
+/// for one. What the app asked for stays until the pointer leaves a place it was asked over, a tracking area or the
+/// window, or until the window's answer changes.
+///
+/// That takes private AppKit methods. Where this macOS lacks one of them, or has it with other types, the app's
+/// requests are still kept from macOS, and pictures show no cursor and name none: a wrong shape would mislead more
+/// than a missing one.
+///
+/// A subclass of `NSCursor` is left as it is: what it asks for reaches `NSCursor`'s own methods, which are replaced.
+/// One that overrides them and never calls them asks AppKit for nothing.
 @MainActor
 enum Cursor {
     private(set) static var isAvailable = false
+    private static var hasInterceptedRequests = false
 
-    private static var current = NSCursor.arrow
-    private static var stack: [NSCursor] = []
+    /// Written on the main thread alone, and read under `currentLock`, as `NSCursor.current` is on any thread.
+    private nonisolated(unsafe) static var current = NSCursor.arrow
+    private nonisolated static let currentLock = NSLock()
+    /// What each push covered, and nil for a push that was not shown, so that its pop changes nothing.
+    private static var stack: [NSCursor?] = []
     /// AppKit's own cursor over the app's, as at the edge of a window that can be resized.
-    private static var override: NSCursor?
+    private static var appKitOverride: NSCursor?
     private static var hideCount = 0
     private static var isHiddenUntilChange = false
     private static var isHiddenUntilMove = false
@@ -24,147 +35,150 @@ enum Cursor {
     /// does: what that area then sets, as a text view under a popover does, is not taken.
     private static var isEnteringCoveredWindow = false
     private static var lastAnswer: NSCursor?
-    private static var lastAreas: Set<String> = []
-    private static var scannedImageCount: UInt32 = 0
-    private static var interceptedSubclasses: Set<ObjectIdentifier> = []
+    /// Where the pointer was when the app asked for `current`; empty where `current` is the window's answer.
+    private static var requestPlaces: Set<String> = []
 
     private static let resolveSelector = NSSelectorFromString("_setCursorForMouseLocation:")
     private static let routeSelector = NSSelectorFromString("routeEnterExitEvent:")
 
     // MARK: requests
 
+    /// The app may ask on any thread; what it asks is taken on the main one, in the order asked.
+    private nonisolated static func onMain(_ change: @escaping @MainActor () -> Void) {
+        if Thread.isMainThread { return MainActor.assumeIsolated(change) }
+        DispatchQueue.main.async { MainActor.assumeIsolated(change) }
+    }
+
     private static let onSet: @convention(block) (NSCursor) -> Void = { cursor in
-        MainActor.assumeIsolated {
-            if isAskingWindow { windowAnswer = cursor } else if !isEnteringCoveredWindow { show(cursor) }
+        onMain {
+            if isAskingWindow { windowAnswer = cursor } else if !isEnteringCoveredWindow { take(cursor) }
         }
     }
     private static let onPush: @convention(block) (NSCursor) -> Void = { cursor in
-        MainActor.assumeIsolated {
+        onMain {
             if isAskingWindow { windowAnswer = cursor; return }
-            stack.append(current)
-            show(cursor)
+            stack.append(isEnteringCoveredWindow ? nil : current)
+            if !isEnteringCoveredWindow { take(cursor) }
         }
     }
     private static let onPop: @convention(block) (AnyObject) -> Void = { _ in
-        MainActor.assumeIsolated {
-            guard !isAskingWindow, let previous = stack.popLast() else { return }
-            show(previous)
+        onMain {
+            guard !isAskingWindow, let covered = stack.popLast(), let previous = covered else { return }
+            take(previous)
         }
     }
 
+    /// One method of AppKit's and the block that takes its place.
+    private typealias Replacement = (cls: AnyClass, name: String, block: Any)
+
     static func interceptRequests() {
-        guard !isAvailable else { return }
+        guard !hasInterceptedRequests else { return }
+        hasInterceptedRequests = true
+        // The public requests first, whatever else this macOS has: none may reach the desktop's cursor.
         let meta: AnyClass = object_getClass(NSCursor.self)!
-        var replacements: [(AnyClass, String, Any)] = [
+        let isKeptFromMacOS = replaceAll([
             (NSCursor.self, "set", onSet), (NSCursor.self, "push", onPush), (NSCursor.self, "pop", onPop),
             (meta, "pop", onPop),
-            // AppKit's own reset while it routes a move, from what it believes the window server shows. Nobody asked.
-            (meta, "_clearOverrideCursorAndSetArrow", { (_: AnyObject) in } as @convention(block) (AnyObject) -> Void),
-            (meta, "currentCursor", { (_: AnyObject) -> NSCursor in
-                nonisolated(unsafe) var asked = NSCursor.arrow
-                MainActor.assumeIsolated { asked = current }
-                return asked
-            } as @convention(block) (AnyObject) -> NSCursor),
-            (meta, "_setOverrideCursor:type:", { (_: AnyObject, cursor: NSCursor?, _: Int) in
-                MainActor.assumeIsolated {
-                    if cursor !== override { isHiddenUntilChange = false }
-                    override = cursor
-                }
-            } as @convention(block) (AnyObject, NSCursor?, Int) -> Void),
-            (meta, "hide", { (_: AnyObject) in MainActor.assumeIsolated { hideCount += 1 } }
+            (meta, "currentCursor", { (_: AnyObject) -> NSCursor in currentLock.withLock { current } }
+                as @convention(block) (AnyObject) -> NSCursor),
+            (meta, "hide", { (_: AnyObject) in onMain { hideCount += 1 } } as @convention(block) (AnyObject) -> Void),
+            (meta, "unhide", { (_: AnyObject) in onMain { hideCount = max(0, hideCount - 1) } }
                 as @convention(block) (AnyObject) -> Void),
-            (meta, "unhide", { (_: AnyObject) in MainActor.assumeIsolated { hideCount = max(0, hideCount - 1) } }
-                as @convention(block) (AnyObject) -> Void),
-            (meta, "hideUntilChanged", { (_: AnyObject) in MainActor.assumeIsolated { isHiddenUntilChange = true } }
+            (meta, "hideUntilChanged", { (_: AnyObject) in onMain { isHiddenUntilChange = true } }
                 as @convention(block) (AnyObject) -> Void),
             (meta, "setHiddenUntilMouseMoves:", { (_: AnyObject, isHidden: Bool) in
-                MainActor.assumeIsolated { isHiddenUntilMove = isHidden }
+                onMain { isHiddenUntilMove = isHidden }
             } as @convention(block) (AnyObject, Bool) -> Void),
+        ])
+        isAvailable = isKeptFromMacOS && interceptResolution()
+    }
+
+    /// Replaces what AppKit itself does with cursors, and says whether all of it is as this code knows it.
+    private static func interceptResolution() -> Bool {
+        guard let manager: AnyClass = NSClassFromString("_NSTrackingAreaAKManager") else {
+            say("cursor off: this macOS has no _NSTrackingAreaAKManager")
+            return false
+        }
+        let meta: AnyClass = object_getClass(NSCursor.self)!
+        let methods: [(cls: AnyClass, name: String, types: String)] = [
+            (meta, "_clearOverrideCursorAndSetArrow", "v@:"), (meta, "_setOverrideCursor:type:", "v@:@q"),
+            (NSWindow.self, "_shouldShowCursorRects", "B@:"), (NSWindow.self, "_shouldResetCursorRects", "B@:"),
+            (NSWindow.self, "\(resolveSelector)", "v@:{CGPoint=dd}"),
+            (manager, "cursorUpdate:", "v@:@"), (manager, "\(routeSelector)", "B@:@"),
+        ]
+        let unknown = methods.filter { !hasMethod($0.cls, $0.name, types: $0.types) }.map { "\($0.cls).\($0.name)" }
+        guard unknown.isEmpty else {
+            say("cursor off: this macOS lacks, or has with other types: \(unknown.joined(separator: ", "))")
+            return false
+        }
+        return replaceAll([
+            // AppKit's own reset while it routes a move, from what it believes the window server shows. Nobody asked.
+            (meta, "_clearOverrideCursorAndSetArrow", { (_: AnyObject) in } as @convention(block) (AnyObject) -> Void),
+            (meta, "_setOverrideCursor:type:", { (_: AnyObject, cursor: NSCursor?, _: Int) in
+                onMain {
+                    if cursor !== appKitOverride { isHiddenUntilChange = false }
+                    appKitOverride = cursor
+                }
+            } as @convention(block) (AnyObject, NSCursor?, Int) -> Void),
             // A window of an app that is not active resolves no cursor by itself.
             (NSWindow.self, "_shouldShowCursorRects", { (_: AnyObject) -> Bool in true }
                 as @convention(block) (AnyObject) -> Bool),
             (NSWindow.self, "_shouldResetCursorRects", { (_: AnyObject) -> Bool in true }
                 as @convention(block) (AnyObject) -> Bool),
-        ]
-        // AppKit's arrow at the end of the responder chain, for a cursor update that no view handled.
-        let manager: AnyClass? = NSClassFromString("_NSTrackingAreaAKManager")
-        if let manager {
-            replacements.append((manager, "cursorUpdate:", { (_: AnyObject, _: NSEvent) in }
-                as @convention(block) (AnyObject, NSEvent) -> Void))
-        }
+            // AppKit's arrow at the end of the responder chain, for a cursor update that no view handled.
+            (manager, "cursorUpdate:", { (_: AnyObject, _: NSEvent) in }
+                as @convention(block) (AnyObject, NSEvent) -> Void),
+            (manager, "\(routeSelector)", makeEnterExitRoute(of: manager)),
+        ])
+    }
 
-        var missing = replacements.filter { class_getInstanceMethod($0.0, NSSelectorFromString($0.1)) == nil }
-            .map { "\($0.0).\($0.1)" }
-        if let manager, class_getInstanceMethod(manager, routeSelector) == nil {
-            missing.append("\(manager).\(routeSelector)")
-        }
-        if manager == nil { missing.append("_NSTrackingAreaAKManager") }
-        if !NSWindow.instancesRespond(to: resolveSelector) { missing.append("NSWindow.\(resolveSelector)") }
-        guard missing.isEmpty else { return say("cursor off: this macOS has no \(missing.joined(separator: ", "))") }
-        if let manager { replacements.append((manager, "\(routeSelector)", makeEnterExitRoute(of: manager))) }
-        let unreplaced = replacements.filter { !replaceAndProve($0.0, $0.1, $0.2) }.map { "\($0.0).\($0.1)" }
-        guard unreplaced.isEmpty else { return say("cursor off: not replaced: \(unreplaced.joined(separator: ", "))") }
-        isAvailable = true
-        interceptLoadedSubclasses()
+    private static func replaceAll(_ replacements: [Replacement]) -> Bool {
+        let unreplaced = replacements.filter { !replaceAndProve($0.cls, $0.name, $0.block) }
+        if unreplaced.isEmpty { return true }
+        say("cursor off: not replaced: \(unreplaced.map { "\($0.cls).\($0.name)" }.joined(separator: ", "))")
+        return false
+    }
+
+    /// Whether the class has the method with these types, written as `method_getTypeEncoding` does, without offsets.
+    static func hasMethod(_ cls: AnyClass, _ name: String, types: String) -> Bool {
+        guard let method = class_getInstanceMethod(cls, NSSelectorFromString(name)),
+            let encoding = method_getTypeEncoding(method)
+        else { return false }
+        return String(cString: encoding).filter { !$0.isNumber } == types
     }
 
     /// AppKit's own routing, with note taken of an enter event for a window that is not under the pointer.
     private static func makeEnterExitRoute(of manager: AnyClass) -> Any {
-        typealias Fn = @convention(c) (AnyObject, Selector, NSEvent) -> Void
+        typealias Fn = @convention(c) (AnyObject, Selector, NSEvent) -> Bool
         let method = class_getInstanceMethod(manager, routeSelector)!
         let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
-        let block: @convention(block) (AnyObject, NSEvent) -> Void = { router, event in
+        let block: @convention(block) (AnyObject, NSEvent) -> Bool = { router, event in
             MainActor.assumeIsolated {
                 let wasEnteringCoveredWindow = isEnteringCoveredWindow
                 isEnteringCoveredWindow = event.type == .mouseEntered
                     && event.window !== VirtualMouse.topWindow(at: VirtualMouse.location)
                 defer { isEnteringCoveredWindow = wasEnteringCoveredWindow }
-                original(router, routeSelector, event)
+                return original(router, routeSelector, event)
             }
         }
         return block
     }
 
-    /// A framework may bring cursor classes of its own, also one loaded long after the start.
-    static func interceptLoadedSubclasses() {
-        let imageCount = _dyld_image_count()
-        guard isAvailable, imageCount != scannedImageCount else { return }
-        scannedImageCount = imageCount
-        for cls in findClasses(inheritingFrom: NSCursor.self) where cls != NSCursor.self {
-            intercept(subclass: cls)
-        }
-    }
-
-    /// Replaces the request methods that the class has of its own; the others are NSCursor's, replaced already.
-    private static func intercept(subclass cls: AnyClass) {
-        guard interceptedSubclasses.insert(ObjectIdentifier(cls)).inserted else { return }
-        var count: UInt32 = 0
-        guard let list = class_copyMethodList(cls, &count) else { return }
-        defer { free(list) }
-        let own = Set((0..<Int(count)).map { NSStringFromSelector(method_getName(list[$0])) })
-        for (name, block) in [("set", onSet as Any), ("push", onPush as Any), ("pop", onPop as Any)]
-        where own.contains(name) {
-            replace(cls, name, block)
-            say("cursor \(name) of \(NSStringFromClass(cls)) intercepted")
-        }
-    }
-
     // MARK: the pointer
 
     static func pointerMoved() {
-        interceptLoadedSubclasses()
         isHiddenUntilMove = false
     }
 
-    /// What the window says belongs under the pointer is applied only when that answer, or the set of tracking areas
-    /// under the pointer, changes. It is applied before the tracking areas hear of the move, so that whatever the app
-    /// asks for while it handles the move wins.
-    static func applyWindowAnswer(in window: NSWindow?, at screen: NSPoint, areasUnderPointer: Set<String>) {
+    /// The window's answer is applied only when it changes, or when the pointer has left a place where the app asked
+    /// for the cursor it shows. It is applied before the tracking areas hear of the pointer, so that whatever the app
+    /// asks for while it handles them wins.
+    static func applyWindowAnswer(in window: NSWindow?, at screen: NSPoint) {
         guard isAvailable else { return }
         let answer = window.map { askCursor(of: $0, at: screen) } ?? .arrow
-        guard answer !== lastAnswer || areasUnderPointer != lastAreas else { return }
+        guard answer !== lastAnswer || !requestPlaces.isSubset(of: VirtualMouse.placesUnderPointer) else { return }
         lastAnswer = answer
-        lastAreas = areasUnderPointer
+        requestPlaces = []
         show(answer)
     }
 
@@ -179,23 +193,39 @@ enum Cursor {
         return windowAnswer ?? .arrow
     }
 
+    private static func take(_ cursor: NSCursor) {
+        requestPlaces = VirtualMouse.placesUnderPointer
+        show(cursor)
+    }
+
     private static func show(_ cursor: NSCursor) {
         // Asking again for the cursor that is there does not bring back one that is hidden until it changes.
         if cursor !== current { isHiddenUntilChange = false }
-        current = cursor
+        currentLock.withLock { current = cursor }
     }
 
     // MARK: what a picture shows
 
-    /// What a picture shows: nil where no cursor is known, before the first pointer move and where this macOS lacks
-    /// a method; else the cursor, or no cursor at all while it is hidden.
+    /// What a picture shows: nil where no cursor is known, which is before the first pointer move, with the pointer
+    /// outside every window, where this macOS lacks a method and for an image that cannot be drawn; else the cursor,
+    /// or no cursor at all while it is hidden.
     private static var visible: (cursor: NSCursor?, name: String)? {
-        guard isAvailable, VirtualMouse.hasMoved else { return nil }
+        guard isAvailable, VirtualMouse.hasMoved, VirtualMouse.topWindow(at: VirtualMouse.location) != nil else {
+            return nil
+        }
         // While a menu is open, macOS shows the arrow wherever the pointer is.
         if capturedMenu != nil { return (.arrow, "arrow") }
         guard hideCount == 0, !isHiddenUntilChange, !isHiddenUntilMove else { return (nil, "hidden") }
-        let shown = override ?? current
+        let shown = appKitOverride ?? current
+        guard isDrawable(shown.image.size) else { return nil }
         return (shown, name(of: shown))
+    }
+
+    /// Larger than any cursor macOS shows; a size beyond it, or not finite, is not drawn.
+    private static let largestImageSide: CGFloat = 512
+
+    private static func isDrawable(_ size: NSSize) -> Bool {
+        size.width > 0 && size.width <= largestImageSide && size.height > 0 && size.height <= largestImageSide
     }
 
     static var shapeName: String? { visible?.name }
@@ -208,7 +238,10 @@ enum Cursor {
         let size = cursor.image.size
         let origin = NSPoint(
             x: pointer.x - canvas.minX - cursor.hotSpot.x, y: pointer.y - canvas.minY - (size.height - cursor.hotSpot.y))
-        cursor.image.draw(in: NSRect(origin: origin, size: size))
+        // The image draws itself with the app's code.
+        if let failure = caught({ cursor.image.draw(in: NSRect(origin: origin, size: size)) }) {
+            say("cursor not drawn: \(failure)")
+        }
     }
 
     // MARK: names

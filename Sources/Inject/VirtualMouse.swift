@@ -7,9 +7,10 @@ import XCDriverCore
 /// No event goes to the HID system or to the window server.
 @MainActor
 enum VirtualMouse {
-    static var location = NSPoint(x: -30000, y: -30000) { didSet { Pointer.shared.location = location } }  // screen
-    /// The pointer is nowhere, and has no cursor, until it is first moved.
-    static var hasMoved: Bool { location.x > -20000 }
+    /// Where the pointer is until it is first moved: far from every window, and with no cursor.
+    nonisolated static let nowhere = NSPoint(x: -30000, y: -30000)
+    static var location = nowhere { didSet { Pointer.shared.location = location } }  // screen
+    static var hasMoved: Bool { location != nowhere }
     static var eventNumber = 100
     static var installed = false
 
@@ -135,6 +136,12 @@ enum VirtualMouse {
 
     private static func views(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(views) }
 
+    /// The window under the pointer and the tracking areas there.
+    static var placesUnderPointer: Set<String> {
+        guard hasMoved, let window = topWindow(at: location) else { return [] }
+        return Set(inside.map(\.2) + ["window \(window.windowNumber)"])
+    }
+
     /// Held weakly: a new view at the address of one that is gone has not had its areas built.
     private static let updated = NSMapTable<NSView, NSValue>.weakToStrongObjects()
 
@@ -153,10 +160,25 @@ enum VirtualMouse {
         view.updateTrackingAreas()
     }
 
-    /// What the window server does for one step of the pointer: exits from the tracking areas it left, the move
-    /// event, the cursor that belongs there, then enter, cursor update and move, by geometry.
+    /// What the window server does for one step of the pointer.
     static func deliverMove(at screen: NSPoint) {
         Cursor.pointerMoved()
+        deliver(at: screen, isMove: true)
+    }
+
+    /// What changed under a pointer that rests, after a scroll, a new size or a closed window: the exits, the cursor
+    /// and the enters that a real mouse then gets, and no move.
+    static func updateUnderRestingPointer() {
+        // While a menu is open, no window under it hears of the pointer.
+        guard hasMoved, capturedMenu == nil else { return }
+        deliver(at: location, isMove: false)
+        // SwiftUI asks for some of its cursors on the run loop's next turns.
+        Harness.pump(0.1)
+    }
+
+    /// Exits from the tracking areas the pointer is no longer in, the move event, the cursor that belongs there, then
+    /// enter, cursor update and move, by geometry.
+    private static func deliver(at screen: NSPoint, isMove: Bool) {
         swizzleTrackingArea()
         let top = topWindow(at: screen)
         var now: [(NSTrackingArea, NSView, String)] = []
@@ -174,18 +196,22 @@ enum VirtualMouse {
                 }
             }
         }
-        for (area, view, old) in inside where !now.contains(where: { $0.2 == old }) {
+        let before = inside
+        // Before the exits, so that what an exit handler asks for counts as asked over what is under the pointer now.
+        inside = now
+        for (area, view, old) in before where !now.contains(where: { $0.2 == old }) {
             if let window = view.window, area.options.contains(.mouseEnteredAndExited) {
                 send("mouseExited:", to: area, enterExit(.mouseExited, screen, window, area))
             }
         }
-        if let window = top { NSApp.sendEvent(event(.mouseMoved, screen, window)) }
-        Cursor.applyWindowAnswer(in: top, at: screen, areasUnderPointer: Set(now.map(\.2)))
+        if isMove, let window = top { NSApp.sendEvent(event(.mouseMoved, screen, window)) }
+        Cursor.applyWindowAnswer(in: top, at: screen)
         // Before the areas' own handlers, so that SwiftUI's default does not undo what a view inside it asks for.
-        tellHostingView(at: screen)
+        // Also for a resting pointer: SwiftUI learns in no other way that other content is under it.
+        if let window = top { tellHostingView(of: window, at: screen) }
         if let window = top {
             for (area, _, this) in now {
-                let entered = !inside.contains { $0.2 == this }
+                let entered = !before.contains { $0.2 == this }
                 if entered && area.options.contains(.mouseEnteredAndExited) {
                     send("mouseEntered:", to: area, enterExit(.mouseEntered, screen, window, area))
                 }
@@ -193,18 +219,17 @@ enum VirtualMouse {
                 if entered && area.options.contains(.cursorUpdate) {
                     send("cursorUpdate:", to: area, enterExit(.cursorUpdate, screen, window, area))
                 }
-                if area.options.contains(.mouseMoved) {
+                if isMove && area.options.contains(.mouseMoved) {
                     send("mouseMoved:", to: area, event(.mouseMoved, screen, window))
                 }
             }
         }
-        inside = now
     }
 
     /// SwiftUI shows its hover effects, and asks for its cursors, only when the hosting view under the pointer is told
     /// directly: the events made for its tracking area do not reach them.
-    private static func tellHostingView(at point: NSPoint) {
-        guard let window = topWindow(at: point), let root = window.contentView?.superview else { return }
+    private static func tellHostingView(of window: NSWindow, at point: NSPoint) {
+        guard let root = window.contentView?.superview else { return }
         var view = root.hitTest(window.convertPoint(fromScreen: point))
         while let here = view, !String(describing: Swift.type(of: here)).contains("HostingView") { view = here.superview }
         view?.mouseMoved(with: event(.mouseMoved, point, window))
@@ -262,7 +287,7 @@ enum VirtualMouse {
 /// The pointer state as any thread may read it.
 final class Pointer: @unchecked Sendable {
     static let shared = Pointer()
-    var location = NSPoint(x: -30000, y: -30000)
+    var location = VirtualMouse.nowhere
     var buttons = 0
     var modifiers: UInt = 0
 }

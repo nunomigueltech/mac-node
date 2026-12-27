@@ -11,6 +11,8 @@ private let beside = NSPoint(x: 100, y: 100)
 /// The middle of the right half, where the view under test lies.
 private let over = NSPoint(x: 300, y: 100)
 private let targetFrame = NSRect(x: 200, y: 0, width: 200, height: 200)
+/// A window that a popover or a menu brings must be transparent from its creation, so none flashes on the desktop.
+@MainActor private let windowsAreTransparent: Void = makeWindowsTransparent()
 
 /// The harness's pointer and cursor on windows of this process, as a hidden copy has them: transparent, click-through
 /// and never active. XCTest, not Swift Testing: the pointer's glide runs the run loop from the main thread, which
@@ -19,10 +21,11 @@ private let targetFrame = NSRect(x: 200, y: 0, width: 200, height: 200)
 final class CursorTests: XCTestCase {
     override func setUp() async throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
+        _ = windowsAreTransparent
         Cursor.interceptRequests()
         capturedMenu = nil
         // Each test's pointer comes from nowhere, not from across the next test's window.
-        VirtualMouse.location = NSPoint(x: -30000, y: -30000)
+        VirtualMouse.location = VirtualMouse.nowhere
     }
 
     func testThisMacOSHasEveryMethodTheCursorTakes() {
@@ -49,7 +52,7 @@ final class CursorTests: XCTestCase {
         }
     }
 
-    func testDrawsACustomCursorFromItsOwnImageAndHotSpot() throws {
+    func testDrawsACustomCursorFromItsOwnImageAndHotSpotUnlessAskedForAPictureWithoutOne() throws {
         let image = NSImage(size: NSSize(width: 20, height: 20), flipped: true) { rect in
             NSColor.red.setFill()
             rect.fill()
@@ -60,30 +63,11 @@ final class CursorTests: XCTestCase {
             try move(to: over, in: window)
 
             XCTAssertEqual(Cursor.shapeName, "custom")
-            // Below and to the right of the hot spot, and nowhere above or to the left of it.
-            let picture = try XCTUnwrap(drawCursor(over: window))
-            XCTAssertTrue(isRed(picture, at: NSPoint(x: over.x + 10, y: over.y - 10)))
-            XCTAssertFalse(isRed(picture, at: NSPoint(x: over.x - 2, y: over.y + 2)))
-        }
-    }
-
-    func testLeavesTheCursorOutOfAPictureThatIsAskedForWithoutOne() throws {
-        let image = NSImage(size: NSSize(width: 20, height: 20), flipped: true) { rect in
-            NSColor.red.setFill()
-            rect.fill()
-            return true
-        }
-
-        try withWindow(RectView(cursor: NSCursor(image: image, hotSpot: .zero))) { window in
-            try move(to: over, in: window)
-
             for showsCursor in [true, false] {
                 let picture = NSBitmapImageRep(cgImage: try XCTUnwrap(Picture.image(showsCursor: showsCursor)))
-                // The picture has pixels, not points, and counts from its top left corner.
-                let scale = CGFloat(picture.pixelsWide) / window.frame.width
-                let color = picture.colorAt(
-                    x: Int((over.x + 10) * scale), y: picture.pixelsHigh - Int((over.y - 10) * scale))
-                XCTAssertEqual((color?.redComponent ?? 0) > 0.8 && (color?.greenComponent ?? 1) < 0.4, showsCursor)
+                // Below and to the right of the hot spot, and nowhere above or to the left of it.
+                XCTAssertEqual(isRed(picture, at: NSPoint(x: over.x + 10, y: over.y - 10), of: window), showsCursor)
+                XCTAssertFalse(isRed(picture, at: NSPoint(x: over.x - 2, y: over.y + 2), of: window))
             }
         }
     }
@@ -187,8 +171,7 @@ final class CursorTests: XCTestCase {
             defer { popover.close() }
             settle()
             let shown = try XCTUnwrap(content.view.window)
-            shown.alphaValue = 0
-            shown.ignoresMouseEvents = true
+            XCTAssertEqual(shown.alphaValue, 0)
 
             try VirtualMouse.move(to: shown.convertPoint(toScreen: content.view.convert(NSPoint(x: 50, y: 30), to: nil)))
 
@@ -250,15 +233,169 @@ final class CursorTests: XCTestCase {
         }
     }
 
-    func testCatchesASubclassWithRequestMethodsOfItsOwn() throws {
+    func testShowsWhatASubclassOfNSCursorAsksForInItsOwnSet() throws {
         try withWindow(NSView(frame: targetFrame)) { window in
             try move(to: over, in: window)
+            let image = NSImage(size: NSSize(width: 4, height: 4))
 
-            let cursor: NSCursor = OwnSetCursor(image: NSImage(size: NSSize(width: 4, height: 4)), hotSpot: .zero)
-            cursor.set()
+            let delegating: NSCursor = TextBeamOnSetCursor(image: image, hotSpot: .zero)
+            delegating.set()
+            XCTAssertEqual(Cursor.shapeName, "iBeam")
 
-            XCTAssertEqual(Cursor.shapeName, "custom")
+            // One that never reaches NSCursor's `set` asks for nothing.
+            let silent: NSCursor = SilentCursor(image: image, hotSpot: .zero)
+            silent.set()
+            XCTAssertEqual(Cursor.shapeName, "iBeam")
         }
+    }
+
+    func testKeepsAParentsCursorWhileThePointerIsOverAChildThatAsksForNone() throws {
+        let parent = SetOnEnterView()
+        let child = HoverOnlyView(frame: NSRect(x: 50, y: 50, width: 100, height: 100))
+        parent.addSubview(child)
+
+        try withWindow(parent) { window in
+            let parentAlone = NSPoint(x: 220, y: 20)
+            for point in [parentAlone, over, parentAlone] {
+                try move(to: point, in: window)
+                XCTAssertEqual(Cursor.shapeName, "crosshair")
+            }
+
+            try move(to: beside, in: window)
+            XCTAssertEqual(Cursor.shapeName, "arrow")
+        }
+    }
+
+    func testAChildsPoppedCursorGivesBackTheParents() throws {
+        let parent = SetOnEnterView()
+        parent.addSubview(PushView(frame: NSRect(x: 50, y: 50, width: 100, height: 100)))
+
+        try withWindow(parent) { window in
+            let parentAlone = NSPoint(x: 220, y: 20)
+            for (point, name) in [(parentAlone, "crosshair"), (over, "dragCopy"), (parentAlone, "crosshair")] {
+                try move(to: point, in: window)
+                XCTAssertEqual(Cursor.shapeName, name)
+            }
+        }
+    }
+
+    func testAResizableWindowsEdgeCursorGoesWithTheEdge() throws {
+        try withWindow(RectView(cursor: .openHand)) { window in
+            let front = makeWindow(size: size)
+            front.styleMask.insert(.resizable)
+            front.level = .floating
+            front.orderFrontRegardless()
+            defer { front.close() }
+            settle()
+            let edge = NSPoint(x: size.width - 1, y: 100)
+
+            try move(to: edge, in: front)
+            XCTAssertNotEqual(Cursor.shapeName, "arrow")
+            try move(to: beside, in: front)
+            XCTAssertEqual(Cursor.shapeName, "arrow")
+
+            try move(to: edge, in: front)
+            front.close()
+            VirtualMouse.updateUnderRestingPointer()
+            XCTAssertEqual(Cursor.shapeName, "openHand")
+        }
+    }
+
+    func testFollowsContentThatChangesUnderARestingPointer() throws {
+        try withWindow(RectView(cursor: .openHand)) { window in
+            try move(to: over, in: window)
+            let content = try XCTUnwrap(window.contentView)
+
+            content.subviews.forEach { $0.removeFromSuperview() }
+            VirtualMouse.updateUnderRestingPointer()
+            XCTAssertEqual(Cursor.shapeName, "arrow")
+
+            let entered = SetOnEnterView(frame: targetFrame)
+            content.addSubview(entered)
+            VirtualMouse.updateUnderRestingPointer()
+            XCTAssertEqual(Cursor.shapeName, "crosshair")
+
+            entered.removeFromSuperview()
+            VirtualMouse.updateUnderRestingPointer()
+            XCTAssertEqual(Cursor.shapeName, "arrow")
+        }
+    }
+
+    func testFollowsAWindowThatClosesUnderARestingPointer() throws {
+        try withWindow(RectView(cursor: .openHand)) { window in
+            let front = makeWindow(size: size)
+            front.contentView = RectView(cursor: .iBeam)
+            front.level = .floating
+            front.orderFrontRegardless()
+            settle()
+            try move(to: over, in: front)
+            XCTAssertEqual(Cursor.shapeName, "iBeam")
+
+            front.close()
+            VirtualMouse.updateUnderRestingPointer()
+
+            XCTAssertEqual(Cursor.shapeName, "openHand")
+        }
+    }
+
+    func testAResizedWindowLeavesNoStaleCursor() throws {
+        let target = RectView(cursor: .openHand)
+
+        try withWindow(target) { window in
+            try move(to: over, in: window)
+
+            target.frame = NSRect(x: 350, y: 0, width: 50, height: 200)
+            VirtualMouse.updateUnderRestingPointer()
+
+            XCTAssertEqual(Cursor.shapeName, "arrow")
+        }
+    }
+
+    func testNamesNoCursorWithThePointerOutsideEveryWindow() throws {
+        try withWindow(RectView(cursor: .iBeam)) { window in
+            try move(to: NSPoint(x: size.width + 50, y: 100), in: window)
+
+            XCTAssertNil(Cursor.shapeName)
+        }
+    }
+
+    func testNamesNoCursorWhoseImageIsTooLargeToDraw() throws {
+        let huge = NSCursor(image: NSImage(size: NSSize(width: 100_000, height: 100_000)), hotSpot: .zero)
+
+        try withWindow(NSView(frame: targetFrame)) { window in
+            try move(to: over, in: window)
+            huge.set()
+
+            XCTAssertNil(Cursor.shapeName)
+        }
+    }
+
+    func testTakesRequestsMadeOffTheMainThread() throws {
+        try withWindow(NSView(frame: targetFrame)) { window in
+            try move(to: over, in: window)
+            let asked = expectation(description: "asked")
+
+            DispatchQueue.global().async {
+                NSCursor.crosshair.push()
+                NSCursor.iBeam.set()
+                _ = NSCursor.current
+                NSCursor.hide()
+                NSCursor.unhide()
+                asked.fulfill()
+            }
+            wait(for: [asked], timeout: 5)
+            settle()
+
+            XCTAssertEqual(Cursor.shapeName, "iBeam")
+            XCTAssertEqual(NSCursor.current, .iBeam)
+            NSCursor.pop()
+        }
+    }
+
+    func testTakesAMethodWithOtherTypesForAMissingOne() {
+        XCTAssertTrue(Cursor.hasMethod(NSWindow.self, "_shouldShowCursorRects", types: "B@:"))
+        XCTAssertFalse(Cursor.hasMethod(NSWindow.self, "_shouldShowCursorRects", types: "v@:"))
+        XCTAssertFalse(Cursor.hasMethod(NSWindow.self, "_noSuchMethod", types: "B@:"))
     }
 
     // MARK: windows and pointer
@@ -320,24 +457,11 @@ final class CursorTests: XCTestCase {
         return (NSCursor.self as AnyObject).perform(NSSelectorFromString(selector))?.takeUnretainedValue() as? NSCursor
     }
 
-    private func drawCursor(over window: NSWindow) -> NSBitmapImageRep? {
-        let frame = window.frame
-        guard let picture = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: Int(frame.width), pixelsHigh: Int(frame.height), bitsPerSample: 8,
-            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0,
-            bitsPerPixel: 0)
-        else { return nil }
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: picture)
-        Cursor.draw(on: frame)
-        NSGraphicsContext.restoreGraphicsState()
-        return picture
-    }
-
-    /// `point` is in the window, from its bottom left corner.
-    private func isRed(_ picture: NSBitmapImageRep, at point: NSPoint) -> Bool {
-        let color = picture.colorAt(x: Int(point.x), y: picture.pixelsHigh - Int(point.y))
-        return (color?.alphaComponent ?? 0) > 0.5 && (color?.redComponent ?? 0) > 0.5
+    /// `point` is in the window, from its bottom left corner; the picture has pixels and counts from the top.
+    private func isRed(_ picture: NSBitmapImageRep, at point: NSPoint, of window: NSWindow) -> Bool {
+        let scale = CGFloat(picture.pixelsWide) / window.frame.width
+        let color = picture.colorAt(x: Int(point.x * scale), y: picture.pixelsHigh - Int(point.y * scale))
+        return (color?.redComponent ?? 0) > 0.8 && (color?.greenComponent ?? 1) < 0.4
     }
 }
 
@@ -385,6 +509,21 @@ private final class PushView: TrackingView {
     override func mouseExited(with event: NSEvent) { NSCursor.pop() }
 }
 
-private final class OwnSetCursor: NSCursor {
+private final class SetOnEnterView: TrackingView {
+    override var options: NSTrackingArea.Options { [.mouseEnteredAndExited] }
+    override func mouseEntered(with event: NSEvent) { NSCursor.crosshair.set() }
+}
+
+private final class HoverOnlyView: TrackingView {
+    override var options: NSTrackingArea.Options { [.mouseEnteredAndExited] }
+    override func mouseEntered(with event: NSEvent) {}
+    override func mouseExited(with event: NSEvent) {}
+}
+
+private final class TextBeamOnSetCursor: NSCursor {
+    override func set() { NSCursor.iBeam.set() }
+}
+
+private final class SilentCursor: NSCursor {
     override func set() {}
 }

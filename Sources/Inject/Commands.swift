@@ -130,6 +130,7 @@ enum Commands {
                 }
                 switch action {
                 case .capture:
+                    VirtualMouse.updateUnderRestingPointer()
                     guard let png = Picture.png() else { throw MacUIError.invalidInput(DriverWire.noWindowMessage) }
                     var response = DriverResponse(
                         id: request.id, window: canvasFrame, pngBase64: png.base64EncodedString())
