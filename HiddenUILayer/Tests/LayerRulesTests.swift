@@ -57,6 +57,8 @@ struct LayerRulesTests {
     @Test func asksTheEngineForTheAuditTypesTheTestNames() {
         #expect(XCUIAccessibilityAuditType([.contrast, .hitRegion]).engineNames == ["testTypeContrast", "testTypeHitRegion"])
         #expect(XCUIAccessibilityAuditType.all.engineNames.count == 6)
+        // macOS has no audit of it, so the copy refuses it instead of auditing the rest alone.
+        #expect(XCUIAccessibilityAuditType([.contrast, .dynamicType]).engineNames == ["testTypeContrast", "testTypeDynamicType"])
         #expect(XCUIAccessibilityAuditType(engineName: "testTypeAction") == .action)
         #expect(XCUIAccessibilityAuditType(engineName: "testTypeFuture") == [])
     }
