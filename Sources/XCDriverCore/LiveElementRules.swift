@@ -26,3 +26,20 @@ extension AccessibilityNode {
         return right - left < frame.width * Self.filledShare
     }
 }
+
+extension Frame {
+    /// Where the segment at `index` of `count` equal ones is drawn inside this frame of their group.
+    public func equalShare(at index: Int, of count: Int) -> Frame {
+        let share = width / Double(count)
+        return Frame(x: x + share * Double(index), y: y, width: share, height: height)
+    }
+
+    /// `point`, moved out to each edge that it is at most `distance` inside of.
+    public func pullingToEdges(_ point: Point, within distance: Double) -> Point {
+        func pull(_ value: Double, from start: Double, to end: Double) -> Double {
+            if value >= end - distance { return end }
+            return value <= start + distance ? start : value
+        }
+        return Point(x: pull(point.x, from: x, to: x + width), y: pull(point.y, from: y, to: y + height))
+    }
+}

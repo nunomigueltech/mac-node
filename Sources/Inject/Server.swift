@@ -21,6 +21,7 @@ enum Harness {
 
 @MainActor
 func flushViews() {
+    updateFullScreenTitleBars()
     for window in NSApp.windows where window.isVisible {
         window.contentView?.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
@@ -148,7 +149,11 @@ final class Server {
         return event.flatMap(NSEvent.init(cgEvent:))
     }
 
-    func refresh(_ menu: NSMenu) { menu.delegate?.menuNeedsUpdate?(menu); menu.update() }
+    func refresh(_ menu: NSMenu) {
+        menu.delegate?.menuNeedsUpdate?(menu)
+        menu.update()
+        addOnScreenMenuItems(to: menu)
+    }
 
     /// XCUITest scrolls an element into view before it clicks it.
     func reveal(_ object: NSObject, in window: NSWindow) {

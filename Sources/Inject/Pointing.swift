@@ -4,13 +4,18 @@ import XCDriverCore
 
 /// Clicks with another button or twice, the resting pointer, and the lists of menus.
 extension Commands {
-    static func click(_ target: DragEndpoint, button: MouseButton, count: Int, modifiers: [Modifier]) throws {
+    static func click(
+        _ target: DragEndpoint, button: MouseButton, count: Int, modifiers: [Modifier],
+        _ done: @escaping (Error?) -> Void
+    ) throws {
         // Held until the reply: the app reads them when it takes the events from its queue.
         VirtualMouse.modifiers = flags(of: modifiers)
         switch target {
-        case .elementIdentifier(let identifier): try press(.identifier(identifier), button: button, count: count)
-        case .elementLabel(let label): try press(.label(label), button: button, count: count)
-        case .windowPoint(let point): try press(at: screenPoint(of: point), button: button, count: count)
+        case .elementIdentifier(let identifier): try press(.identifier(identifier), button: button, count: count, done)
+        case .elementLabel(let label): try press(.label(label), button: button, count: count, done)
+        case .windowPoint(let point):
+            try press(at: screenPoint(of: point), button: button, count: count)
+            done(nil)
         }
     }
 
@@ -21,14 +26,14 @@ extension Commands {
         case .elementLabel(let label): point = try hoverPoint(.label(label))
         case .windowPoint(let windowPoint): point = screenPoint(of: windowPoint)
         }
-        VirtualMouse.move(to: point)
+        try VirtualMouse.move(to: point)
         lastPoint = point
         tellHostingView(at: point)
     }
 
     static func hoverPoint(_ query: ElementQuery, reveals: Bool = true) throws -> NSPoint {
-        let (element, _, isStandIn) = try findElement(query)
-        if isStandIn { throw makeStandInError(query) }
+        let (element, _, standIn) = try findElement(query)
+        if standIn != nil { throw makeStandInError(query) }
         return try centre(of: element, standInFrame: nil, query, reveals: reveals)
     }
 
@@ -52,7 +57,7 @@ extension Commands {
             let view = root.hitTest(window.convertPoint(fromScreen: point))
         else { throw MacUIError.invalidInput("No window at that point") }
         capturedMenu = nil
-        VirtualMouse.move(to: point)
+        try VirtualMouse.move(to: point)
         lastPoint = point
         let scrollViews = sequence(first: view, next: \.superview).compactMap { $0 as? NSScrollView }
         flushViews()

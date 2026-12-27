@@ -6,6 +6,8 @@ import XCDriverCore
 /// `AccessibilityNode.flattened()`, so a match in the tree leads back to what to press.
 @MainActor
 struct Elements {
+    typealias StandInPlace = (index: Int, count: Int, ownFrame: Frame)
+
     struct Element {
         let object: NSObject
         let window: NSWindow?
@@ -13,8 +15,9 @@ struct Elements {
 
     var roots: [AccessibilityNode] = []
     var elements: [Element] = []
-    /// Segments whose own frame is false (see `hasStandInSegments`); the tree gives them their group's.
-    var standInSegments = Set<ObjectIdentifier>()
+    /// Segments whose own frame is false (see `hasStandInSegments`), with their place in their group and that frame;
+    /// the tree gives them the group's frame.
+    var standInSegments: [ObjectIdentifier: StandInPlace] = [:]
 
     static func read() -> Elements {
         flushViews()
@@ -45,15 +48,20 @@ struct Elements {
             let object = element.object
             let isFocused = object === focused || (object as? NSCell)?.controlView.map { $0 === focused } == true
                 || server.flag("isAccessibilityFocused", object, default: false)
-            let role = server.string("accessibilityRole", object)
-            let isChosenTab = role == "AXRadioButton" && server.string("accessibilityValue", object) == "1"
             return NodeFacts(
-                selected: isChosenTab || (object as? NSTableRowView)?.isSelected == true
-                    || server.flag("isAccessibilitySelected", object, default: false),
+                selected: Self.isSelected(object),
                 focused: isFocused, title: server.string("accessibilityTitle", object),
                 placeholder: server.string("accessibilityPlaceholderValue", object),
                 hittable: isHittable(element))
         }
+    }
+
+    static func isSelected(_ object: NSObject) -> Bool {
+        let server = Server.shared
+        let isChosenTab = server.string("accessibilityRole", object) == "AXRadioButton"
+            && server.string("accessibilityValue", object) == "1"
+        return isChosenTab || (object as? NSTableRowView)?.isSelected == true
+            || server.flag("isAccessibilitySelected", object, default: false)
     }
 
     /// Whether a click at the element's centre would reach it: its window is the front one there, every container
@@ -66,7 +74,9 @@ struct Elements {
         guard frame.width > 0, frame.height > 0, VirtualMouse.topWindow(at: centre) === window else { return false }
         let containers = Self.ancestors(of: element.object)
         // A point outside a container is scrolled or cut out of it.
-        let isCutOff = containers.contains { container in
+        // A popover's accessibility parents go on into the window behind it, which does not cut it off.
+        let popover = containers.firstIndex { Server.shared.string("accessibilityRole", $0) == "AXPopover" }
+        let isCutOff = containers.prefix(through: popover ?? containers.count - 1).contains { container in
             let frame = Server.shared.frame(of: container)
             return !frame.isEmpty && !frame.contains(centre)
         }
@@ -111,7 +121,7 @@ struct Elements {
         private static let maximumDepth = 60
 
         var elements: [Element] = []
-        var standInSegments = Set<ObjectIdentifier>()
+        var standInSegments: [ObjectIdentifier: StandInPlace] = [:]
         private var seen = Set<ObjectIdentifier>()
 
         /// The window with its sheets and popovers as its last children.
@@ -138,10 +148,22 @@ struct Elements {
                     table.rowView(atRow: $0, makeIfNecessary: true)
                 }
             }
-            node.children = children.compactMap { $0 as? NSObject }.compactMap { read($0, in: window, depth: depth + 1) }
+            // Where each child's elements end, so that the elements of one segment can be told from the next's.
+            var ends = [firstDescendant]
+            node.children = []
+            for case let child as NSObject in children {
+                guard let childNode = read(child, in: window, depth: depth + 1) else { continue }
+                node.children.append(childNode)
+                ends.append(elements.count)
+            }
             if node.hasStandInSegments {
-                for index in node.children.indices { node.children[index].frame = node.frame }
-                standInSegments.formUnion(elements[firstDescendant...].map { ObjectIdentifier($0.object) })
+                for index in node.children.indices {
+                    let ownFrame = node.children[index].frame
+                    node.children[index].frame = node.frame
+                    for element in elements[ends[index]..<ends[index + 1]] {
+                        standInSegments[ObjectIdentifier(element.object)] = (index, node.children.count, ownFrame)
+                    }
+                }
             }
             return node
         }
