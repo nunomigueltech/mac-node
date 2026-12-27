@@ -168,7 +168,8 @@ enum VirtualMouse {
     }
 
     /// What changed under a pointer that rests, after a scroll, a new size or a closed window: the exits, the cursor
-    /// and the enters that a real mouse then gets, and no move while the same window lies under it.
+    /// and the enters that a real mouse then gets, and no move while the same window lies under it. SwiftUI asks for
+    /// some of its cursors on the run loop's next turns, which the caller gives it.
     static func updateUnderRestingPointer() {
         // While a menu is open, no window under it hears of the pointer.
         guard hasMoved, capturedMenu == nil else { return }
@@ -183,8 +184,6 @@ enum VirtualMouse {
                 deliver(at: place, isMove: true)
             }
         }
-        // SwiftUI asks for some of its cursors on the run loop's next turns.
-        Harness.pump(0.1)
     }
 
     /// Exits from the tracking areas the pointer is no longer in, the move event, the cursor that belongs there, then

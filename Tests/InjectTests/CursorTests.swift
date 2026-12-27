@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import WebKit
+import XCDriverCore
 import XCTest
 
 @testable import Inject
@@ -136,6 +137,61 @@ final class CursorTests: XCTestCase {
 
             try move(to: beside, in: window)
             XCTAssertEqual(Cursor.shapeName, "arrow")
+        }
+    }
+
+    func testACursorPoppedOverAnotherViewGivesWayToThatViewsOwn() throws {
+        let view = host(HStack(spacing: 0) {
+            Color.green.onHover { inside in
+                if inside { NSCursor.crosshair.push() } else { NSCursor.pop() }
+            }
+            CursorRect(cursor: .openHand)
+        })
+
+        try withWindow(view) { window in
+            try move(to: NSPoint(x: 250, y: 100), in: window)
+            XCTAssertEqual(Cursor.shapeName, "crosshair")
+
+            try move(to: NSPoint(x: 350, y: 100), in: window)
+            XCTAssertEqual(Cursor.shapeName, "openHand")
+        }
+    }
+
+    func testKeepsWhatTheAppSetOverAViewThatMakesItsCursorAnewEachTime() throws {
+        try withWindow(NewCursorView()) { window in
+            try move(to: over, in: window)
+            NSCursor.crosshair.set()
+
+            updateUnderRestingPointer()
+            try move(to: NSPoint(x: over.x + 1, y: over.y), in: window)
+
+            XCTAssertEqual(Cursor.shapeName, "crosshair")
+        }
+    }
+
+    func testACaptureAnswersWithTheDialogThatItsPointerUpdateOpens() throws {
+        // At once, and on the run loop's next turn.
+        for isDeferred in [false, true] {
+            let dialog = makeWindow(size: NSSize(width: 100, height: 60))
+            dialog.contentView = RedView()
+            dialog.level = .modalPanel
+            let opener = DialogOnEnterView(dialog: dialog, isDeferred: isDeferred)
+
+            try withWindow(NSView(frame: targetFrame)) { window in
+                try move(to: over, in: window)
+                let content = try XCTUnwrap(window.contentView)
+                opener.frame = targetFrame
+                content.addSubview(opener)
+                settle()
+
+                let reply = try captureReply(whileAtMost: 3)
+
+                XCTAssertTrue(reply.wasSentWithDialogOpen, "isDeferred: \(isDeferred)")
+                let png = try XCTUnwrap(reply.response?.pngBase64.flatMap { Data(base64Encoded: $0) })
+                let picture = try XCTUnwrap(NSBitmapImageRep(data: png))
+                XCTAssertTrue(holdsRed(picture), "isDeferred: \(isDeferred)")
+            }
+            dialog.close()
         }
     }
 
@@ -296,7 +352,7 @@ final class CursorTests: XCTestCase {
 
             try move(to: edge, in: front)
             front.close()
-            VirtualMouse.updateUnderRestingPointer()
+            updateUnderRestingPointer()
             XCTAssertEqual(Cursor.shapeName, "openHand")
         }
     }
@@ -307,16 +363,16 @@ final class CursorTests: XCTestCase {
             let content = try XCTUnwrap(window.contentView)
 
             content.subviews.forEach { $0.removeFromSuperview() }
-            VirtualMouse.updateUnderRestingPointer()
+            updateUnderRestingPointer()
             XCTAssertEqual(Cursor.shapeName, "arrow")
 
             let entered = SetOnEnterView(frame: targetFrame)
             content.addSubview(entered)
-            VirtualMouse.updateUnderRestingPointer()
+            updateUnderRestingPointer()
             XCTAssertEqual(Cursor.shapeName, "crosshair")
 
             entered.removeFromSuperview()
-            VirtualMouse.updateUnderRestingPointer()
+            updateUnderRestingPointer()
             XCTAssertEqual(Cursor.shapeName, "arrow")
         }
     }
@@ -332,7 +388,7 @@ final class CursorTests: XCTestCase {
             XCTAssertEqual(Cursor.shapeName, "iBeam")
 
             front.close()
-            VirtualMouse.updateUnderRestingPointer()
+            updateUnderRestingPointer()
 
             XCTAssertEqual(Cursor.shapeName, "openHand")
         }
@@ -348,7 +404,7 @@ final class CursorTests: XCTestCase {
             XCTAssertEqual(Cursor.shapeName, "arrow")
 
             front.close()
-            VirtualMouse.updateUnderRestingPointer()
+            updateUnderRestingPointer()
 
             XCTAssertEqual(Cursor.shapeName, "pointingHand")
         }
@@ -361,7 +417,7 @@ final class CursorTests: XCTestCase {
             try move(to: over, in: window)
 
             target.frame = NSRect(x: 350, y: 0, width: 50, height: 200)
-            VirtualMouse.updateUnderRestingPointer()
+            updateUnderRestingPointer()
 
             XCTAssertEqual(Cursor.shapeName, "arrow")
         }
@@ -414,6 +470,55 @@ final class CursorTests: XCTestCase {
         XCTAssertFalse(Cursor.hasMethod(NSWindow.self, "_noSuchMethod", types: "B@:"))
     }
 
+    // MARK: capture
+
+    /// The reply to a capture request, and whether it came while a dialog's loop still ran. A dialog is ended after
+    /// `seconds` either way, so that a capture held behind it fails the test and does not hang it.
+    private func captureReply(
+        whileAtMost seconds: TimeInterval
+    ) throws -> (response: DriverResponse?, wasSentWithDialogOpen: Bool) {
+        let pipe = Pipe()
+        let standardReply = replyFD
+        replyFD = pipe.fileHandleForWriting.fileDescriptor
+        defer { replyFD = standardReply }
+        var line = Data()
+        pipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            DispatchQueue.main.async { line.append(data) }
+        }
+        defer { pipe.fileHandleForReading.readabilityHandler = nil }
+        var isAnswered = false, wasSentWithDialogOpen = false
+        let end = Timer(timeInterval: seconds, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                if NSApp.modalWindow != nil { NSApp.abortModal() }
+            }
+        }
+        RunLoop.main.add(end, forMode: .common)
+        defer { end.invalidate() }
+        let request = LiveRequest(id: "1", command: .macui(arguments: [
+            "capture", "--pid", "2", "--bundle-id", "test", "--app-path", "/tmp/Test.app", "--output", "/tmp/screen.png",
+        ]))
+
+        Commands.run(String(decoding: try DriverJSON.encode(request), as: UTF8.self)) {
+            isAnswered = true
+            wasSentWithDialogOpen = NSApp.modalWindow != nil
+            if wasSentWithDialogOpen { NSApp.abortModal() }
+        }
+        let deadline = Date(timeIntervalSinceNow: seconds + 1)
+        while (!isAnswered || line.last != 10) && Date() < deadline { settle() }
+
+        return (try? DriverJSON.decodeResponse(from: line), wasSentWithDialogOpen)
+    }
+
+    private func holdsRed(_ picture: NSBitmapImageRep) -> Bool {
+        (0..<picture.pixelsWide).contains { x in
+            (0..<picture.pixelsHigh).contains { y in
+                let color = picture.colorAt(x: x, y: y)
+                return (color?.redComponent ?? 0) > 0.8 && (color?.greenComponent ?? 1) < 0.4
+            }
+        }
+    }
+
     // MARK: windows and pointer
 
     private func makeWindow(size: NSSize) -> NSWindow {
@@ -455,6 +560,12 @@ final class CursorTests: XCTestCase {
 
     private func move(to point: NSPoint, in window: NSWindow) throws {
         try VirtualMouse.move(to: window.convertPoint(toScreen: point))
+    }
+
+    /// As a capture does: the run loop's next turns are for what SwiftUI then asks.
+    private func updateUnderRestingPointer() {
+        VirtualMouse.updateUnderRestingPointer()
+        Harness.pump(0.1)
     }
 
     /// Time for layout, and for the run loop to do what the views asked of it.
@@ -542,4 +653,47 @@ private final class TextBeamOnSetCursor: NSCursor {
 
 private final class SilentCursor: NSCursor {
     override func set() {}
+}
+
+private struct CursorRect: NSViewRepresentable {
+    let cursor: NSCursor
+    func makeNSView(context: Context) -> RectView { RectView(cursor: cursor) }
+    func updateNSView(_ view: RectView, context: Context) {}
+}
+
+private final class NewCursorView: NSView {
+    override func resetCursorRects() {
+        let image = NSImage(size: NSSize(width: 8, height: 8), flipped: true) { rect in
+            NSColor.blue.setFill()
+            rect.fill()
+            return true
+        }
+        addCursorRect(bounds, cursor: NSCursor(image: image, hotSpot: .zero))
+    }
+}
+
+private final class RedView: NSView {
+    override func draw(_ rect: NSRect) {
+        NSColor.red.setFill()
+        bounds.fill()
+    }
+}
+
+private final class DialogOnEnterView: TrackingView {
+    private let dialog: NSWindow
+    private let isDeferred: Bool
+
+    init(dialog: NSWindow, isDeferred: Bool) {
+        self.dialog = dialog
+        self.isDeferred = isDeferred
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override var options: NSTrackingArea.Options { [.mouseEnteredAndExited] }
+
+    override func mouseEntered(with event: NSEvent) {
+        let open = { [dialog] in _ = NSApp.runModal(for: dialog) }
+        if isDeferred { DispatchQueue.main.async { MainActor.assumeIsolated { open() } } } else { open() }
+    }
 }

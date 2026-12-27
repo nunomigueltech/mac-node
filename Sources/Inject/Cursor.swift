@@ -21,8 +21,15 @@ enum Cursor {
     /// Written on the main thread alone, and read under `currentLock`, as `NSCursor.current` is on any thread.
     private nonisolated(unsafe) static var current = NSCursor.arrow
     private nonisolated static let currentLock = NSLock()
+    /// What a push covered: the window's own answer, which its pop goes back to and may have changed by then, or a
+    /// cursor the app had asked for.
+    private enum CoveredCursor {
+        case windowAnswer
+        case request(NSCursor)
+    }
+
     /// What each push covered, and nil for a push that was not shown, so that its pop changes nothing.
-    private static var stack: [NSCursor?] = []
+    private static var stack: [CoveredCursor?] = []
     /// AppKit's own cursor over the app's, as at the edge of a window that can be resized.
     private static var appKitOverride: NSCursor?
     private static var hideCount = 0
@@ -57,14 +64,21 @@ enum Cursor {
     private static let onPush: @convention(block) (NSCursor) -> Void = { cursor in
         onMain {
             if isAskingWindow { windowAnswer = cursor; return }
-            stack.append(isEnteringCoveredWindow ? nil : current)
+            let covered: CoveredCursor = requestPlaces.isEmpty ? .windowAnswer : .request(current)
+            stack.append(isEnteringCoveredWindow ? nil : covered)
             if !isEnteringCoveredWindow { take(cursor) }
         }
     }
     private static let onPop: @convention(block) (AnyObject) -> Void = { _ in
         onMain {
-            guard !isAskingWindow, let covered = stack.popLast(), let previous = covered else { return }
-            take(previous)
+            guard !isAskingWindow, let entry = stack.popLast(), let covered = entry else { return }
+            switch covered {
+            case .windowAnswer:
+                requestPlaces = []
+                show(lastAnswer ?? .arrow)
+            case .request(let cursor):
+                take(cursor)
+            }
         }
     }
 
@@ -176,7 +190,8 @@ enum Cursor {
     static func applyWindowAnswer(in window: NSWindow?, at screen: NSPoint) {
         guard isAvailable else { return }
         let answer = window.map { askCursor(of: $0, at: screen) } ?? .arrow
-        guard answer !== lastAnswer || !requestPlaces.isSubset(of: VirtualMouse.placesUnderPointer) else { return }
+        let isUnchanged = lastAnswer.map { looksSame(answer, $0) } ?? false
+        guard !isUnchanged || !requestPlaces.isSubset(of: VirtualMouse.placesUnderPointer) else { return }
         lastAnswer = answer
         requestPlaces = []
         show(answer)
@@ -191,6 +206,14 @@ enum Cursor {
         unsafeBitCast(window.method(for: resolveSelector), to: Fn.self)(
             window, resolveSelector, window.convertPoint(fromScreen: screen))
         return windowAnswer ?? .arrow
+    }
+
+    /// A view may make a new cursor each time it is asked: the same image and hot spot are then the same answer.
+    private static func looksSame(_ cursor: NSCursor, _ other: NSCursor) -> Bool {
+        if cursor === other { return true }
+        let size = cursor.image.size
+        guard cursor.hotSpot == other.hotSpot, size == other.image.size, isDrawable(size) else { return false }
+        return cursor.image === other.image || cursor.image.tiffRepresentation == other.image.tiffRepresentation
     }
 
     private static func take(_ cursor: NSCursor) {
