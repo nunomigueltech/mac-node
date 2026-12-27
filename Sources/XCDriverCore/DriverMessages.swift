@@ -47,6 +47,9 @@ public struct ElementReference: Equatable, Codable, Sendable {
     public var identifier: String?
     public var label: String?
 
+    /// How a click on an element is refused when the element is not where the tree showed it.
+    public static let movedMessage = "The element moved or left since the tree was read"
+
     public init(index: Int, node: AccessibilityNode) {
         self.index = index
         frame = node.frame
@@ -190,6 +193,8 @@ public struct DriverResponse: Equatable, Codable, Sendable {
     public var facts: [NodeFacts]?
     /// What `audit` found; only a live session's copy sends it.
     public var findings: [AuditFinding]?
+    /// What `audit` could not check, in words.
+    public var skipped: [String]?
 
     public init(
         id: String, exitCode: Int32 = 0, message: String? = nil, window: Frame? = nil,

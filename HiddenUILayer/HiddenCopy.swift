@@ -162,6 +162,7 @@ final class HiddenCopy {
                 XCTFail(response.message ?? "The accessibility audit gave no result (exit \(response.exitCode))", file: file, line: line)
                 return nil
             }
+            for part in response.skipped ?? [] { print("The accessibility audit did not check \(part)") }
             return findings
         } catch {
             fail(with: error, file: file, line: line)
@@ -274,29 +275,44 @@ final class HiddenCopy {
         actOnControl(.click(at: .windowPoint(point: point), button: .left, count: 1, modifiers: []), file: file, line: line)
     }
 
-    func click(_ node: HiddenElementNode, button: MouseButton = .left, file: StaticString, line: UInt) {
+    /// True, with nothing clicked and no failure, when `mayHaveMoved` and the element is no longer where the tree
+    /// showed it: the caller looks it up again.
+    @discardableResult
+    func click(
+        _ node: HiddenElementNode, button: MouseButton = .left, file: StaticString, line: UInt, mayHaveMoved: Bool = false
+    ) -> Bool {
         if node.type == .menuBarItem {
             // The real pointer travels to the menu bar, and the app sees it cross its window on the way.
             hover(Self.menuBarPoint, file: file, line: line)
             openBarMenu = node.title
-            return
+            return false
         }
         // A menu bar submenu's items are in the tree already; choosing one of them is the next click. In an open menu
         // the click reaches the copy, which opens the submenu.
-        if node.type == .menuItem, !node.children.isEmpty, node.reference == nil { return }
+        if node.type == .menuItem, !node.children.isEmpty, node.reference == nil { return false }
         if !node.menuPath.isEmpty {
             openBarMenu = nil
             let choice = macui("menu", node.menuPath.flatMap { ["--item", $0] })
-            if Self.isQuitItem(node.menuPath) { return quit(choice, file: file, line: line) }
-            return act(choice, file: file, line: line)
+            if Self.isQuitItem(node.menuPath) { quit(choice, file: file, line: line) }
+            else { act(choice, file: file, line: line) }
+            return false
         }
-        guard let element = node.reference else { return XCTFail("Cannot click \(node.description)", file: file, line: line) }
+        guard let element = node.reference else {
+            XCTFail("Cannot click \(node.description)", file: file, line: line)
+            return false
+        }
         openBarMenu = nil
         if node.type != .menuItem { menuOpener = node }
         let click = DriverCommand.clickElement(element: element, button: button)
-        if isQuitAwaitingAnswer { return actOnControl(click, file: file, line: line) }
-        guard let response = send(click, file: file, line: line) else { return }
-        if response.exitCode != 0 { XCTFail("click \(node.description): \(response.message ?? "")", file: file, line: line) }
+        if isQuitAwaitingAnswer {
+            actOnControl(click, file: file, line: line)
+            return false
+        }
+        guard let response = send(click, file: file, line: line) else { return false }
+        if response.exitCode == 0 { return false }
+        if mayHaveMoved, response.message == ElementReference.movedMessage { return true }
+        XCTFail("click \(node.description): \(response.message ?? "")", file: file, line: line)
+        return false
     }
 
     func scroll(_ node: HiddenElementNode, deltaX: CGFloat, deltaY: CGFloat, file: StaticString, line: UInt) {
@@ -350,25 +366,36 @@ final class HiddenCopy {
     }
 
     /// The copy cannot read the files that a test writes, and no panel grants it one. So when a test types the path of
-    /// a file or folder in its own temporary folder, the copy gets the bytes first, for its open panel to find.
+    /// a file or folder that it made in its temporary folder, the copy gets the bytes first, for its open panel to find.
     private func provideFiles(namedBy path: String, file: StaticString, line: UInt) {
-        let temporary = FileManager.default.temporaryDirectory
-        guard path.hasPrefix("/"), PanelFiles.isInside(URL(filePath: path), folders: [temporary]),
-            FileManager.default.fileExists(atPath: path)
-        else { return }
-        let inside = FileManager.default.enumerator(atPath: path)?.compactMap { $0 as? String }.map { "\(path)/\($0)" }
-        let files = (inside ?? []).isEmpty ? [path] : inside!
+        guard path.hasPrefix("/"), isMadeByThisTest(URL(filePath: path)) else { return }
         var total = 0
-        for source in files {
+        let inside = FileManager.default.enumerator(atPath: path)?.compactMap { $0 as? String }.map { "\(path)/\($0)" }
+        for source in [path] + (inside ?? []) {
             let attributes = try? FileManager.default.attributesOfItem(atPath: source)
+            var bytes: Data?
             // A link is left out: it may lead out of the test's folder.
-            guard attributes?[.type] as? FileAttributeType == .typeRegular else { continue }
-            total += attributes?[.size] as? Int ?? 0
-            guard total <= Self.providedBytesLimit, let bytes = FileManager.default.contents(atPath: source) else {
-                return XCTFail("Cannot give the copy the files of \(path): \(source)", file: file, line: line)
+            switch attributes?[.type] as? FileAttributeType {
+            case .typeDirectory?: bytes = nil
+            case .typeRegular?:
+                total += attributes?[.size] as? Int ?? 0
+                guard total <= Self.providedBytesLimit, let contents = FileManager.default.contents(atPath: source) else {
+                    return XCTFail("Cannot give the copy the files of \(path): \(source)", file: file, line: line)
+                }
+                bytes = contents
+            default: continue
             }
-            act(.provideFile(path: source), text: bytes.base64EncodedString(), file: file, line: line)
+            act(.provideFile(path: source), text: bytes?.base64EncodedString(), file: file, line: line)
         }
+    }
+
+    /// The temporary folder is the user's, shared with everything else it runs, mac-node's own jobs among it.
+    private func isMadeByThisTest(_ url: URL) -> Bool {
+        let temporary = FileManager.default.temporaryDirectory
+        guard let name = PanelFiles.findEntryName(of: url, in: temporary) else { return false }
+        let attributes = try? FileManager.default.attributesOfItem(atPath: temporary.appending(path: name).path)
+        guard let created = attributes?[.creationDate] as? Date else { return false }
+        return PanelFiles.isOwnTemporaryEntry(named: name, created: created, testStart: HiddenTestRun.testStart)
     }
 
     func key(_ character: String, _ modifiers: XCUIElement.KeyModifierFlags, file: StaticString, line: UInt) {

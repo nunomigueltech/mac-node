@@ -28,6 +28,9 @@ enum Commands {
             var response = response
             // At the start no request has asked the app anything, so a dialog blocked until then fails nothing.
             if request.command == .hello { blockedDialogs = [] }
+            if response.exitCode == 0, !unreportedFailures.isEmpty {
+                response = DriverResponse(id: request.id, error: MacUIError.invalidInput(unreportedFailures.removeFirst()))
+            }
             // A dialog stays unreported until an answer that succeeded otherwise can name it.
             if response.exitCode == 0, let title = blockedDialogs.first {
                 blockedDialogs = []
@@ -82,7 +85,8 @@ enum Commands {
                 try hover(target)
                 answerWhenQuiet(ok)
             case .provideFile(let path):
-                guard let bytes = request.text.flatMap({ Data(base64Encoded: $0) }) else {
+                let bytes = request.text.flatMap { Data(base64Encoded: $0) }
+                guard bytes != nil || request.text == nil else {
                     throw MacUIError.invalidInput("No bytes for \(path.debugDescription)")
                 }
                 try ProvidedFiles.add(bytes, at: path)
@@ -92,9 +96,10 @@ enum Commands {
             case .audit(let types):
                 AccessibilityAudit.run(types: types) { outcome in
                     switch outcome {
-                    case .success(let findings):
+                    case .success(let audit):
                         var response = ok()
-                        response.findings = findings
+                        response.findings = audit.findings
+                        response.skipped = audit.skipped
                         answer(response)
                     case .failure(let error): answer(DriverResponse(id: request.id, error: error))
                     }
@@ -231,7 +236,7 @@ enum Commands {
         let nodes = elements.roots.flatMap { $0.flattened() }
         let index = listed.index
         guard nodes.indices.contains(index), ElementReference(index: index, node: nodes[index]) == listed else {
-            throw MacUIError.invalidInput("The element moved or left since the tree was read")
+            throw MacUIError.invalidInput(ElementReference.movedMessage)
         }
         let element = elements.elements[index]
         let name = ElementQuery.identifier(nodes[index].identifier ?? nodes[index].label ?? nodes[index].role)
@@ -251,14 +256,12 @@ enum Commands {
             guard VirtualMouse.modifiers.isEmpty else {
                 throw MacUIError.invalidInput("A menu item cannot be clicked with modifier keys")
             }
-            try checkStaysHidden(item)
-            try checkIsReachable(item)
-            if item.hasSubmenu {
+            guard !item.hasSubmenu else {
+                try checkIsReachable(item)
                 try point(at: item)
                 return done(nil)
             }
-            capturedMenu = nil
-            return perform(item, in: menu, done)
+            return try choose(item, in: menu, done)
         }
         // XCUITest brings a window that it is asked to click to the front first.
         if let target = element.object as? NSWindow { makeKey(target) }
@@ -520,23 +523,28 @@ enum Commands {
         switch key.name {
         case "escape": capturedMenu = nil
         case "up", "down", "left", "right":
-            highlightedMenuPath = MenuArrows.path(after: key.name, from: path, choosableItems: choosableItems)
+            try highlight(MenuArrows.path(after: key.name, from: path, choosableItems: choosableItems), after: path, in: menu)
         case "return", "space":
             guard let index = path.last, index != MenuArrows.noItem, let current = submenu(after: path.dropLast()) else {
                 throw makeOpenMenuError(key.name)
             }
             guard current.items[index].submenu == nil else {
-                return highlightedMenuPath = MenuArrows.path(after: "right", from: path, choosableItems: choosableItems)
+                try highlight(MenuArrows.path(after: "right", from: path, choosableItems: choosableItems), after: path, in: menu)
+                return done(nil)
             }
-            let item = current.items[index]
-            guard item.isEnabled else { throw makeDisabledItemError(item.title) }
-            try checkStaysHidden(item)
-            capturedMenu = nil
-            perform(item, in: current, done)
-            return
+            return try choose(current.items[index], in: current, done)
         default: throw makeOpenMenuError(key.name)
         }
         done(nil)
+    }
+
+    /// A key that enters a submenu is refused where a click on its item would be.
+    private static func highlight(_ new: [Int], after old: [Int], in menu: NSMenu) throws {
+        if new.count > old.count {
+            let opener = old.dropLast().reduce(menu as NSMenu?) { $0?.items[$1].submenu }
+            if let item = old.last.flatMap({ opener?.items[$0] }) { try checkStaysHidden(item) }
+        }
+        highlightedMenuPath = new
     }
 
     /// A pop-up button's menu opens with its selected item highlighted. Any other menu opens with nothing highlighted,
@@ -600,28 +608,30 @@ enum Commands {
         let menu = try findMenu(path.dropLast(), in: open)
         let item = try findItem(title, in: menu)
         guard item.submenu == nil else { throw MacUIError.invalidInput("\(title) is a submenu; name an item in it") }
-        guard item.isEnabled, !item.isHidden else { throw makeDisabledItemError(title) }
-        try checkStaysHidden(item)
-        try checkIsReachable(item)
         // An open menu's item is chosen as a click on it, also while a dialog is open.
         if open == nil { try checkIsNotBehindModalDialog(nil) }
-        capturedMenu = nil
-        perform(item, in: menu, done)
+        try choose(item, in: menu, done)
     }
 
     static func makeDisabledItemError(_ title: String) -> MacUIError {
         .invalidInput("Menu item \(title.debugDescription) is disabled")
     }
 
-    /// On a later turn of the run loop: the item's action may run a modal alert or save panel. The item's place is
-    /// looked up then, for the app may have rebuilt the menu since.
-    private static func perform(_ item: NSMenuItem, in menu: NSMenu, _ done: @escaping (Error?) -> Void) {
+    /// Closes the open menu and chooses the item of `menu`. The action runs on a later turn of the run loop: it may
+    /// run a modal alert or save panel. As in AppKit, the menu's delegate hears that it closed before that, and the
+    /// chosen item's action is still sent when the delegate then takes the item out of the menu.
+    private static func choose(_ item: NSMenuItem, in menu: NSMenu, _ done: @escaping (Error?) -> Void) throws {
+        guard item.isEnabled, !item.isHidden else { throw makeDisabledItemError(item.title) }
+        try checkStaysHidden(item)
+        try checkIsReachable(item)
+        capturedMenu = nil
         server.after(0) {
             runUntilReturnOrNestedLoop({
-                guard let index = menu.items.firstIndex(of: item) else {
-                    return MacUIError.invalidInput("The menu changed before its item could be chosen; nothing was chosen")
+                if let index = menu.items.firstIndex(of: item) {
+                    menu.performActionForItem(at: index)
+                } else if let action = item.action {
+                    NSApp.sendAction(action, to: item.target, from: item)
                 }
-                menu.performActionForItem(at: index)
                 return nil
             }, done)
         }

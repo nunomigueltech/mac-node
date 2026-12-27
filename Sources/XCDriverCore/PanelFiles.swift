@@ -10,6 +10,19 @@ public enum PanelFiles {
         return folders.contains { folder in resolve(folder).map(path.starts(with:)) == true }
     }
 
+    /// The name of the entry of `folder` that `url` is or lies in, symbolic links followed; nil outside it.
+    public static func findEntryName(of url: URL, in folder: URL) -> String? {
+        guard let path = resolve(url), let base = resolve(folder), path.count > base.count, path.starts(with: base)
+        else { return nil }
+        return path[base.count]
+    }
+
+    /// Whether an entry of the shared temporary folder is a test's own: made since the test began, and not one that
+    /// mac-node keeps there for its jobs.
+    public static func isOwnTemporaryEntry(named name: String, created: Date, testStart: Date) -> Bool {
+        !name.hasPrefix("mn-") && created >= testStart
+    }
+
     /// The path's components with every link followed, also a link ahead of a part that does not exist yet. Nil for
     /// a link that leads nowhere.
     private static func resolve(_ url: URL) -> [String]? {

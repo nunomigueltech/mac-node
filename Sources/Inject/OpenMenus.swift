@@ -43,6 +43,7 @@ extension Commands {
             for index in path.dropLast() {
                 guard let opener = menu?.items[index] else { return }
                 guard opener.isEnabled, !opener.isHidden else { throw makeDisabledItemError(opener.title) }
+                try checkStaysHidden(opener)
                 menu = opener.submenu
             }
             return

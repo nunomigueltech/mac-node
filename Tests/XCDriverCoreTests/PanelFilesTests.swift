@@ -57,4 +57,18 @@ struct PanelFilesTests {
         #expect(!isChoosable(isFolder: true, files: true, folders: false))
         #expect(!isChoosable(isFolder: false, files: false, folders: true))
     }
+
+    @Test func namesTheEntryOfTheFolderThatAPathLiesIn() throws {
+        let folder = try makeFolder()
+        #expect(PanelFiles.findEntryName(of: folder.appending(path: "root/inner"), in: folder) == "root")
+        #expect(PanelFiles.findEntryName(of: folder, in: folder) == nil)
+        #expect(PanelFiles.findEntryName(of: folder.appending(path: "root/../.."), in: folder) == nil)
+    }
+
+    @Test func takesOnlyWhatTheTestMadeForItsOwn() {
+        let start = Date(timeIntervalSince1970: 1000)
+        #expect(PanelFiles.isOwnTemporaryEntry(named: "import", created: start, testStart: start))
+        #expect(!PanelFiles.isOwnTemporaryEntry(named: "import", created: start - 1, testStart: start))
+        #expect(!PanelFiles.isOwnTemporaryEntry(named: "mn-b", created: start + 1, testStart: start))
+    }
 }

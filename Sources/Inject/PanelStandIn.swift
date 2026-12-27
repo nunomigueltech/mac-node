@@ -17,6 +17,8 @@ class PanelStandIn: NSObject, NSWindowDelegate {
     /// The key under which a panel keeps its accessory view while the stand-in shows it: a panel forgets the view
     /// that another view holds.
     nonisolated(unsafe) static var accessoryViewKey: UInt8 = 0
+    /// The key under which a panel keeps the stand-in that shows it.
+    nonisolated(unsafe) static var standInKey: UInt8 = 0
 
     let panel: NSSavePanel
     let window = NSPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
@@ -65,7 +67,17 @@ class PanelStandIn: NSObject, NSWindowDelegate {
         control.cell?.setAccessibilityIdentifier(identifier)
     }
 
-    static func hasEntitlement(_ name: String) -> Bool {
+    /// Whether the app could use such a panel on a desktop, which one of `entitlements` allows, and the copy has a
+    /// container of its own: outside one, the temporary folder is the user's own.
+    static func canStandIn(_ kind: String, entitledBy entitlements: [String]) -> Bool {
+        guard entitlements.contains(where: hasEntitlement) else {
+            say("no \(kind) panel: the app lacks \(entitlements[entitlements.count - 1])")
+            return false
+        }
+        return NSHomeDirectory().contains("/Library/Containers/")
+    }
+
+    private static func hasEntitlement(_ name: String) -> Bool {
         guard let task = SecTaskCreateFromSelf(nil) else { return false }
         return SecTaskCopyValueForEntitlement(task, name as CFString, nil) as? Bool == true
     }
@@ -100,6 +112,7 @@ class PanelStandIn: NSObject, NSWindowDelegate {
 
     private func prepare(end: @escaping (NSApplication.ModalResponse) -> Void) {
         self.end = end
+        objc_setAssociatedObject(panel, &Self.standInKey, self, .OBJC_ASSOCIATION_ASSIGN)
         let buttons = NSStackView(views: [cancelButton, confirmButton])
         let text = panel.value(forKey: "message") as? String ?? ""
         let message = text.isEmpty ? [] : [NSTextField(wrappingLabelWithString: text)]
@@ -117,6 +130,7 @@ class PanelStandIn: NSObject, NSWindowDelegate {
 
     private func close() {
         window.orderOut(nil)
+        objc_setAssociatedObject(panel, &Self.standInKey, nil, .OBJC_ASSOCIATION_ASSIGN)
         // The app keeps its accessory view, to read now and to show the next time.
         if let accessory = panel.accessoryView {
             accessory.removeFromSuperview()
@@ -174,6 +188,11 @@ private func makeStandIn(for panel: NSSavePanel) -> PanelStandIn? {
     }
 }
 
+@MainActor
+private func findStandIn(of panel: NSSavePanel) -> PanelStandIn? {
+    objc_getAssociatedObject(panel, &PanelStandIn.standInKey) as? PanelStandIn
+}
+
 /// Answers `runModal`, `beginSheetModal(for:)` and `begin` of open and save panels, which SwiftUI's `fileExporter`
 /// and `fileImporter` use too. `block` is what reports a panel that cannot be stood in for.
 @MainActor
@@ -199,9 +218,13 @@ func standInForPanels(otherwise block: @escaping @MainActor (String, AnyObject) 
                 standIn.begin { done?($0.rawValue) }
             }
         } as @convention(block) (NSSavePanel, Done?) -> Void)
-        func chosenURLs(_ panel: AnyObject) -> [URL] {
-            objc_getAssociatedObject(panel, &PanelStandIn.chosenURLsKey) as? [URL] ?? []
-        }
+        // The app's own way to close a panel; `NSOpenPanel` inherits or overrides these.
+        replace(cls, "cancel:", { (panel: NSSavePanel, _: AnyObject?) in
+            MainActor.assumeIsolated { findStandIn(of: panel)?.cancel() }
+        } as @convention(block) (NSSavePanel, AnyObject?) -> Void)
+        replace(cls, "ok:", { (panel: NSSavePanel, _: AnyObject?) in
+            MainActor.assumeIsolated { findStandIn(of: panel)?.confirm() }
+        } as @convention(block) (NSSavePanel, AnyObject?) -> Void)
     }
     standInForChosenURLs()
     standInForAccessoryViews()

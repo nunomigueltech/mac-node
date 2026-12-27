@@ -6,21 +6,14 @@ import XCDriverCore
 /// folder of the copy's own container, and the app writes the file itself. The harness deletes none of these files.
 @MainActor
 final class SavePanelStandIn: PanelStandIn, NSTextFieldDelegate {
-    /// Without it, the file that a save panel chooses cannot be written.
-    private static let writeEntitlement = "com.apple.security.files.user-selected.read-write"
-
     private let nameField: NSTextField
     private let folder: URL
     private let allowedExtensions: [String]
 
     /// Nil where the app could not save on a desktop, or no file could stay in the copy's container.
     init?(savePanel: NSSavePanel) {
-        guard Self.hasEntitlement(Self.writeEntitlement) else {
-            say("no save panel: the app lacks \(Self.writeEntitlement)")
-            return nil
-        }
-        // Outside a container the temporary folder is the user's own.
-        guard NSHomeDirectory().contains("/Library/Containers/") else { return nil }
+        // Without it, the file that a save panel chooses cannot be written.
+        guard Self.canStandIn("save", entitledBy: ["com.apple.security.files.user-selected.read-write"]) else { return nil }
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("harness-saved/\(UUID().uuidString)")
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -51,8 +44,11 @@ final class SavePanelStandIn: PanelStandIn, NSTextFieldDelegate {
     override func findChosenURLs() -> [URL]? {
         guard var name = SavedFileName.resolve(nameField.stringValue, allowedExtensions: allowedExtensions) else { return nil }
         if let delegate = panel.delegate, delegate.responds(to: #selector(NSOpenSavePanelDelegate.panel(_:userEnteredFilename:confirmed:))) {
-            guard let entered = delegate.panel?(panel, userEnteredFilename: name, confirmed: true) else { return nil }
-            name = entered
+            // The delegate may give any string, which must not lead out of the folder either.
+            guard let entered = delegate.panel?(panel, userEnteredFilename: name, confirmed: true),
+                let resolved = SavedFileName.resolve(entered, allowedExtensions: [])
+            else { return nil }
+            name = resolved
         }
         return [folder.appendingPathComponent(name)]
     }

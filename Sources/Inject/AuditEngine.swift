@@ -20,6 +20,13 @@ enum AuditCapture {
     nonisolated(unsafe) static var frame = CGRect.zero
     /// The captures of this audit that should have had a picture and got none.
     nonisolated(unsafe) static var unanswered: [String] = []
+    /// The captures of this audit that lie outside every window, so that there is nothing to look at.
+    nonisolated(unsafe) static var skipped: [CGRect] = []
+    nonisolated(unsafe) static var answered = 0
+
+    static func start(with picture: CGImage, frame: CGRect) {
+        (self.picture, self.frame, unanswered, skipped, answered) = (picture, frame, [], [], 0)
+    }
 
     fileprivate static func answer(for rect: CGRect, dataKey: String, scaleKey: String) -> NSDictionary? {
         guard let picture, frame.width > 0, frame.height > 0 else {
@@ -28,7 +35,10 @@ enum AuditCapture {
         }
         let scale = CGFloat(picture.width) / frame.width
         // Nothing to read there, as of text scrolled out of view: the engine gets no picture and judges no contrast.
-        guard frame.intersects(rect) else { return nil }
+        guard frame.intersects(rect) else {
+            skipped.append(rect)
+            return nil
+        }
         let pixels = CGRect(x: rect.minX - frame.minX, y: frame.maxY - rect.maxY, width: rect.width, height: rect.height)
             .applying(CGAffineTransform(scaleX: scale, y: scale)).integral
         guard let part = picture.cropping(to: pixels),
@@ -37,6 +47,7 @@ enum AuditCapture {
             unanswered.append("\(rect): it cannot be cut out of the picture")
             return nil
         }
+        answered += 1
         return [dataKey: png, scaleKey: Double(scale)]
     }
 }
@@ -70,6 +81,7 @@ struct AuditEngine {
         else { throw makeAuditError("AXAuditPluginManager has no shared manager") }
         try Self.require(manager, "loadAuditBundles")
         _ = manager.perform(NSSelectorFromString("loadAuditBundles"))
+        blockWhatWasLoadedSinceTheStart()
         try Self.replaceTargetApplication()
         guard let auditerClass = try Self.find("AXAuditer") as? NSObject.Type else {
             throw makeAuditError("AXAuditer is not an object class")
@@ -142,12 +154,30 @@ struct AuditEngine {
             AuditCapture.answer(for: rect, dataKey: dataKey, scaleKey: scaleKey)
         }
         try replaceMethod("captureScreenshotForFrame:", of: manager, capture)
-        // Its other way to a picture has not been seen to be called; it must still never reach the window server.
+        // Its other ways to a picture have not been seen to be called; they must still never reach the window server.
         let refuse: @convention(block) (AnyObject, CGRect) -> AnyObject? = { _, rect in
             AuditCapture.unanswered.append("\(rect): asked for in a way the harness does not answer")
             return nil
         }
-        try replaceMethod("screenShotImageForRect:", of: manager, refuse)
+        for name in methodNames(of: manager) where isOtherCapture(name) {
+            try replaceMethod(name, of: manager, refuse)
+        }
+        // And one that a new macOS adds under a name of its own would not be among them.
+        for name in ["_drawCaptureImageForRect:", "screenShotImageForRect:"] where !methodNames(of: manager).contains(name) {
+            throw makeAuditError("\(NSStringFromClass(manager)) has no method \(name)")
+        }
+    }
+
+    private static func isOtherCapture(_ name: String) -> Bool {
+        let lowercased = name.lowercased()
+        return name != "captureScreenshotForFrame:" && (lowercased.contains("capture") || lowercased.contains("screenshot"))
+    }
+
+    private static func methodNames(of cls: AnyClass) -> [String] {
+        var count: UInt32 = 0
+        guard let list = class_copyMethodList(cls, &count) else { return [] }
+        defer { free(list) }
+        return (0..<Int(count)).map { NSStringFromSelector(method_getName(list[$0])) }
     }
 
     /// The engine finds its target among the applications that LaunchServices lists, where a hidden copy is not.

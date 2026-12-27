@@ -12,7 +12,9 @@ func keepSpellingLanguageInTheCopy() {
             guard let language = popUp?.selectedItem.flatMap(spellingLanguage(of:)) else {
                 return say("BLOCKED \(changeLanguageAction)")
             }
-            _ = checker.setLanguage(language)
+            if !checker.setLanguage(language) {
+                unreportedFailures.append("The spelling language could not be set to \(language.debugDescription)")
+            }
         }
     }
     // The action left in place would change the setting of every app, so a copy without this does not run.

@@ -85,6 +85,23 @@ func hideAllWindows() {
         method_setImplementation(method, imp_implementationWithBlock(block))
     }
     blockOrderingAtTheSource()
+    stopSystemFades()
+}
+
+/// Tooltips and popovers fade in through the window server.
+@MainActor
+private func stopSystemFades() {
+    UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 1_000_000_000])
+    let show = NSSelectorFromString("showRelativeToRect:ofView:preferredEdge:")
+    if let method = class_getInstanceMethod(NSPopover.self, show) {
+        typealias Fn = @convention(c) (AnyObject, Selector, NSRect, AnyObject, Int) -> Void
+        let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
+        let block: @convention(block) (AnyObject, NSRect, AnyObject, Int) -> Void = { popover, rect, view, edge in
+            MainActor.assumeIsolated { (popover as? NSPopover)?.animates = false }
+            original(popover, show, rect, view, edge)
+        }
+        method_setImplementation(method, imp_implementationWithBlock(block))
+    }
 }
 
 @MainActor
@@ -133,9 +150,21 @@ func fakeClipboard() {
     method_setImplementation(method, imp_implementationWithBlock(block))
 }
 
+/// A framework loaded after the start may bring window classes with ordering methods of their own, and
+/// `UNUserNotificationCenter`: both blocks are run again over what is there now.
+@MainActor
+func blockWhatWasLoadedSinceTheStart() {
+    blockOrderingAtTheSource()
+    blockOtherProcesses()
+}
+
 /// The titles (empty when unknown) of the panels, sheets, alerts and modal windows blocked and not yet reported,
 /// those of the app's start left out: the app asked something that nobody can answer.
 nonisolated(unsafe) var blockedDialogs: [String] = []
+
+/// Why something that the app was asked to do did not happen, where no call could return the reason; reported like a
+/// blocked dialog.
+nonisolated(unsafe) var unreportedFailures: [String] = []
 
 private func noteBlockedDialog(_ what: String, _ dialog: AnyObject?) {
     say("BLOCKED \(what)")
@@ -434,7 +463,7 @@ func blockOrderingAtTheSource() {
         say("source block: the scan missed \(NSStringFromClass(base))")
         classes.append(base)
     }
-    if let meta = NSClassFromString("NSWindow"),
+    if realOrderWindow == nil, let meta = NSClassFromString("NSWindow"),
        let method = class_getInstanceMethod(meta, NSSelectorFromString("orderWindow:relativeTo:")) {
         realOrderWindow = method_getImplementation(method)
     }
@@ -480,18 +509,6 @@ func blockOrderingAtTheSource() {
                 original(parent, selector, child, place)
             } as @convention(block) (AnyObject, AnyObject, Int) -> Void
         }) { wrapped += 1 }
-    }
-    UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 1_000_000_000])
-    // A popover fades in through the window server too.
-    let show = NSSelectorFromString("showRelativeToRect:ofView:preferredEdge:")
-    if let method = class_getInstanceMethod(NSPopover.self, show) {
-        typealias Fn = @convention(c) (AnyObject, Selector, NSRect, AnyObject, Int) -> Void
-        let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
-        let block: @convention(block) (AnyObject, NSRect, AnyObject, Int) -> Void = { popover, rect, view, edge in
-            MainActor.assumeIsolated { (popover as? NSPopover)?.animates = false }
-            original(popover, show, rect, view, edge)
-        }
-        method_setImplementation(method, imp_implementationWithBlock(block))
     }
     say("source block: windowClasses=\(classes.count) wrappedMethods=\(wrapped)")
     // No copy goes on unless every ordering call on the two base classes lands in the block.

@@ -8,10 +8,6 @@ import XCDriverCore
 /// a test keeps outside them is given to the copy first (see `ProvidedFiles`).
 @MainActor
 final class OpenPanelStandIn: PanelStandIn, NSTableViewDataSource, NSTableViewDelegate {
-    private static let readEntitlements = [
-        "com.apple.security.files.user-selected.read-only", "com.apple.security.files.user-selected.read-write",
-    ]
-
     private struct Entry {
         let url: URL
         let isFolder: Bool
@@ -28,11 +24,9 @@ final class OpenPanelStandIn: PanelStandIn, NSTableViewDataSource, NSTableViewDe
 
     /// Nil where the app could not open a file on a desktop, or the copy has no container of its own.
     init?(openPanel: NSOpenPanel) {
-        guard Self.readEntitlements.contains(where: Self.hasEntitlement) else {
-            say("no open panel: the app lacks \(Self.readEntitlements[0])")
-            return nil
-        }
-        guard NSHomeDirectory().contains("/Library/Containers/") else { return nil }
+        guard Self.canStandIn(
+            "open", entitledBy: ["com.apple.security.files.user-selected.read-only", "com.apple.security.files.user-selected.read-write"])
+        else { return nil }
         self.openPanel = openPanel
         let named = openPanel.directoryURL.flatMap { PanelFiles.isInside($0, folders: Self.reachableFolders) ? $0 : nil }
         folder = named ?? Self.lastFolder
@@ -72,13 +66,24 @@ final class OpenPanelStandIn: PanelStandIn, NSTableViewDataSource, NSTableViewDe
 
     /// With nothing selected, a panel that chooses folders chooses the one it shows.
     override func findChosenURLs() -> [URL]? {
+        // After a path that was refused, the folder shown is not what was asked for.
+        guard refusal.stringValue.isEmpty else { return nil }
         let selected = table.selectedRowIndexes.map { entries[$0] }
-        if selected.isEmpty { return openPanel.canChooseDirectories ? [folder] : nil }
-        return selected.allSatisfy(\.isChoosable) ? selected.map(\.url) : nil
+        if selected.isEmpty, !openPanel.canChooseDirectories { return nil }
+        let urls = selected.isEmpty ? [folder] : selected.map(\.url)
+        let areReachable = urls.allSatisfy { PanelFiles.isInside($0, folders: Self.reachableFolders) }
+        return selected.allSatisfy(\.isChoosable) && areReachable ? urls : nil
+    }
+
+    private func refuse(_ reason: String) {
+        table.deselectAll(nil)
+        refusal.stringValue = reason
+        updateConfirmButton()
     }
 
     private func show(_ folder: URL) {
         self.folder = folder
+        refusal.stringValue = ""
         let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .contentTypeKey]
         let found = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: .skipsHiddenFiles)) ?? []
         entries = found
@@ -147,18 +152,21 @@ final class OpenPanelStandIn: PanelStandIn, NSTableViewDataSource, NSTableViewDe
         guard let url = ProvidedFiles.findFile(namedBy: typed),
             PanelFiles.isInside(url, folders: Self.reachableFolders), FileManager.default.fileExists(atPath: url.path)
         else {
-            refusal.stringValue = "No file that this copy can open: \(typed)"
-            return
+            return refuse("No file that this copy can open: \(typed)")
         }
         var isFolder: ObjCBool = false
         _ = FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder)
         if isFolder.boolValue, !NSWorkspace.shared.isFilePackage(atPath: url.path) { return show(url) }
-        show(url.deletingLastPathComponent())
+        let parent = url.deletingLastPathComponent()
+        // The app's bundle is itself reachable, the folder it lies in is not.
+        guard PanelFiles.isInside(parent, folders: Self.reachableFolders) else {
+            return refuse("This panel does not open \(url.lastPathComponent)")
+        }
+        show(parent)
         guard let row = entries.firstIndex(where: { $0.url.lastPathComponent == url.lastPathComponent }),
             entries[row].isChoosable
         else {
-            refusal.stringValue = "This panel does not open \(url.lastPathComponent)"
-            return
+            return refuse("This panel does not open \(url.lastPathComponent)")
         }
         table.selectRowIndexes([row], byExtendingSelection: false)
         table.scrollRowToVisible(row)
@@ -166,9 +174,10 @@ final class OpenPanelStandIn: PanelStandIn, NSTableViewDataSource, NSTableViewDe
 
     @objc private func openClickedRow() {
         guard entries.indices.contains(table.clickedRow) else { return }
-        let entry = entries[table.clickedRow]
-        if entry.isFolder { return show(entry.url) }
-        confirm()
+        let row = table.clickedRow
+        if entries[row].isFolder { return show(entries[row].url) }
+        // A double-click on a disabled file leaves an earlier selection, which is not what was double-clicked.
+        if entries[row].isChoosable, table.selectedRowIndexes.contains(row) { confirm() }
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { entries.count }
@@ -184,18 +193,35 @@ final class OpenPanelStandIn: PanelStandIn, NSTableViewDataSource, NSTableViewDe
         entries[row].isChoosable || entries[row].isFolder
     }
 
-    func tableViewSelectionDidChange(_ notification: Notification) { updateConfirmButton() }
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        if !table.selectedRowIndexes.isEmpty { refusal.stringValue = "" }
+        updateConfirmButton()
+    }
 }
 
 /// The files that a test keeps outside the copy's reach and names by path. Whoever drives the copy sends their bytes,
 /// and each lies in the copy's container under its whole path, so that the typed path finds it.
+@MainActor
 enum ProvidedFiles {
-    private static let folder = FileManager.default.temporaryDirectory.appending(path: "harness-provided/\(UUID().uuidString)")
+    private static var folder = makeFolderName()
 
-    static func add(_ bytes: Data, at path: String) throws {
+    private static func makeFolderName() -> URL {
+        FileManager.default.temporaryDirectory.appending(path: "harness-provided/\(UUID().uuidString)")
+    }
+
+    /// Nil `bytes` make a folder. A path that is here already is being given again, with all that it holds now: it
+    /// goes to a new folder, so that what was deleted since is not listed.
+    static func add(_ bytes: Data?, at path: String) throws {
         guard NSHomeDirectory().contains("/Library/Containers/"),
-            let location = PanelFiles.mirroredLocation(of: path, under: folder)
+            var location = PanelFiles.mirroredLocation(of: path, under: folder)
         else { throw MacUIError.invalidInput("Cannot give the copy a file at \(path.debugDescription)") }
+        if FileManager.default.fileExists(atPath: location.path) {
+            folder = makeFolderName()
+            location = PanelFiles.mirroredLocation(of: path, under: folder)!
+        }
+        guard let bytes else {
+            return try FileManager.default.createDirectory(at: location, withIntermediateDirectories: true)
+        }
         try FileManager.default.createDirectory(at: location.deletingLastPathComponent(), withIntermediateDirectories: true)
         try bytes.write(to: location)
     }

@@ -1,4 +1,5 @@
 import AppKit
+import UICore
 import XCDriverCore
 
 // The harness's side of the live session's pipe, and what it asks of the app's windows and elements.
@@ -70,8 +71,11 @@ final class Server {
         do {
             data = try DriverJSON.encode(response)
         } catch {
-            say("FATAL cannot encode a reply: \(error)")
-            exit(94)
+            // The request still gets its answer, and the copy goes on.
+            say("cannot encode a reply: \(error)")
+            let failure = MacUIError.internalFailure("The app's answer cannot be encoded: \(error)")
+            guard let encoded = try? DriverJSON.encode(DriverResponse(id: response.id, error: failure)) else { exit(94) }
+            data = encoded
         }
         data.append(10)
         data.withUnsafeBytes { buffer in

@@ -7,14 +7,23 @@ import XCDriverCore
 @MainActor
 enum AccessibilityAudit {
     private static let limitSeconds: TimeInterval = 60
+    /// The listener and auditer of an audit that never completed: the engine still runs, and still calls them.
+    private static var abandoned: [AnyObject] = []
 
-    static func run(types: [String], _ done: @escaping (Result<[AuditFinding], Error>) -> Void) {
+    struct Outcome {
+        let findings: [AuditFinding]
+        /// What was not checked, in words.
+        let skipped: [String]
+    }
+
+    static func run(types: [String], _ done: @escaping (Result<Outcome, Error>) -> Void) {
         do {
+            guard abandoned.isEmpty else {
+                throw makeAuditError("an earlier audit of it did not complete and still runs: start the app again")
+            }
             let engine = try AuditEngine.load()
             guard let picture = Picture.image() else { throw makeAuditError("the app has no window to look at") }
-            AuditCapture.picture = picture
-            AuditCapture.frame = Picture.canvas
-            AuditCapture.unanswered = []
+            AuditCapture.start(with: picture, frame: Picture.canvas)
             AuditEngine.hasAskedForTarget = false
             let listener = AuditListener(engine)
             // The copy answers its own accessibility calls on the thread that makes them, and AppKit must be on main.
@@ -27,23 +36,35 @@ enum AccessibilityAudit {
 
     private static func waitForCompletion(
         of listener: AuditListener, _ auditer: NSObject, until end: Date,
-        _ done: @escaping (Result<[AuditFinding], Error>) -> Void
+        _ done: @escaping (Result<Outcome, Error>) -> Void
     ) {
-        if listener.isComplete { return done(Result { try findings(of: listener) }) }
+        if listener.isComplete { return done(Result { try outcome(of: listener) }) }
         guard Date() < end else {
+            abandoned = [listener, auditer]
             return done(.failure(makeAuditError("the audit did not complete within \(Int(limitSeconds)) s")))
         }
         Server.shared.after(0.05) { waitForCompletion(of: listener, auditer, until: end, done) }
     }
 
-    private static func findings(of listener: AuditListener) throws -> [AuditFinding] {
+    private static func outcome(of listener: AuditListener) throws -> Outcome {
         AuditCapture.picture = nil
         guard AuditEngine.hasAskedForTarget else { throw makeAuditError("the engine did not look at the copy") }
         if let problem = listener.problems.first { throw makeAuditError(problem) }
         if let capture = AuditCapture.unanswered.first {
             throw makeAuditError("it could not be given a picture of \(capture)")
         }
-        return listener.findings
+        guard Picture.canvas == AuditCapture.frame else {
+            throw makeAuditError("a window opened, closed or moved while it ran, so its picture was out of date: audit again")
+        }
+        let skipped = AuditCapture.skipped.map { rect in
+            let frame = Elements.topLeftFrame(of: rect)
+            return "the contrast at \(Int(frame.x)),\(Int(frame.y)) \(Int(frame.width))x\(Int(frame.height)): "
+                + "it lies outside the app's windows"
+        }
+        if AuditCapture.answered == 0, !skipped.isEmpty {
+            throw makeAuditError("every picture it asked for lies outside the app's windows, so no contrast was checked")
+        }
+        return Outcome(findings: listener.findings, skipped: skipped)
     }
 }
 
@@ -51,7 +72,7 @@ enum AccessibilityAudit {
 private final class AuditListener: NSObject {
     private let engine: AuditEngine
     private(set) var findings: [AuditFinding] = []
-    /// What of the engine's reports could not be read.
+    /// What of the engine's reports could not be read or does not add up.
     private(set) var problems: [String] = []
     private(set) var isComplete = false
 
@@ -75,8 +96,24 @@ private final class AuditListener: NSObject {
             frame: frame.isEmpty ? nil : MainActor.assumeIsolated { Elements.topLeftFrame(of: frame) }))
     }
 
+    /// `results` is what the engine says it did: its categories of checks, each with the cases it ran.
     @objc(auditer:didCompleteWithResults:) func completed(_ auditer: NSObject, _ results: AnyObject?) {
         isComplete = true
+        if let problem = findProblem(in: results) { problems.append(problem) }
+    }
+
+    /// An audit that ran nothing, or whose findings did not all arrive, must not pass as clean.
+    private func findProblem(in results: AnyObject?) -> String? {
+        guard let categories = results as? [NSObject], !categories.isEmpty else { return "the engine ran no checks" }
+        var issueCount = 0
+        for category in categories {
+            guard let cases = read("caseResults", of: category) as? [NSObject], !cases.isEmpty,
+                let count = read("issueCount", of: category) as? Int
+            else { return "the engine does not say what its checks did" }
+            issueCount += count
+        }
+        return issueCount == findings.count ? nil
+            : "the engine counts \(issueCount) findings, and \(findings.count) arrived"
     }
 
     /// The engine sends its log to every delegate, so this has to be here.

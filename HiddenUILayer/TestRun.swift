@@ -8,6 +8,7 @@ class XCTestCase: XCTest::XCTestCase {
     override func invokeTest() {
         HiddenTestRun.exitWithParent()
         HiddenTestRun.failures = []
+        HiddenTestRun.testStart = Date()
         super.invokeTest()
         // A failure of the finish itself must not stop the test before its report is written.
         continueAfterFailure = true
@@ -32,6 +33,7 @@ enum HiddenTestRun {
     nonisolated(unsafe) static var apps: [XCUIApplication] = []
     nonisolated(unsafe) static var failures: [HiddenTestReport.Failure] = []
     nonisolated(unsafe) static var wasCopyVisible = false
+    nonisolated(unsafe) static var testStart = Date()
     nonisolated(unsafe) private static var parentWatch: DispatchSourceProcess?
 
     static func isTestSource(_ file: URL) -> Bool {
