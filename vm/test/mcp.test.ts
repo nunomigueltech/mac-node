@@ -174,6 +174,17 @@ describe("mac-node-mcp server", () => {
     assert.equal((await fs.readFile(sshCallsFile, "utf8")).split("\n").filter(Boolean).length, 1);
   });
 
+  for (const target of ["desktop", "mac"]) {
+    it(`sendsTheUiSessionTarget_${target}_AsMac`, async () => {
+      await setMacMode("unreachable");
+      await fs.writeFile(sshWordsFile, "");
+
+      await callTool("ui_session_start", { target, app_job_id: "20260101-000000-123456" });
+
+      assert.match(await fs.readFile(sshWordsFile, "utf8"), /--target.*mac.*--app-job/);
+    });
+  }
+
   it("passesTheLiveTargetAndFixtureToTheMac", async () => {
     await setMacMode("unreachable");
     await fs.writeFile(sshWordsFile, "");

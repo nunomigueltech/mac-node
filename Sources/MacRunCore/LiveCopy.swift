@@ -10,8 +10,12 @@ protocol LiveCopyHosting: Sendable {
     func prepare(_ app: SessionApp, bundleID: String) throws -> SessionApp
     /// Proves that the harness keeps this build invisible; throws when it is not proven. The proofs' files go to `files`.
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws
-    /// Proves the same, then starts the copy and returns once it has a window.
-    func start(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> any LiveCopyProcess
+    /// Starts a copy of a proven app with these arguments and returns once it has a window. Once `isAbandoned`
+    /// answers yes, the start fails.
+    func launch(
+        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void,
+        isAbandoned: () -> Bool
+    ) throws -> any LiveCopyProcess
 }
 
 extension SessionFiles {
@@ -22,9 +26,14 @@ extension SessionFiles {
 }
 
 struct LiveCopy {
-    /// The only app that knows the fixture and clean store arguments.
+    /// The only app that knows the fixture and clean store arguments. Every live copy runs under its id.
     static let supportedBundleID = "com.carrelwriter"
     static let harnessFileName = "libInject.dylib"
+
+    /// Whether a build with this bundle id may run as a live app: the app, or a trial build of it.
+    static func supportsLive(_ appBundleID: String) -> Bool {
+        appBundleID == supportedBundleID || appBundleID.wholeMatch(of: /com\.carrelwriter\.trial\.[a-z0-9-]+/) != nil
+    }
 
     /// One bundle id, and so one app container, for each use and slot: `.live-1` to `-8` and `.uitest-1` to `-8`,
     /// the shared slots being 5 to 8.
@@ -38,12 +47,37 @@ struct LiveCopy {
     /// Why an app with these entitlements could open the owner's real library as a copy, or nil when it cannot.
     static func findEntitlementsProblem(_ entitlements: [String: Any]) -> String? {
         guard entitlements["com.apple.security.app-sandbox"] as? Bool == true else {
-            return "is not sandboxed; a live session needs a signed, sandboxed Debug app"
+            return "is not sandboxed; a live app needs a signed, sandboxed Debug app"
         }
         guard entitlements["com.apple.security.application-groups"] == nil else {
-            return "has app groups, which a hidden copy would share with the installed app"
+            return "has app groups, which a live app would share with the installed app"
+        }
+        let sharing = entitlements.keys.sorted().first { key in
+            sharingEntitlementPrefixes.contains(where: key.hasPrefix) && !isAddedForTesting(key, entitlements[key])
+        }
+        if let sharing {
+            return "has the entitlement \(sharing), which reaches outside the copy's own container"
         }
         return nil
+    }
+
+    private static let sharingEntitlementPrefixes = [
+        "com.apple.security.temporary-exception.", "keychain-access-groups", "com.apple.developer.icloud-",
+        "com.apple.developer.ubiquity-",
+    ]
+
+    /// The exceptions that Xcode itself adds to an app it builds for testing, which `mac_test` jobs and `hidden-ui`
+    /// copies are.
+    private static let testingExceptions: [String: Set<String>] = [
+        "com.apple.security.temporary-exception.files.absolute-path.read-only": ["/"],
+        "com.apple.security.temporary-exception.mach-lookup.global-name": [
+            "com.apple.testmanagerd", "com.apple.dt.testmanagerd.runner", "com.apple.coresymbolicationd",
+        ],
+    ]
+
+    private static func isAddedForTesting(_ key: String, _ value: Any?) -> Bool {
+        guard let added = testingExceptions[key], let values = value as? [String] else { return false }
+        return added.isSuperset(of: values)
     }
 
     /// Why the log of the block proof does not show that the harness keeps this build invisible, or nil when it does.
@@ -52,6 +86,10 @@ struct LiveCopy {
         let lines = log.split(separator: "\n")
         let verdict = lines.last { $0.hasPrefix("HARNESS PROVE block alive") }
         let appWindow = lines.first { $0.hasPrefix("HARNESS PROVE block appWindow class=") }
+        let databasePrefix = "HARNESS PROVE block database "
+        let databases = lines.filter { $0.hasPrefix(databasePrefix) }
+        let outsideDatabase = databases.first { !$0.hasPrefix(databasePrefix + "temporary=true ") }
+        let outsidePath = outsideDatabase?.split(separator: "path=", maxSplits: 1).last.map(String.init) ?? ""
         let checks: [(Bool, String)] = [
             (exitStatus == Self.proofPassedExit, "the proof copy ended with \(exitStatus)"),
             (verdict?.contains("onScreenInServer=false") == true, "a window of an unknown class reached the screen"),
@@ -61,6 +99,9 @@ struct LiveCopy {
             // Without the app's own window in the window server, an empty window list would pass every check.
             (appWindow?.contains("visible=true onScreenInServer=true") == true, "the app's own window was not on screen"),
             (log.contains("childAdded parent=") && !log.contains("childAdded parent=none"), "no child window was tried"),
+            // A build that ignores the empty store argument would open the data kept in its container.
+            (!databases.isEmpty, "the app opened no database, so where it keeps its data is not known"),
+            (outsideDatabase == nil, "the app opened a database outside its temporary folder: \(outsidePath)"),
         ]
         return checks.first { !$0.0 }?.1
     }
@@ -89,7 +130,7 @@ struct LiveCopyHost: LiveCopyHosting {
 
     func requireInstalledHarness() throws {
         guard FileManager.default.fileExists(atPath: harness.path) else {
-            throw CommandLineError.internalFailure("Live sessions need \(harness.path), which is not installed")
+            throw CommandLineError.internalFailure("Live apps need \(harness.path), which is not installed")
         }
     }
 
@@ -131,9 +172,12 @@ struct LiveCopyHost: LiveCopyHosting {
 
     // MARK: Starting
 
-    func start(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> any LiveCopyProcess {
-        try prove(app, files: files, fixture: fixture, log: log)
-        return try makeLaunch(app, fixture: fixture, proof: nil).startAndAwaitWindow(files: files.liveCopyFiles, log: log)
+    func launch(
+        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void,
+        isAbandoned: () -> Bool
+    ) throws -> any LiveCopyProcess {
+        try makeLaunch(app, arguments: arguments, proof: nil, emptiesPreferences: emptiesPreferences)
+            .startAndAwaitWindow(files: files.liveCopyFiles, log: log, isAbandoned: isAbandoned)
     }
 
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws {
@@ -141,12 +185,14 @@ struct LiveCopyHost: LiveCopyHosting {
         try proveBlock(app, files: files, fixture: fixture, log: log)
     }
 
-    private func makeLaunch(_ app: SessionApp, fixture: String?, proof: String?) -> CopyLaunch {
+    private func makeLaunch(
+        _ app: SessionApp, arguments: [String], proof: String?, emptiesPreferences: Bool
+    ) -> CopyLaunch {
         CopyLaunch(
             executable: URL(filePath: app.path).appending(path: "Contents/MacOS/\(app.executableName)"),
-            arguments: CopyLaunch.arguments(fixture: fixture), harness: harness,
+            arguments: arguments, harness: harness,
             limitSeconds: Int(SessionLimits.Timeouts.of(.live).durationSeconds + Self.harnessLimitMarginSeconds),
-            proof: proof)
+            proof: proof, emptiesPreferences: emptiesPreferences)
     }
 
     private func proveWatchdogOnce(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws {
@@ -179,7 +225,10 @@ struct LiveCopyHost: LiveCopyHosting {
         let inFolder = { (name: String) in files.internalDirectory.appending(path: "proof-\(mode).\(name)") }
         let logFile = inFolder("log")
         let proofFiles = CopyFiles(requestFIFO: inFolder("fifo"), replyFile: inFolder("replies"), harnessLog: logFile)
-        let copy = try makeLaunch(app, fixture: fixture, proof: mode).spawn(files: proofFiles)
+        // The proofs come first in a session, so no copy of it reads what an earlier session left.
+        let launch = makeLaunch(
+            app, arguments: CopyLaunch.arguments(fixture: fixture), proof: mode, emptiesPreferences: true)
+        let copy = try launch.spawn(files: proofFiles)
         // The app's own window has to be up, so that a child window is tried on it.
         let request = try DriverJSON.encode(LiveRequest(id: "proof", command: .hello))
         copy.writeLine(request)

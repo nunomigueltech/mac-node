@@ -29,7 +29,7 @@ struct IOSUIDriver: UIDriver {
         case .screenshot: break
         case .tree(let maxDepth):
             return try readTreeInScreenshotPixels(maxDepth: maxDepth)
-        case .logs(let maxBytes): return UIResult(logs: try readAppLogs(maxBytes: maxBytes))
+        case .logs(let maxBytes): return UIResult(logs: try readAppLogs(maxBytes: maxBytes, from: files.appOutputLog))
         case .tap(let target, _, _, _): try tap(target)
         case .type(let text):
             try withTemporaryFile(files.typedText, containing: text) { try runAXe(AXeInvocation.type(fileAt: $0.path, udid: simulator.udid)) }

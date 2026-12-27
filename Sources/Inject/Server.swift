@@ -15,6 +15,30 @@ enum Harness {
             }
         } while Date() < until
     }
+    /// The SQLite files this process holds open, and whether each is under its own temporary folder.
+    static func openDatabases() -> [OpenDatabase] {
+        func resolved(_ path: String) -> String {
+            var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+            return realpath(path, &buffer) == nil ? path : String(cString: buffer)
+        }
+        let temporary = resolved(NSTemporaryDirectory()) + "/"
+        var paths: Set<String> = []
+        for descriptor in 0..<getdtablesize() {
+            var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            guard fcntl(descriptor, F_GETPATH, &buffer) != -1 else { continue }
+            let path = String(cString: buffer)
+            let isDatabase = [".sqlite", ".store", ".db"].contains { path.hasSuffix($0) }
+            if isDatabase { paths.insert(path) }
+        }
+        return paths.sorted().map { OpenDatabase(path: $0, isTemporary: $0.hasPrefix(temporary)) }
+    }
+
+    /// What this copy wrote under its own preferences suite goes with it. Callable off the main thread, which
+    /// may hang while the copy has to end.
+    nonisolated static func removeCleanStorePreferences() {
+        UserDefaults.standard.removePersistentDomain(forName: "com.carrelwriter.clean-store-harness\(getpid())")
+    }
+
     static func switchOnAccessibility() {
         NSApp.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
     }
@@ -61,15 +85,26 @@ final class Server {
                 CFRunLoopWakeUp(CFRunLoopGetMain())
                 done.wait()
             }
-            UserDefaults.standard.removePersistentDomain(forName: "com.carrelwriter.clean-store-harness\(getpid())")
+            Harness.removeCleanStorePreferences()
             exit(0)
+        }
+    }
+
+    /// An answer that cannot be encoded is answered with the reason, so that the copy stays.
+    private func encodedReply(_ response: DriverResponse) throws -> Data {
+        do {
+            return try DriverJSON.encode(response)
+        } catch {
+            say("cannot encode a reply: \(error)")
+            return try DriverJSON.encode(DriverResponse(
+                id: response.id, exitCode: 70, message: "The app's answer could not be encoded: \(error)"))
         }
     }
 
     func reply(_ response: DriverResponse) {
         var data: Data
         do {
-            data = try DriverJSON.encode(response)
+            data = try encodedReply(response)
         } catch {
             // The request still gets its answer, and the copy goes on.
             say("cannot encode a reply: \(error)")
@@ -124,19 +159,28 @@ final class Server {
 
     func post(_ event: NSEvent) { NSApp.postEvent(event, atStart: false) }
 
-    func key(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags) {
-        makeKeyEvents(characters, code: code, modifiers: modifiers).forEach(post)
+    /// Types a character of a text. It is written into its event, so a pending dead key does not change it: the
+    /// app finishes the accent and then takes the character.
+    func type(_ characters: String, code: UInt16) {
+        makeKeyEvents(characters, code: code, modifiers: [], composesWithDeadKey: false).forEach(post)
     }
 
-    /// The key's down and up events, or none when no window could get them.
-    func makeKeyEvents(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags) -> [NSEvent] {
+    /// The key's down and up events, or none when no window could get them. With `composesWithDeadKey`, a key
+    /// pressed while a dead key's accent is pending composes with it.
+    func makeKeyEvents(
+        _ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags, composesWithDeadKey: Bool
+    ) -> [NSEvent] {
         // A menu's shortcut works with no window open; other keys need one to go to.
         let isCommandChord = modifiers.contains(.command)
         let window = keyWindow
+        // With option too the keyboard layout decides what the key gives: a symbol, or a dead key. The key after a
+        // dead key composes with it only when its event is made the same way.
+        let isFromLayout = isCommandChord || modifiers.contains(.option)
+            || composesWithDeadKey && (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
         guard isCommandChord || window != nil else { return [] }
         return [NSEvent.EventType.keyDown, .keyUp].compactMap { type in
-            isCommandChord
-                ? commandChordEvent(isDown: type == .keyDown, code: code, modifiers: modifiers)
+            isFromLayout
+                ? layoutKeyEvent(isDown: type == .keyDown, code: code, modifiers: modifiers)
                 : NSEvent.keyEvent(
                     with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
                     windowNumber: window?.windowNumber ?? 0, context: nil, characters: characters,
@@ -144,9 +188,10 @@ final class Server {
         }
     }
 
-    /// A menu tells ⌘L from ⇧⌘L only by the characters that the keyboard layout gives the key, so a shortcut's event
-    /// is made from its key code. In one made with the characters written in, ⌘L chooses the ⇧⌘L item.
-    private func commandChordEvent(isDown: Bool, code: UInt16, modifiers: NSEvent.ModifierFlags) -> NSEvent? {
+    /// An event made from the key code gets its characters from the keyboard layout. A menu tells ⌘L from ⇧⌘L only
+    /// by them: in an event made with the characters written in, ⌘L chooses the ⇧⌘L item. The same holds for what
+    /// option gives.
+    private func layoutKeyEvent(isDown: Bool, code: UInt16, modifiers: NSEvent.ModifierFlags) -> NSEvent? {
         let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: isDown)
         // Without this the event carries the keys that are held on the desktop.
         event?.flags = CGEventFlags(rawValue: UInt64(modifiers.rawValue))

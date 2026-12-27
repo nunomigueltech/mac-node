@@ -126,7 +126,7 @@ struct LiveCommandRunner: MacAppCommandRunning {
 
         let response = try exchange(.macui(arguments: arguments), text: text)
         if case .capture(let outputPath) = action, try !response.writePNG(to: outputPath) {
-            throw CommandLineError.internalFailure("The hidden copy's capture has no picture")
+            throw CommandLineError.internalFailure("The live app's capture has no picture")
         }
         return MacAppAnswer(window: response.window, tree: response.tree)
     }
@@ -165,7 +165,7 @@ struct LiveCommandRunner: MacAppCommandRunning {
     }
 
     private static func makeError(for response: DriverResponse) -> CommandLineError {
-        let message = response.message ?? "The hidden copy failed with exit code \(response.exitCode)"
+        let message = response.message ?? "The live app failed with exit code \(response.exitCode)"
         return CommandLineError.makeCallerError(exitCode: response.exitCode, message: message)
             ?? .internalFailure(message)
     }

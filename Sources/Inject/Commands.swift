@@ -9,6 +9,7 @@ enum Commands {
     static var lastPoint: NSPoint?
     static var server: Server { .shared }
     private static let windowWaitSeconds: TimeInterval = 20
+    private static let databaseWaitSeconds: TimeInterval = 3
 
     static func run(_ line: String, _ done: @escaping () -> Void) {
         let request: LiveRequest
@@ -37,7 +38,7 @@ enum Commands {
                 let named = title.isEmpty ? "" : ": \(title.debugDescription)"
                 response = DriverResponse(
                     id: request.id,
-                    error: MacUIError.invalidInput("The app asked something in a dialog that a live session cannot show\(named). "
+                    error: MacUIError.invalidInput("The app asked something in a dialog that a live app cannot show\(named). "
                         + "The app may show no further dialog: start a new session"))
             }
             server.reply(response)
@@ -59,6 +60,16 @@ enum Commands {
             server.after(0.05, tick)
         }
         func ok() -> DriverResponse { DriverResponse(id: request.id, window: canvasFrame) }
+        /// The answer to `hello`.
+        func describeStartedCopy() -> DriverResponse {
+            let databases = Harness.openDatabases()
+            if let problem = OpenDatabase.findProblem(databases) {
+                return DriverResponse(id: request.id, exitCode: 70, message: problem)
+            }
+            var response = ok()
+            response.openDatabases = databases.map(\.path)
+            return response
+        }
         /// The end of an action that may go on after it returns.
         func finish(_ error: Error?) {
             if let error { return answer(DriverResponse(id: request.id, error: error)) }
@@ -73,7 +84,13 @@ enum Commands {
                         return answer(DriverResponse(id: request.id, exitCode: 70, message: "The app opened no window"))
                     }
                     Harness.switchOnAccessibility()
-                    server.after(0.3) { answerWhenQuiet(ok) }
+                    server.after(0.3) { waitForOpenDatabase { answerWhenQuiet(describeStartedCopy) } }
+                }
+            case .quit:
+                answer(ok())
+                server.after(0.1) {
+                    Harness.removeCleanStorePreferences()
+                    NSApp.terminate(nil)
                 }
             case .drag(let gesture):
                 try drag(gesture, finish)
@@ -109,11 +126,11 @@ enum Commands {
                 let holdsFunction = arguments.suffix(2) == ["--modifier", "fn"]
                 if holdsFunction { arguments.removeLast(2) }
                 guard case .targetBound(_, let action) = try MacUICommandLine.parse(arguments) else {
-                    throw MacUIError.invalidInput("\(arguments.first ?? "") is not supported in a live session")
+                    throw MacUIError.invalidInput("\(arguments.first ?? "") is not supported in a live app")
                 }
                 switch action {
                 case .capture:
-                    guard let png = Picture.png() else { throw MacUIError.invalidInput("The app has no window to draw") }
+                    guard let png = Picture.png() else { throw MacUIError.invalidInput(noWindowMessage) }
                     answer(DriverResponse(id: request.id, window: canvasFrame, pngBase64: png.base64EncodedString()))
                 case .tree(let maxDepth):
                     let elements = Elements.read()
@@ -131,20 +148,61 @@ enum Commands {
                     type(request.text ?? "") { answerWhenQuiet(ok) }
                 case .key(let key, let modifiers):
                     guard !holdsFunction || key.name == "f" && modifiers.isEmpty else {
-                        throw MacUIError.invalidInput("Of the fn shortcuts, only fn-F works in a live session")
+                        throw MacUIError.invalidInput("Of the fn shortcuts, only fn-F works in a live app")
                     }
                     try send(key, modifiers, holdsFunction: holdsFunction, finish)
                 case .menu(let items):
                     try choose(items, finish)
                 case .scroll(let direction, let amount, let windowPoint):
                     try scroll(direction, amount: amount, at: windowPoint, finish)
-                case .terminate, .resize:
-                    throw MacUIError.invalidInput("\(arguments.first ?? "") is not supported in a live session")
+                case .resize(let width, let height):
+                    let requested = Size(width: Double(width), height: Double(height))
+                    let window = try resizeMainWindow(to: requested)
+                    // Read once the app is quiet: SwiftUI can take a size back.
+                    answerWhenQuiet {
+                        do {
+                            let reached = Size(width: window.frame.width, height: window.frame.height)
+                            try WindowResize.checkReached(reached, requested: requested)
+                            return ok()
+                        } catch {
+                            return DriverResponse(id: request.id, error: error)
+                        }
+                    }
+                case .terminate:
+                    throw MacUIError.invalidInput("\(arguments.first ?? "") is not supported in a live app")
                 }
             }
         } catch {
             answer(DriverResponse(id: request.id, error: error))
         }
+    }
+
+    private static let noWindowMessage =
+        "The app has no open window (cmd-W closes it). Reopen it from the Window menu with menu_select, "
+        + "for Carrel Writer: [\"Window\", \"Carrel Writer\"]"
+
+    /// Gives the main window the size, within the limits that hold when a user resizes it, and keeps its top left
+    /// corner. Returns the window.
+    private static func resizeMainWindow(to requested: Size) throws -> NSWindow {
+        let titled = server.visible.filter { $0.styleMask.contains(.titled) && !($0 is NSPanel) && $0.sheetParent == nil }
+        guard let window = NSApp.mainWindow.flatMap({ $0.isVisible && $0.sheetParent == nil ? $0 : nil }) ?? titled.first
+        else { throw MacUIError.invalidInput(noWindowMessage) }
+        try checkIsNotBehindModalDialog(window)
+        // As for a drag, and as for a user. A new frame would also be lost on leaving full screen.
+        guard !isInImitatedFullScreen(window) else {
+            throw MacUIError.invalidInput(
+                "The window is in full screen and cannot be resized: choose Exit Full Screen first")
+        }
+        guard window.styleMask.contains(.resizable) else { throw MacUIError.invalidInput("The window cannot be resized") }
+        let contentMinimum = window.frameRect(forContentRect: NSRect(origin: .zero, size: window.contentMinSize)).size
+        let wanted = NSSize(
+            width: min(max(requested.width, window.minSize.width, contentMinimum.width), window.maxSize.width),
+            height: min(max(requested.height, window.minSize.height, contentMinimum.height), window.maxSize.height))
+        let size = window.delegate?.windowWillResize?(window, to: wanted) ?? wanted
+        window.setFrame(
+            NSRect(x: window.frame.minX, y: window.frame.maxY - size.height, width: size.width, height: size.height),
+            display: true)
+        return window
     }
 
     private static var canvasFrame: Frame? {
@@ -158,6 +216,16 @@ enum Commands {
             let shown = server.visible.contains { $0.styleMask.contains(.titled) }
             if shown, NSApp.keyWindow != nil || Date() > end { return done(true) }
             if Date() > end { return done(false) }
+            server.after(0.05, poll)
+        }
+        poll()
+    }
+
+    /// The store can open a moment after the window, so its file is waited for before it is looked at.
+    private static func waitForOpenDatabase(_ done: @escaping () -> Void) {
+        let end = Date(timeIntervalSinceNow: databaseWaitSeconds)
+        func poll() {
+            guard Harness.openDatabases().isEmpty, Date() < end else { return done() }
             server.after(0.05, poll)
         }
         poll()
@@ -369,7 +437,7 @@ enum Commands {
         guard let control = sequence(first: hit, next: { $0?.superview }).lazy.compactMap({ $0 as? NSControl }).first,
             let action = control.action, sharedSpellingActions.contains(NSStringFromSelector(action))
         else { return }
-        throw MacUIError.refused("This control changes something outside the copy; it is not available in a live session")
+        throw MacUIError.refused("This control changes something outside the copy; it is not available in a live app")
     }
 
     static func checkIsEnabled(_ object: NSObject) throws {
@@ -399,7 +467,7 @@ enum Commands {
             // Several keys for each turn of the run loop: the app then lays out and counts once for all of them.
             for character in characters.prefix(keysPerTurn) {
                 let code: UInt16 = character == "\n" ? 36 : character == "\t" ? 48 : 0
-                server.key(character == "\n" ? "\r" : String(character), code: code, modifiers: [])
+                server.type(character == "\n" ? "\r" : String(character), code: code)
             }
             characters.removeFirst(min(keysPerTurn, characters.count))
             server.after(0.005, next)
@@ -444,7 +512,8 @@ enum Commands {
             // A real key equivalent validates the menu first; a background app's menus can be stale.
             for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] { server.refresh(menu) }
         }
-        let events = server.makeKeyEvents(characters, code: key.macKeyCode, modifiers: flags)
+        let events = server.makeKeyEvents(
+            characters, code: key.macKeyCode, modifiers: flags, composesWithDeadKey: true)
         // The keyboard layout gives a shortcut's event its characters, which need not be the ones named here.
         if let event = events.first {
             let typed = chord(event.charactersIgnoringModifiers ?? "", flags)
@@ -476,10 +545,10 @@ enum Commands {
     /// Refuses what would put a window of another process, or a menu, on the desktop.
     private static func checkStaysInApp(_ typed: KeyChord, _ flags: NSEvent.ModifierFlags) throws {
         guard !typed.opensSystemWindow else {
-            throw MacUIError.refused("This shortcut opens a system window; it is not allowed in a live session")
+            throw MacUIError.refused("This shortcut opens a system window; it is not allowed in a live app")
         }
         guard !typed.opensHelpSearch else {
-            throw MacUIError.refused("shift-cmd-slash opens the Help menu; it is not allowed in a live session")
+            throw MacUIError.refused("shift-cmd-slash opens the Help menu; it is not allowed in a live app")
         }
         // A service is another process, and its key equivalent would run it without its menu item being chosen.
         guard flags.contains(.command) || flags.contains(.control), let servicesMenu = NSApp.servicesMenu else { return }
@@ -556,7 +625,7 @@ enum Commands {
     }
 
     private static func makeOpenMenuError(_ input: String) -> MacUIError {
-        .invalidInput("A menu is open, and a live session cannot give it \(input): click one of its items, or press escape")
+        .invalidInput("A menu is open, and a live app cannot give it \(input): click one of its items, or press escape")
     }
 
     /// Told by action and by the system's Services menu, never by title, which is translated.
@@ -575,7 +644,7 @@ enum Commands {
     /// happen where the action is replaced; this tells the caller why.
     static func checkStaysHidden(_ item: NSMenuItem) throws {
         guard !isAvailable(item) else { return }
-        throw MacUIError.refused("\(item.title.debugDescription) is not available in a live session")
+        throw MacUIError.refused("\(item.title.debugDescription) is not available in a live app")
     }
 
     static func findItem(_ title: String, in menu: NSMenu) throws -> NSMenuItem {

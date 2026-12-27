@@ -64,8 +64,8 @@ struct ActiveSessionResolver {
             case .ending, .ended: throw makeInactiveError(id, status)
             case .waiting:
                 try store.touchActivity(id, now: clock())
-                let keepPlaceAdvice = "call again within \(Int(SessionLimits.unpolledWaitSeconds)) s to keep the place"
-                throw CommandLineError.busy("\(status.message); \(keepPlaceAdvice)")
+                let keepPlaceAdvice = "To stay in line, call again within \(Int(SessionLimits.unpolledWaitSeconds)) s."
+                throw CommandLineError.busy("\(status.message) \(keepPlaceAdvice)")
             case .starting:
                 let secondsLeft = deadline.timeIntervalSinceNow
                 guard secondsLeft > 0 else { throw CommandLineError.busy("Session \(id) is still starting") }

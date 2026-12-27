@@ -461,12 +461,12 @@ describe("status", () => {
     const status: StatusResult = {
       ...noStatusJobs,
       resources: [{ name: "mac-desktop", holder: { session_id: sessionId, client: "agent", since: "2026-01-01T14:02:00Z" } }],
-      sessions: [{ session_id: sessionId, target: "mac", state: "active", message: "Running" }] as StatusResult["sessions"],
+      sessions: [{ session_id: sessionId, target: "desktop", state: "active", message: "Running" }] as StatusResult["sessions"],
     };
     const { out } = await run(["status"], { status: () => status });
     assert.match(out[0] ?? "", new RegExp(`^mac-desktop: agent session ${sessionId} since \\d\\d:\\d\\d$`));
     assert.ok(out.includes("Sessions: 1"));
-    assert.ok(out.includes(`  ${sessionId} mac active: Running`));
+    assert.ok(out.includes(`  ${sessionId} desktop active: Running`));
   });
 
   it("reportsUnreadableMemoryPressureAsUnknown", async () => {
@@ -494,7 +494,7 @@ describe("status", () => {
 describe("wait-session", () => {
   const sessionId = "20260101-140200-abcdef";
   const sessionState = (state: string, message: string, extra: object = {}) => ({
-    session_id: sessionId, state, message, target: "mac", ...extra,
+    session_id: sessionId, state, message, target: "desktop", ...extra,
   });
   const waitingFor = (place: string) => sessionState("waiting", `Waiting for mac-desktop: ${place} in line…`);
 

@@ -31,14 +31,14 @@ public struct HiddenTestReport: Codable, Equatable, Sendable {
         "\(unsupported): \(what). \(useKindUI)"
     }
 
-    /// Rewords what the harness says to the client of a live session, and adds that advice.
+    /// Rewords what the harness says to the client of a live app, and adds that advice.
     public mutating func adviseKindUI() {
         for index in failures.indices {
             var message = failures[index].message
                 .replacing("; end the session and start a new one", with: "")
                 .replacing(". The app may show no further dialog: start a new session", with: "")
-            if message.contains("live session") {
-                message = message.replacing("live session", with: "hidden copy")
+            if message.contains("live app") {
+                message = message.replacing("live app", with: "hidden copy")
                     + ". \(Self.unsupported). \(Self.useKindUI)"
             }
             failures[index].message = message

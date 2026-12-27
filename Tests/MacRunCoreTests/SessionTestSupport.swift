@@ -482,11 +482,11 @@ final class SessionTestEnvironment: @unchecked Sendable {
 
     func createSession(
         target: SessionTarget, device: String? = nil, driver: SessionDriver = .macui, client: ClientKind = .agent,
-        app: SessionApp = sessionTestApp
+        app: SessionApp = sessionTestApp, fixture: String? = nil
     ) throws -> SessionID {
         let request = SessionRequest(
             target: target, appJobID: "20261214-093000-a1b2c3", device: device,
-            driver: target == .mac ? driver : nil, client: client, submittedAt: clock.now)
+            driver: target == .mac ? driver : nil, fixture: fixture, client: client, submittedAt: clock.now)
         return try store.create(request, app: app, now: clock.now)
     }
 
@@ -543,15 +543,43 @@ extension SessionTestEnvironment {
 /// Stands in for the hidden copies: nothing is signed or started.
 final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
     final class Copy: LiveCopyProcess {
-        let processID: Int32 = 4242
+        let processID: Int32
+        let openDatabases: [String]
         var exit: String?
         private(set) var isStopped = false
+        private(set) var isQuit = false
+        var onQuit: () -> Void = {}
+        private(set) var wasQuitAbandoned = false
+
+        init(processID: Int32, openDatabases: [String]) {
+            self.processID = processID
+            self.openDatabases = openDatabases
+        }
 
         func findExit() -> String? { exit }
 
         func stop(log: (String) -> Void) { isStopped = true }
+
+        func quit(log: (String) -> Void, isAbandoned: () -> Bool) -> Bool {
+            isQuit = true
+            onQuit()
+            wasQuitAbandoned = isAbandoned()
+            return wasQuitAbandoned
+        }
     }
 
+    struct Launch {
+        let arguments: [String]
+        let emptiesPreferences: Bool
+    }
+
+    /// The database each copy opens, from the number of the launch and the launch's arguments.
+    var openDatabases: @Sendable (Int, [String]) -> [String] = { number, _ in ["/copy/tmp/run-\(number)/carrel.sqlite"] }
+    /// Why the launch with this number fails, if it does.
+    var launchFailure: @Sendable (Int) -> String? = { _ in nil }
+    var onLaunch: @Sendable (Int) -> Void = { _ in }
+    var onQuit: @Sendable () -> Void = {}
+    private(set) var launches: [Launch] = []
     private(set) var preparedBundleIDs: [String] = []
     private(set) var startedCopies: [Copy] = []
 
@@ -566,8 +594,17 @@ final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
 
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws {}
 
-    func start(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> any LiveCopyProcess {
-        let copy = Copy()
+    func launch(
+        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void,
+        isAbandoned: () -> Bool
+    ) throws -> any LiveCopyProcess {
+        launches.append(Launch(arguments: arguments, emptiesPreferences: emptiesPreferences))
+        let number = launches.count
+        onLaunch(number)
+        if let failure = launchFailure(number) { throw LiveCopyError(failure) }
+        if isAbandoned() { throw LiveCopyError("The wait for the hidden copy was given up") }
+        let copy = Copy(processID: Int32(4241 + number), openDatabases: openDatabases(number, arguments))
+        copy.onQuit = onQuit
         startedCopies.append(copy)
         return copy
     }

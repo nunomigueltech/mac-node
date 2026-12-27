@@ -5,6 +5,7 @@ import type {
   SessionDriver,
   SessionStateResult,
   KeyModifier,
+  RequestedTarget,
   SessionTarget,
   UiAction,
   UiOptions,
@@ -16,13 +17,13 @@ const startBudgetMs = 45_000;
 const maxStartPollWaitSeconds = 10;
 const readBudgetMs = 40_000;
 const endBudgetMs = 10_000;
-const idleReleaseAdvice = "A session releases itself after 2 minutes without a call (a live session after 15).";
+const idleReleaseAdvice = "A session releases itself after 2 minutes without a call (a live app after 15).";
 
 /** Actions that only observe the app, so asking again after an unreachable Mac is safe. */
 const readActions: readonly UiAction[] = ["screenshot", "tree", "logs"];
 
 export interface StartSessionRequest {
-  target: SessionTarget;
+  target: RequestedTarget;
   appJobId: string;
   device?: string;
   driver?: SessionDriver;
@@ -195,7 +196,7 @@ function describeStartMessage(session: SessionStateResult): string {
     case "starting":
       return `${session.message}. Call screenshot shortly to see the app.`;
     case "waiting":
-      return `Session ${session.session_id} is waiting in line: ${session.message} Call mac_wait with this session_id, and again while the result has next; then call screenshot. A session loses its place 120 s after the last poll.`;
+      return `Session ${session.session_id} is waiting in line: ${session.message} To stay in line, call mac_wait with this session_id, and again while the result has next; then call screenshot. A session loses its place 120 s after the last poll.`;
     default:
       return session.message;
   }

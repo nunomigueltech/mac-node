@@ -320,6 +320,27 @@ struct SessionKeeperTests {
         }
     }
 
+    @Test(arguments: [("com.carrelwriter", true), ("dev.macnode.fixture", false)])
+    func pointsAWaitingDesktopSessionToTargetLiveOnlyForCarrelWriter(bundleID: String, hasHint: Bool) throws {
+        let environment = try SessionTestEnvironment()
+        var app = sessionTestApp
+        app.bundleID = bundleID
+        let id = try environment.createSession(target: .mac, app: app)
+        let held = try environment.holdResource(.macDesktop, as: LockHolder(jobID: otherJob, client: .ci, since: sessionTestStart))
+        defer { held.release() }
+        let store = environment.store
+        let waitingStatus = ObservedStatus()
+        let script = TickScript()
+        script.on(tick: 1) { waitingStatus.record(try? store.readStoredStatus(id)) }
+        script.on(tick: 2) { try? store.requestEnd(id) }
+
+        _ = environment.makeKeeper(onSleep: script.tick).run(id)
+
+        let message = try #require(waitingStatus.value).message
+        let hint = " For Carrel Writer, end this and start target live unless you need the real desktop."
+        #expect(message.hasSuffix("…\(hasHint ? hint : "")"))
+    }
+
     @Test func waitsForAHeldResourceAndTakesItWhenTheHolderReleasesIt() throws {
         let environment = try SessionTestEnvironment()
         let id = try environment.createSession(target: .mac)

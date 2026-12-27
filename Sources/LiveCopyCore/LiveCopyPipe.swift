@@ -26,9 +26,11 @@ public struct LiveCopyPipe {
         harnessLog = files.harnessLog
     }
 
-    /// Sends one command and waits for its reply. The caller holds the session's `action.lock`.
+    /// Sends one command and waits for its reply, until `timeoutSeconds` pass or `isAbandoned` answers yes. The
+    /// caller holds the session's `action.lock`, or is the keeper while the caller that holds it waits.
     public func exchange(
-        _ command: DriverCommand, text: String? = nil, timeoutSeconds: TimeInterval
+        _ command: DriverCommand, text: String? = nil, timeoutSeconds: TimeInterval,
+        isAbandoned: () -> Bool = { false }
     ) throws -> DriverResponse {
         let request = LiveRequest(id: UUID().uuidString, command: command, text: text)
         // Only this request's reply may be in the file. The copy appends, so its next write is at the new start.
@@ -42,6 +44,7 @@ public struct LiveCopyPipe {
                 return response
             }
             guard hasCopy else { throw makeExitedError() }
+            guard !isAbandoned() else { throw LiveCopyError("The wait for the hidden copy was given up") }
             guard Date() < deadline else {
                 throw LiveCopyError(
                     "The hidden copy did not answer within \(Int(timeoutSeconds)) s; end the session and start a new one")

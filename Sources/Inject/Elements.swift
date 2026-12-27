@@ -118,7 +118,8 @@ struct Elements {
     static var primaryHeight: CGFloat { NSScreen.screens.first?.frame.height ?? 1080 }
 
     static func topLeftFrame(of frame: NSRect) -> Frame {
-        Frame.ofFinite(x: frame.minX, y: primaryHeight - frame.maxY, width: frame.width, height: frame.height)
+        Frame(x: frame.minX, y: primaryHeight - frame.maxY, width: frame.width, height: frame.height)
+            .zeroedIfNotFinite
     }
 
     @MainActor

@@ -32,6 +32,8 @@ public enum DriverCommand: Equatable, Codable, Sendable {
     case provideFile(path: String)
     /// Apple's accessibility audit of the copy, for the audit types of these names.
     case audit(types: [String])
+    /// Ends the app as its Quit item does, so that what it saves on quitting is saved.
+    case quit
 }
 
 public enum MouseButton: String, CaseIterable, Codable, Sendable {
@@ -195,6 +197,8 @@ public struct DriverResponse: Equatable, Codable, Sendable {
     public var findings: [AuditFinding]?
     /// What `audit` could not check, in words.
     public var skipped: [String]?
+    /// The database files a live app's copy holds open, in its answer to `hello`.
+    public var openDatabases: [String]?
 
     public init(
         id: String, exitCode: Int32 = 0, message: String? = nil, window: Frame? = nil,

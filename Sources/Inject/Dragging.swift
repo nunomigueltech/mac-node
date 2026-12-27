@@ -44,7 +44,7 @@ extension Commands {
         // A resize may end outside the window.
         guard isResize || !isOnResizeEdge(from, of: window) else {
             throw MacUIError.invalidInput(
-                "A drag from this window edge would resize the window in a way a live session cannot")
+                "A drag from this window edge would resize the window in a way a live app cannot")
         }
         if let hit = window.accessibilityHitTest(from) as? NSObject { try checkIsEnabled(hit) }
         capturedMenu = nil
@@ -94,7 +94,7 @@ extension Commands {
             }
             guard blockedDragStarts == blockedBefore else {
                 return release(at: from, MacUIError.invalidInput(
-                    "The app answered this drag with a system drag that a live session cannot imitate; nothing was dropped"))
+                    "The app answered this drag with a system drag that a live app cannot imitate; nothing was dropped"))
             }
             guard step <= dragSteps else {
                 // A system drag can also start on the last step or while the pointer rests: look again after the rest.
@@ -165,7 +165,7 @@ extension Commands {
         if isOnBareTitleBar { return true }
         // Guessing "no" would let a test that expects the window to stay pass on a macOS without this question.
         guard let method = class_getInstanceMethod(type(of: window), selector) else {
-            throw MacUIError.invalidInput("A live session cannot tell on this macOS whether this drag moves the window")
+            throw MacUIError.invalidInput("A live app cannot tell on this macOS whether this drag moves the window")
         }
         typealias Fn = @convention(c) (AnyObject, Selector, NSEvent) -> Bool
         return unsafeBitCast(method_getImplementation(method), to: Fn.self)(window, selector, mouseDown)

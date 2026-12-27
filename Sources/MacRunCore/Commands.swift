@@ -109,7 +109,7 @@ struct MacRun {
             }
         guard isRefused else { return }
         throw CommandLineError.refused(
-            "A development root allows only live sessions and hidden-ui jobs; unset \(MacTestPaths.developmentRootVariable)")
+            "A development root allows only live apps and hidden-ui jobs; unset \(MacTestPaths.developmentRootVariable)")
     }
 
     private func execute(_ command: Command) throws -> CommandResult {
