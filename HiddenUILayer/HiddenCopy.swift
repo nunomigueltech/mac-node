@@ -51,7 +51,8 @@ final class HiddenCopy {
         log = files.harnessLog
         let launch = CopyLaunch(
             executable: URL(filePath: appPath).appending(path: "Contents/MacOS/\(executableName)"), arguments: arguments,
-            harness: URL(filePath: harness), limitSeconds: limitSeconds)
+            harness: URL(filePath: harness), limitSeconds: limitSeconds,
+            drawsMenuStandIns: HiddenTestRun.environment[HiddenTestEnvironment.menuStandIns] != nil)
         process = try launch.startAndAwaitWindow(files: files) { print($0) }
         pipe = LiveCopyPipe(files: files)
         target = ["--pid", "\(process.processID)", "--bundle-id", bundleID, "--app-path", appPath]

@@ -171,9 +171,10 @@ struct SessionKeeper {
     }
 
     private func startLiveCopy(of session: RunningSession) throws {
-        try liveCopies.prove(
+        session.status.note = try liveCopies.prove(
             session.status.app, files: store.files(for: session.id), fixture: session.request.fixture,
-            log: { log($0, session) })
+            log: { log($0, session) }
+        ).note
         try launchLiveCopy(of: session, extraArguments: [], isFirstStart: true)
     }
 

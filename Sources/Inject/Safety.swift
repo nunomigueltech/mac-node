@@ -589,6 +589,16 @@ final class UnknownProofWindow: NSWindow {}
 
 nonisolated(unsafe) var proofFinished = false
 
+/// The menu proof; ends the process with what it found.
+@MainActor
+private func proveMenus(over window: NSWindow?) -> Never {
+    say("PROVE menu presenting")
+    let problem = if let window { RealMenu.findProofProblem(over: window) } else { "the app had no window" as String? }
+    say(problem.map { "PROVE menu failed: \($0)" } ?? "PROVE menu passed")
+    proofFinished = true
+    _exit(problem == nil ? 0 : 93)
+}
+
 /// Two deliberate proofs, each with red 40-point squares in a corner. `block`: a panel and a window of classes of our
 /// own are shown every public way with alpha 1, one of them as a child of the app's window; the block must refuse both
 /// by name and keep them out of the window server. `guard`: the block is stepped around with AppKit's own saved
@@ -622,6 +632,7 @@ func proveGuard(_ mode: String) {
             }
             let own = NSApp.windows.first { $0.isVisible && listed($0) } ?? NSApp.windows.first { $0.isVisible }
             say("PROVE \(mode) showing at utc=\(Date().ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true)))")
+            if mode == "menu" { proveMenus(over: own) }
             var proofs: [NSWindow] = []
             if mode == "block" {
                 let panel = make(UnknownProofPanel.self), child = make(UnknownProofWindow.self)

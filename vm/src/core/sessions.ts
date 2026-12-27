@@ -178,8 +178,13 @@ async function waitUntilActiveOrEnded(node: MacNode, sessionId: string, deadline
   }
 }
 
+/** `message`, followed by the session's note if it has one. */
+export function appendSessionNote(message: string, { note }: SessionStateResult): string {
+  return note === undefined ? message : `${message.replace(/\.?$/, ".")} ${note}`;
+}
+
 function describeStart(session: SessionStateResult): StartedSession {
-  const message = describeStartMessage(session);
+  const message = appendSessionNote(describeStartMessage(session), session);
   return {
     session_id: session.session_id,
     state: session.state,

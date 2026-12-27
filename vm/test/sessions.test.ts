@@ -55,6 +55,19 @@ describe("startSession", () => {
     assert.deepEqual(fake.calls.map((words) => words[0]), ["session-start", "session", "session", "ui"]);
   });
 
+  it("tellsTheSessionsNoteWithItsStart", async () => {
+    const note = "macOS changed from 27.2.1 (26B131) to 27.3.0 (26C50).";
+    const fake = createFakeNode(([subcommand]) => {
+      if (subcommand === "session-start") return { session_id: sessionId, state: "starting", target: "live" };
+      if (subcommand === "session") return { ...activeSession, message: "Active", note };
+      return { session_id: sessionId, action: "screenshot", screenshot: shot };
+    });
+
+    const started = await startSession(fake.node, { target: "live", appJobId });
+
+    assert.equal(started.message, `Active. ${note}`);
+  });
+
   it("returnsAnEndedSessionWithoutAScreenshot", async () => {
     const fake = createFakeNode(([subcommand]) =>
       subcommand === "session-start"

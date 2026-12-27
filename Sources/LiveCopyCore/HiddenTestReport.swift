@@ -67,6 +67,8 @@ public enum HiddenTestEnvironment {
     public static let folder = "HIDDEN_UI_FOLDER"
     /// How long a copy may live, in seconds.
     public static let limitSeconds = "HIDDEN_UI_LIMIT"
+    /// Set when copies must draw stand-ins for menus.
+    public static let menuStandIns = "HIDDEN_UI_MENU_STAND_INS"
     /// The process id of the `mac-run` that started the test's process.
     public static let runnerProcessID = "HIDDEN_UI_RUNNER"
 }

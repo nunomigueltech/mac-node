@@ -178,6 +178,16 @@ import Testing
 }
 
 @Suite struct DoctorEvaluationTests {
+    @Test func warnsAboutAMacOSChangeAndFailedMenus() {
+        func evaluate(_ lastPassed: String?, _ menuProof: ProofRecords.MenuProof?) -> [DoctorProblem] {
+            DoctorEvaluation.evaluateMacOSProofs(current: "27.3 (B)", lastPassed: lastPassed, menuProof: menuProof)
+        }
+        #expect(evaluate(nil, nil).isEmpty)
+        #expect(evaluate("27.3 (B)", .passed).isEmpty)
+        #expect(evaluate("27.2 (A)", .passed).map(\.status) == [.warn])
+        #expect(evaluate("27.2 (A)", .failed("missing x")).map(\.status) == [.warn, .warn])
+    }
+
     private func details(_ problems: [DoctorProblem]) -> String { problems.map(\.detail).joined(separator: "; ") }
 
     @Test func buildsAPassingCheckWithEmptyFix() {
@@ -660,7 +670,7 @@ import Testing
         #expect(report.checks.map(\.name) == [
             "mac-ip", "build-volume", "folders", "console-user", "screen-awake", "display", "automation-mode",
             "wifi", "xcode", "ios-runtime", "simulators", "installed-tools", "xcdriver", "macui-permissions",
-            "xcode-disk-access", "authorized-key", "ssd-temperature", "memory-pressure", "free-disk", "internal-disk", "desktop", "last-cleanup", "drain",
+            "xcode-disk-access", "authorized-key", "ssd-temperature", "macos-proofs", "memory-pressure", "free-disk", "internal-disk", "desktop", "last-cleanup", "drain",
         ])
         #expect(report.checks.filter { $0.status == .pass }.allSatisfy { $0.fix.isEmpty })
         #expect(report.checks.first { $0.name == "authorized-key" }?.status == .warn)

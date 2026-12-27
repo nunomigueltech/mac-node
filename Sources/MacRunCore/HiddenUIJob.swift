@@ -94,10 +94,14 @@ extension JobExecution {
         let holder = LockHolder(jobID: id.rawValue, client: request.client, since: now())
         let slots = CopySlots(locks: locks, holder: holder, now: now)
         let copies = try stageHiddenCopies(of: builtApp, testBundles: built.bundles, in: stage, host: host)
-        try proveHarness(copies, in: stage, host: host, slots: slots)
+        let proofs = try proveHarness(copies, in: stage, host: host, slots: slots)
 
-        let results = try runHiddenTests(tests, copies: copies, slots: slots, harness: harness, stage: stage)
-        return try makeHiddenUIVerdict(results, selected: tests)
+        let results = try runHiddenTests(
+            tests, copies: copies, slots: slots, harness: harness, stage: stage,
+            drawsMenuStandIns: proofs.drawsMenuStandIns)
+        var verdict = try makeHiddenUIVerdict(results, selected: tests)
+        verdict.summary.warnings = proofs.note.map { [$0] }
+        return verdict
     }
 
     private func readHiddenUIApp(at app: URL) throws -> SessionApp {
@@ -277,7 +281,7 @@ extension JobExecution {
     /// No proof, no test: once per job, on whichever slot is free first.
     private func proveHarness(
         _ copies: [Resource: SessionApp], in stage: HiddenUIStage, host: any LiveCopyHosting, slots: CopySlots
-    ) throws {
+    ) throws -> ProofOutcome {
         let waitStarted = now()
         var taken = try slots.take(isRunningNone: true)
         while taken == nil {
@@ -288,17 +292,20 @@ extension JobExecution {
             Thread.sleep(forTimeInterval: lockPollInterval)
             taken = try slots.take(isRunningNone: true)
         }
-        guard let taken, let app = copies[taken.resource] else { return }
+        guard let taken, let app = copies[taken.resource] else {
+            throw CommandLineError.internalFailure("No hidden copy for the slot that the proofs took")
+        }
         defer { taken.lock.release() }
         let files = SessionFiles(directory: stage.proof, internalDirectory: stage.proof)
         try FileManager.default.createDirectory(at: stage.proof, withIntermediateDirectories: true)
-        try host.prove(app, files: files, fixture: nil, log: log)
+        return try host.prove(app, files: files, fixture: nil, log: log)
     }
 
     // MARK: Running
 
     private func runHiddenTests(
-        _ tests: [HiddenTest], copies: [Resource: SessionApp], slots: CopySlots, harness: URL, stage: HiddenUIStage
+        _ tests: [HiddenTest], copies: [Resource: SessionApp], slots: CopySlots, harness: URL, stage: HiddenUIStage,
+        drawsMenuStandIns: Bool
     ) throws -> [HiddenTestResult] {
         let limitSeconds = request.testTimeoutSeconds ?? XcodebuildInvocation.defaultTestTimeoutSeconds
         let logs = resultsDirectory.appending(path: "tests", directoryHint: .isDirectory)
@@ -340,7 +347,7 @@ extension JobExecution {
                         HiddenTestEnvironment.folder: folder.path,
                         HiddenTestEnvironment.limitSeconds: String(limitSeconds + Self.harnessLimitMarginSeconds),
                         HiddenTestEnvironment.runnerProcessID: String(getpid()),
-                    ],
+                    ].merging(drawsMenuStandIns ? [HiddenTestEnvironment.menuStandIns: "1"] : [:]) { $1 },
                     log: logs.appending(path: "\(HiddenUIStage.fileName(of: test)).log"))
                 startedBySlot[slot] = StartedHiddenTest(
                     test: test, processID: process.processID, copyFolder: stage.slotFolder(slot))

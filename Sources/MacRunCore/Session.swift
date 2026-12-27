@@ -156,6 +156,8 @@ struct SessionStatus: Codable, Sendable, Equatable {
     var homeGeneration: Int?
     /// The names of the locks the session waits for; set only in state `waiting`.
     var waitingFor: [String]?
+    /// Something the client should know about the session, set once at its start.
+    var note: String?
 
     private enum CodingKeys: String, CodingKey {
         case state
@@ -170,5 +172,6 @@ struct SessionStatus: Codable, Sendable, Equatable {
         case simulator
         case homeGeneration = "home_generation"
         case waitingFor = "waiting_for"
+        case note
     }
 }

@@ -91,7 +91,7 @@ public struct Doctor: Sendable {
             checkMacIP(), checkBuildVolume(), checkFolders(), checkConsoleUser(), checkScreenAwake(),
             checkDisplay(), checkAutomationMode(), checkWifi(), checkXcode(), checkIOSRuntime(),
             checkSimulators(), checkInstalledTools(), checkXCTestDriver(), checkMacUIPermissions(), checkXcodeDiskAccess(), checkAuthorizedKey(),
-            checkSSDTemperature(), checkMemoryPressure(), checkFreeDisk(), checkInternalDisk(), checkDesktop(), checkLastCleanup(), checkDrain(),
+            checkSSDTemperature(), checkMacOSProofs(), checkMemoryPressure(), checkFreeDisk(), checkInternalDisk(), checkDesktop(), checkLastCleanup(), checkDrain(),
         ])
     }
 
@@ -134,6 +134,23 @@ public struct Doctor: Sendable {
         }
         return DoctorCheck(
             name: "build-volume", passDetail: "\(Self.buildVolumePath) is mounted, writable, owned and not indexed",
+            problems: problems)
+    }
+
+    /// Whether the private macOS parts of hidden copies are proven on the macOS that runs now. Only reads.
+    private func checkMacOSProofs() -> DoctorCheck {
+        let directory = paths.root.appending(path: "live", directoryHint: .isDirectory)
+        let current = MacOSRelease.current
+        let lastPassed = ProofRecords.findLastPassedRelease(in: directory)
+        let problems = gathering {
+            let harness = try ExecutableLocation.currentExecutableDirectory().appending(path: LiveCopy.harnessFileName)
+            let records = try ProofRecords(directory: directory, harness: harness, macOS: current)
+            return DoctorEvaluation.evaluateMacOSProofs(
+                current: current.description, lastPassed: lastPassed, menuProof: records.menuProof)
+        }
+        return DoctorCheck(
+            name: "macos-proofs",
+            passDetail: "macOS \(current); the checks of hidden copies last passed on \(lastPassed ?? "none yet")",
             problems: problems)
     }
 
@@ -801,6 +818,25 @@ enum DoctorEvaluation {
             return [.warn("the last nightly cleanup was \(hoursAgo) hours ago", fix: fix)]
         }
         return []
+    }
+
+    static func evaluateMacOSProofs(
+        current: String, lastPassed: String?, menuProof: ProofRecords.MenuProof?
+    ) -> [DoctorProblem] {
+        var problems: [DoctorProblem] = []
+        if let lastPassed, lastPassed != current {
+            problems.append(
+                .warn(
+                    "macOS is \(current), and the checks of hidden copies last passed on \(lastPassed)",
+                    fix: "Start a live session, which runs them again."))
+        }
+        if case .failed(let problem) = menuProof {
+            problems.append(
+                .warn(
+                    "menus in hidden copies are drawn stand-ins on macOS \(current): \(problem)",
+                    fix: "See \(ProofRecords.partsDocument)."))
+        }
+        return problems
     }
 
     static func evaluateDrain(isDraining: Bool) -> [DoctorProblem] {
