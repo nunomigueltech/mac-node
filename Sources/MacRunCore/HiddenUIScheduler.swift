@@ -44,6 +44,8 @@ final class CopySlots {
     /// Calls `body` with each slot of a UI test copy that is free, holding it meanwhile, until `isInterrupted`.
     /// The shared slots are left alone while a live session waits for one.
     func holdEachFreeSlot(isInterrupted: () -> Bool, _ body: (Resource) -> Void) throws {
+        // A job that gave up waiting still asks for a slot, and has no test left for one.
+        wantedLock = nil
         for slot in CopyUse.uiTest.slots {
             guard !isInterrupted() else { return }
             if try Resource.sharedSlots.contains(slot) && isLiveSessionWaiting() { continue }
