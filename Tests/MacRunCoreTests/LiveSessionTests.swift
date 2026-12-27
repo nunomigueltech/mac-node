@@ -130,9 +130,30 @@ struct LiveSessionTests {
         let id = try environment.createSession(target: .live, app: liveApp)
         let copies = environment.liveCopies
 
-        _ = environment.makeKeeper(onSleep: { copies.startedCopies.first?.exit = "signal 9" }).run(id)
+        _ = environment.makeKeeper(onSleep: { copies.startedCopies.first?.exit = "exit 92" }).run(id)
 
         #expect(try environment.store.readStoredStatus(id).endReason == .appExited)
+    }
+
+    @Test func keepsTheSessionWithoutAnAppWhenTheCopyCrashes() throws {
+        let environment = try SessionTestEnvironment()
+        let id = try environment.createSession(target: .live, app: liveApp)
+        let store = environment.store
+        let copies = environment.liveCopies
+        nonisolated(unsafe) var statusAfterTheCrash: SessionStatus?
+
+        _ = environment.makeKeeper(onSleep: {
+            guard copies.startedCopies.first?.isStopped == true else {
+                copies.startedCopies.first?.exit = "exit 91"
+                return
+            }
+            statusAfterTheCrash = try? store.readStoredStatus(id)
+            try? store.requestEnd(id)
+        }).run(id)
+
+        #expect(statusAfterTheCrash?.state == .active)
+        #expect(statusAfterTheCrash?.app.pid == nil)
+        #expect(try store.readStoredStatus(id).endReason == .endedByClient)
     }
 
     // MARK: Proving that a build stays hidden

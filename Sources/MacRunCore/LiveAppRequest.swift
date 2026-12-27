@@ -31,6 +31,8 @@ struct LiveAppRequest: Codable, Sendable, Equatable {
 struct LiveAppResult: Codable, Sendable, Equatable {
     static let sessionEndingError = "The session is ending, so the app was not changed"
     static let killedNote = "The app did not quit and was killed, so what it saves on quitting may be lost"
+    static let newDataNote = "The app opened a new store because this build does not support --kept-store; "
+        + "use a build that does to check what survives a restart"
 
     /// The id of the request this answers.
     var id: String

@@ -9,6 +9,12 @@ public enum CopyEnd {
     /// The line written into a harness log as a copy starts: the log outlives the copy, so it may hold earlier ones.
     public static let startLine = "HARNESS copy start"
 
+    /// Whether `exit` (`exit <code>` or `signal <number>`) is that of an app that crashed. The harness turns a crash
+    /// into exit 91, so that macOS reports none; a signal is one that it does not catch.
+    public static func isCrash(_ exit: String) -> Bool {
+        exit == "exit 91" || exit.hasPrefix("signal ")
+    }
+
     /// What the caller is told, or nil when the log names no reason since the last copy started.
     public static func explanation(ofHarnessLog log: String) -> String? {
         let prefix = "HARNESS " + memoryMarker

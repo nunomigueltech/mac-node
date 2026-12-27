@@ -252,7 +252,8 @@ struct SessionKeeper {
         while true {
             if let exit = session.liveCopy?.findExit() {
                 log("The hidden copy ended with \(exit): \(CopyLaunch.tail(of: store.files(for: session.id).liveHarnessLog))", session)
-                return .appExited
+                guard CopyEnd.isCrash(exit) else { return .appExited }
+                leaveWithoutApp(session, crashedWith: exit)
             }
             let decision = SessionLimits.decide(
                 now: now(),
@@ -301,7 +302,9 @@ struct SessionKeeper {
         guard !isEndAsked(of: session) else { return endingResult }
         do {
             let data = try launchLiveCopy(of: session, extraArguments: arguments, isFirstStart: false)
-            return LiveAppResult(id: request, data: data, note: isKilled ? LiveAppResult.killedNote : nil)
+            let notes = [isKilled ? LiveAppResult.killedNote : nil, data == .new ? LiveAppResult.newDataNote : nil]
+                .compactMap { $0 }
+            return LiveAppResult(id: request, data: data, note: notes.isEmpty ? nil : notes.joined(separator: ". "))
         } catch {
             if isEndAsked(of: session) { return endingResult }
             let failure = "The app did not start again: \(describeForUser(error)). "
@@ -314,6 +317,15 @@ struct SessionKeeper {
     /// The keeper's own loop looks for this once a second; the waits of a quit and a start look for it too.
     private func isEndAsked(of session: RunningSession) -> Bool {
         store.isEndRequested(session.id) || isTerminationRequested()
+    }
+
+    private func leaveWithoutApp(_ session: RunningSession, crashedWith exit: String) {
+        session.liveCopy?.stop(log: { log($0, session) })
+        session.liveCopy = nil
+        session.status.app.pid = nil
+        attempt("record the app's crash", session) {
+            try record(session, state: .active, message: "The app crashed (\(exit)); call app_launch")
+        }
     }
 
     /// Returns whether the copy had to be killed.
