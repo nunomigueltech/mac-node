@@ -1,6 +1,6 @@
 import Foundation
-import XCDriverCore
 import UICore
+import XCDriverCore
 
 /// Acts on the session's own simulator copy through AXe (input, tree, screenshots) and `simctl`.
 /// The udid comes from the session's state, never from the client.

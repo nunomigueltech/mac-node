@@ -216,6 +216,43 @@ private func screenshot(of output: [String: Any]) throws -> [String: Any] {
     try #require(output["screenshot"] as? [String: Any])
 }
 
+/// The hidden copy of a live session as far as `appearance` goes: it takes the look or refuses it.
+private struct AppearanceRunner: MacAppCommandRunning {
+    var refusal: CommandLineError?
+
+    func run(_ arguments: [String]) throws -> MacAppAnswer { preconditionFailure("\(arguments)") }
+    func drag(_ drag: DriverDrag) throws { preconditionFailure("drag") }
+    func setAppearance(_ mode: AppearanceMode) throws {
+        if let refusal { throw refusal }
+    }
+}
+
+struct LiveAppearanceActionTests {
+    @Test func keepsTheLookThatTheCopyTook() throws {
+        let scenario = try UIScenario(target: .live)
+        var driver = try makeDriver(scenario, commands: AppearanceRunner())
+
+        _ = try driver.perform(.appearance(.dark))
+
+        #expect(scenario.files.readSystemAppearance() == .dark)
+    }
+
+    @Test func keepsNoLookThatTheCopyRefused() throws {
+        let scenario = try UIScenario(target: .live)
+        var driver = try makeDriver(scenario, commands: AppearanceRunner(refusal: .invalidInput("no hook")))
+
+        #expect(throws: CommandLineError.self) { try driver.perform(.appearance(.dark)) }
+
+        #expect(scenario.files.readSystemAppearance() == nil)
+    }
+
+    private func makeDriver(_ scenario: UIScenario, commands: AppearanceRunner) throws -> MacOSUIDriver {
+        MacOSUIDriver(
+            appControl: scenario.environment.appControl, files: scenario.files, commands: commands,
+            status: try scenario.status)
+    }
+}
+
 /// A macOS session whose actions go to the XCTest driver, played by a fake that sees the requests.
 private struct XCTestScenario {
     let scenario: UIScenario
@@ -745,7 +782,7 @@ struct MacUIActionTests {
         let error = scenario.uiFailure("appearance", ["--mode", "dark"])
 
         #expect(error?.exitCode == 65)
-        #expect(error?.description.hasPrefix("appearance is iOS only; a macOS app follows the system appearance") == true)
+        #expect(error?.description.hasPrefix("appearance is for iOS and target live only") == true)
         #expect(scenario.tools.calls("launch").isEmpty)
     }
 

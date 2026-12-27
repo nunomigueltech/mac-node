@@ -409,7 +409,7 @@ extension Usage {
           window-resize --width 200..4000 --height 200..4000   macOS only
           open-url --url U | set-location --latitude -90..90 --longitude -180..180   iOS only
           push --payload <JSON object, at most 4096 bytes> | grant --service S | device --action home|lock|siri   iOS only
-          appearance --mode light|dark   iOS only
+          appearance --mode light|dark   iOS and live only
 
         Values of --id, --label, --url and --item must not be empty, start with "-" or contain line breaks.
         Values of --arg may start with "-" but must not be empty or contain line breaks.

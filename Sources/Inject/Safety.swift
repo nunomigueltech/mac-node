@@ -38,7 +38,8 @@ public func harnessBoot() {
     }
 }
 
-/// The look that the session's earlier copy had, before the app draws anything.
+/// The system look the session set before this start, taken on before the app draws anything. A copy whose macOS
+/// cannot do it starts anyway, so that only `appearance` fails.
 @MainActor
 private func adoptSystemAppearance() {
     guard let mode = environment["HARNESS_APPEARANCE"].flatMap(AppearanceMode.init(rawValue:)) else { return }

@@ -273,6 +273,14 @@ struct UICommandLineTests {
         #expect(exitCode("appearance", ["--mode", "sepia"]) == 65)
     }
 
+    @Test func allowsAppearanceOnIOSAndInLiveSessionsButNotOnTheDesktop() throws {
+        let operation = try parse("appearance", ["--mode", "dark"])
+
+        #expect(operation.isSupported(on: .live))
+        #expect(operation.isSupported(on: .ios))
+        #expect(!operation.isSupported(on: .mac))
+    }
+
     @Test func everyDocumentedServiceIsAccepted() throws {
         let services = [
             "all", "calendar", "contacts-limited", "contacts", "location", "location-always", "photos-add", "photos",

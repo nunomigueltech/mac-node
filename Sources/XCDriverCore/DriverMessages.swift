@@ -42,6 +42,7 @@ public enum DriverCommand: Equatable, Codable, Sendable {
     case quit
 }
 
+/// A light or dark look, of an iOS simulator or of what a live app's copy sees as the system's.
 public enum AppearanceMode: String, Codable, Sendable, CaseIterable {
     case light
     case dark

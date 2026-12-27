@@ -47,7 +47,7 @@ mac-node lets agents on a Linux VM build, test and drive native macOS and iOS ap
 - `xcodebuild` can only target simulators in the default device set, so that set is a link into `/Volumes/Build/sims` ([Simulator pool](docs/mac-run.md#simulator-pool)).
 - A UI test that drives another app (Finder, a browser) closes every window it opened and deletes its files in teardown (`addTeardownBlock`), also when it fails; the Mac's desktop is shared. `mac-run` only reports windows the tests left open ([Desktop preparation](docs/mac-run.md#desktop-preparation)); it never closes them.
 - A system dialog on the desktop swallows clicks. `mac-run` never clicks it; runs fail fast with a message naming the dialog instead of hanging ([Desktop preparation](docs/mac-run.md#desktop-preparation)).
-- A macOS app follows the system appearance, which mac-node does not change. `set_appearance` is iOS only and fails with exit 65 on macOS.
+- A macOS app follows the system appearance, which mac-node does not change. `set_appearance` fails with exit 65 in a desktop session; in a live app it changes what that one copy sees ([Live sessions](docs/mac-run.md#live-sessions)).
 
 ## Working method
 
