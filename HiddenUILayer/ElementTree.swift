@@ -39,8 +39,8 @@ enum HiddenElementTypes {
         "AXTabButton": .tab, "AXSwitch": .switch, "AXOutlineRow": .outlineRow, "AXSearchField": .searchField,
         "AXSecureTextField": .secureTextField, "AXDialog": .dialog, "AXSystemDialog": .dialog,
     ]
-    /// Those a query can be asked for. An alert is never in the tree, because a copy cannot show one: the app's
-    /// request for it fails the test's next look, so a count of 0 alerts is true.
+    /// Those a query can be asked for. No node is an alert, as in XCUITest on macOS 26: an `NSAlert` is listed as
+    /// the sheet or dialog that its window is, so `alerts` counts none also while one is open.
     static let supported = Set(byRole.values).union(bySubrole.values)
         .union([.any, .other, .application, .menuBar, .menuBarItem, .alert])
 

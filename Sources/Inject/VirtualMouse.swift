@@ -1,6 +1,7 @@
 import AppKit
 import ObjectiveC
 import UICore
+import XCDriverCore
 
 /// A pointer that exists only inside this process: AppKit is told where it is, and events are made for it.
 /// No event goes to the HID system or to the window server.
@@ -190,8 +191,26 @@ enum VirtualMouse {
 
     // MARK: moving
 
-    /// Glides the pointer to a screen point in a few steps.
-    static func move(to target: NSPoint) {
+    /// Told at once when a dialog opens during a glide, with the request's error: the glide returns only after a later
+    /// request has answered the dialog.
+    static var onDialogDuringGlide: (MacUIError) -> Void = { _ in }
+
+    /// Glides the pointer to a screen point in a few steps. Throws where a dialog opened meanwhile, so that what the
+    /// pointer glided there for is not done.
+    static func move(to target: NSPoint) throws {
+        let dialogBefore = NSApp.modalWindow
+        var interruption: MacUIError?
+        let watch = Timer(timeInterval: 0.05, repeats: true) { timer in
+            MainActor.assumeIsolated {
+                guard let dialog = NSApp.modalWindow, dialog !== dialogBefore else { return }
+                let error = makeInterruptionError(by: dialog)
+                interruption = error
+                timer.invalidate()
+                onDialogDuringGlide(error)
+            }
+        }
+        RunLoop.main.add(watch, forMode: .common)
+        defer { watch.invalidate() }
         let steps = 4
         installPointerState()
         let start = location.x < -20000 ? NSPoint(x: target.x - 12, y: target.y - 12) : location
@@ -204,6 +223,17 @@ enum VirtualMouse {
             Harness.pump(0.016)
         }
         Harness.pump(0.15)
+        if let interruption { throw interruption }
+    }
+
+    private static func makeInterruptionError(by dialog: NSWindow) -> MacUIError {
+        // An alert's window has no title; its message is the first text in it.
+        func texts(_ view: NSView) -> [String] {
+            (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap(texts)
+        }
+        let name = dialog.title.isEmpty ? dialog.contentView.map(texts)?.first { !$0.isEmpty } : dialog.title
+        let named = name.map { " (\($0.debugDescription))" } ?? ""
+        return .invalidInput("A dialog\(named) opened while the pointer moved; nothing was clicked or moved")
     }
 }
 
