@@ -11,6 +11,13 @@ extension Commands {
     private static let dragStepSeconds: TimeInterval = 0.03
     private static let pressBeforeDragSeconds: TimeInterval = 0.15
 
+    /// A real pointer would press or let go on the desktop there, so the app would get nothing.
+    private static func makeOutsideError(_ verb: String, at point: NSPoint) -> MacUIError {
+        let canvas = Picture.canvas
+        return .invalidInput("No window at that point: the drag \(verb) at x \(Int(point.x - canvas.minX)), "
+            + "y \(Int(canvas.maxY - point.y)), outside the app's windows; scroll or resize until both ends are in view")
+    }
+
     static func drag(_ drag: DriverDrag, _ done: @escaping (Error?) -> Void) throws {
         flushViews()
         let originsBefore = scrollOrigins(of: allScrollViews)
@@ -25,7 +32,7 @@ extension Commands {
             throw MacUIError.invalidInput("Scrolling one end of the drag into view moved the other; nothing was dragged. "
                 + "Bring both ends into view, then drag again")
         }
-        guard let window = VirtualMouse.topWindow(at: from) else { throw MacUIError.invalidInput("No window at that point") }
+        guard let window = VirtualMouse.topWindow(at: from) else { throw makeOutsideError("starts", at: from) }
         try checkIsNotBehindModalDialog(window)
         // AppKit resizes from the edge itself, so a resize that starts just inside it is moved out, both ends alike.
         let resizeStart = findResizeStart(of: window, near: from)
@@ -49,7 +56,7 @@ extension Commands {
         windowToDrag = try !isResize && startsWindowDrag(window, on: mouseDown) ? window : nil
         // The pointer may end outside the window only where the window's own edge or place follows it.
         guard let endWindow = isResize || windowToDrag != nil ? window : VirtualMouse.topWindow(at: to) else {
-            throw MacUIError.invalidInput("No window at that point")
+            throw makeOutsideError("ends", at: to)
         }
         try checkIsNotBehindModalDialog(endWindow)
         startedDrag = nil

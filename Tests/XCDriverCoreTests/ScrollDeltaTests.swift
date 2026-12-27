@@ -16,3 +16,11 @@ import UICore
     #expect(up.deltaY == ScrollDelta.deltaPerAmount && up.deltaX == 0)
     #expect(left.deltaX == ScrollDelta.deltaPerAmount && left.deltaY == 0)
 }
+
+@Test func turnsXCUITestDeltasIntoScrollsOfBothAxes() {
+    let moves = ScrollDelta.moves(deltaX: -120, deltaY: 50)
+    #expect(moves.map(\.direction) == [.right, .up])
+    #expect(moves.map(\.amount) == [3, 1])
+    #expect(ScrollDelta.moves(deltaX: 1, deltaY: 0).map(\.direction) == [.left])
+    #expect(ScrollDelta.moves(deltaX: 0, deltaY: 0).isEmpty)
+}
