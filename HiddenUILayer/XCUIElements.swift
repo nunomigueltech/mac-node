@@ -3,9 +3,10 @@ import LiveCopyCore
 import XCTest
 
 /// Where a test's own code made a query or an element, which a failing read of a property names: a property cannot
-/// take the caller's file and line. Empty where no call of the test's gave them.
+/// take the caller's file and line. The layer's own file where no call of the test's gave them, which a failure does
+/// not name; XCTest crashes on an empty one.
 struct TestSourceOrigin {
-    var file: StaticString = ""
+    var file: StaticString = #filePath
     var line: UInt = 0
 }
 

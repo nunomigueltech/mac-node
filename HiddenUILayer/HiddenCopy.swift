@@ -193,7 +193,10 @@ final class HiddenCopy {
             }
             nodes[opener ?? 0].children.append(menuRoot)
         }
-        if withMenuBar, menuRoot == nil {
+        if withMenuBar, menuRoot != nil {
+            // While a menu is open the bar's menus cannot be listed; the bar itself, whose size tests read, is there.
+            addBar(to: &nodes)
+        } else if withMenuBar {
             // A failure leaves a test by an exception, which must not happen while `nodes` is open for writing.
             do { try addMenuBar(to: &nodes) } catch { fail(with: error) }
         }
@@ -202,16 +205,22 @@ final class HiddenCopy {
 
     /// The menu bar is not in the copy's tree. As in XCUITest, every menu's items are there, open or not.
     private func addMenuBar(to nodes: inout [HiddenElementNode]) throws {
-        let bar = nodes.count
-        let screenWidth = NSScreen.screens.first?.frame.width ?? 0
-        nodes.append(HiddenElementNode(type: .menuBar, frame: CGRect(x: 0, y: 0, width: screenWidth, height: 24)))
-        nodes[0].children.append(bar)
+        let bar = addBar(to: &nodes)
         for entry in try listMenu([]) {
             let item = nodes.count
             nodes.append(HiddenElementNode(type: .menuBarItem, label: entry.title, title: entry.title))
             nodes[bar].children.append(item)
             try addMenu(at: [entry.title], under: item, in: &nodes)
         }
+    }
+
+    @discardableResult
+    private func addBar(to nodes: inout [HiddenElementNode]) -> Int {
+        let bar = nodes.count
+        let screenWidth = NSScreen.screens.first?.frame.width ?? 0
+        nodes.append(HiddenElementNode(type: .menuBar, frame: CGRect(x: 0, y: 0, width: screenWidth, height: 24)))
+        nodes[0].children.append(bar)
+        return bar
     }
 
     /// As in XCUITest, an item that opens a menu has a menu element, and the menu's items are its children.
