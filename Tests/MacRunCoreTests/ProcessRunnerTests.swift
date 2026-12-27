@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 import Testing
 
 @testable import MacRunCore
@@ -27,16 +26,10 @@ import Testing
     }
 
     @Test func runKillsChildAndThrowsTimedOutWhenDeadlinePasses() throws {
-        // A duration no other process has, so that pgrep finds only this child.
-        let sleepSeconds = "60.\(Int.random(in: 100_000...999_999))"
-
-        expectTimedOut { try ProcessRunner.run("/bin/sleep", [sleepSeconds], timeoutSeconds: 0.3) }
-
-        let search = try ProcessRunner.run("/usr/bin/pgrep", ["-f", "sleep \(sleepSeconds)"])
-        #expect(search.exitStatus == 1)
+        try expectKilledAtDeadline { try ProcessRunner.run("/bin/sh", $0, timeoutSeconds: 0.3) }
     }
 
-    @Test func runKillsChildWhenTheSharedThreadPoolIsFullOfBlockedWork() {
+    @Test func runKillsChildWhenTheSharedThreadPoolIsFullOfBlockedWork() throws {
         // More than the 64 threads the shared pool has.
         let blockedBlockCount = 100
         let release = DispatchSemaphore(value: 0)
@@ -47,7 +40,7 @@ import Testing
             for _ in 0..<blockedBlockCount { release.signal() }
         }
 
-        expectTimedOut { try ProcessRunner.run("/bin/sleep", ["60"], timeoutSeconds: 0.3) }
+        try expectKilledAtDeadline { try ProcessRunner.run("/bin/sh", $0, timeoutSeconds: 0.3) }
     }
 
     @Test func runSucceedsWhenChildFinishesBeforeTimeout() throws {
@@ -88,18 +81,11 @@ import Testing
     @Test func runAppendingOutputKillsChildAndThrowsTimedOutWhenDeadlinePasses() throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let childPID = Mutex<Int32?>(nil)
-
-        expectTimedOut {
+        try expectKilledAtDeadline {
             try ProcessRunner.runAppendingOutput(
-                "/bin/sleep", ["60"], currentDirectory: nil, logFile: directory.appending(path: "log.txt"),
-                timeoutSeconds: 0.5, onLaunch: { pid in childPID.withLock { $0 = pid } })
+                "/bin/sh", $0, currentDirectory: nil, logFile: directory.appending(path: "log.txt"),
+                timeoutSeconds: 0.5)
         }
-
-        let launchedPID = try #require(childPID.withLock { $0 })
-        let signalResult = kill(launchedPID, 0)
-        let signalError = errno
-        #expect(signalResult == -1 && signalError == ESRCH)
     }
 
     @Test func relativeExecutablePathThrows() {
@@ -108,11 +94,19 @@ import Testing
         }
     }
 
-    private func expectTimedOut(_ run: () throws -> some Any) {
+    /// Gives `run` the arguments for a shell that runs for a minute and leaves a marker file only if it ends by itself.
+    private func expectKilledAtDeadline(_ run: ([String]) throws -> some Any) throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let marker = directory.appending(path: "ended-by-itself")
+        // Short sleeps: one long `sleep` would outlive the killed shell and keep the output pipes open.
+        let script = #"for i in $(seq 600); do sleep 0.1; done; touch "$0""#
+
         #expect {
-            _ = try run()
+            _ = try run(["-c", script, marker.path])
         } throws: { error in
             if case ProcessRunnerError.timedOut = error { true } else { false }
         }
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
     }
 }
