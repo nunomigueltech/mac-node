@@ -298,6 +298,8 @@ The rules and the checks are listed in the `gc` and `doctor` sections of [`docs/
 
 Before restarting or updating the Mac: `mac-test drain`. It stops new jobs and sessions (they fail with exit 75) and prints the running jobs and active sessions; repeat it until `safe_to_restart` is true. Afterwards: `mac-test drain --resume`. `doctor` warns while the Mac is draining.
 
+After a macOS update, start one live app: mac-node proves its hidden copies again and the start reply says what changed or failed. A small red square may flash on the Mac's screen; that is expected. Look at one picture of an open menu. `mac-test doctor` (check `macos-proofs`) shows the macOS the proofs last passed on. See [Private macOS parts](docs/private-macos-parts.md#a-macos-upgrade).
+
 To upgrade mac-node, as the admin user in the clone: drain, `umask 022`, `git pull`, `make dist`, `sudo install/mac.sh`, check with `mac-test doctor`, and `mac-test drain --resume`. The `umask 022` comes first because with a group-writable umask `git pull` writes group-writable files and the installer refuses the clone. Only if you use `driver: macui` sessions, re-grant `macui` as in Install before resuming (remove its old Accessibility and Screen Recording entries, add `/usr/local/libexec/mac-node/macui` again, answer Allow at its first screen capture); without the re-grant those sessions end with `start_failed`, while the default XCTest driver needs nothing. On the VM: `umask 022`, `git pull`, `make dist`, `sudo install/vm.sh`.
 
 ## Security notes and known risks
