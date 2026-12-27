@@ -46,6 +46,11 @@ struct Elements {
         if let editor = focused as? NSTextView, editor.isFieldEditor { focused = editor.delegate as AnyObject? }
         return elements.map { element in
             let object = element.object
+            // Asked through accessibility, AppKit tells the menu's delegate that the menu closed, and an app may
+            // drop its items then. The item itself says what is needed.
+            if let item = object as? NSMenuItem {
+                return NodeFacts(selected: false, focused: false, title: item.title, placeholder: "", hittable: nil)
+            }
             let isFocused = object === focused || (object as? NSCell)?.controlView.map { $0 === focused } == true
                 || server.flag("isAccessibilityFocused", object, default: false)
             return NodeFacts(
