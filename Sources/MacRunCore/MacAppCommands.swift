@@ -11,6 +11,13 @@ struct MacAppAnswer: Decodable, Equatable {
     var menu: [MenuEntry]?
 }
 
+/// A hidden copy's audit, its frames and its window in screen points.
+struct MacAppAudit {
+    let window: Frame
+    let findings: [AuditFinding]
+    let skipped: [String]
+}
+
 /// Runs one target-bound `macui` argument list (the command's name, `--pid --bundle-id --app-path`, then the
 /// command's options) and returns what `macui` would print. `macui` does it through `AppControl`, which needs its
 /// Accessibility and Screen Recording grants; the XCTest driver needs none.
@@ -22,6 +29,7 @@ protocol MacAppCommandRunning {
     func click(at target: DragEndpoint, button: MouseButton, count: Int, modifiers: [Modifier]) throws
     func hover(at target: DragEndpoint) throws
     func listMenu(path: [String]) throws -> [MenuEntry]
+    func audit(types: [String]) throws -> MacAppAudit
 }
 
 extension MacAppCommandRunning {
@@ -35,6 +43,10 @@ extension MacAppCommandRunning {
 
     func listMenu(path: [String]) throws -> [MenuEntry] {
         preconditionFailure("menu-list is refused before the driver outside live sessions")
+    }
+
+    func audit(types: [String]) throws -> MacAppAudit {
+        preconditionFailure("audit is refused before the driver outside live sessions")
     }
 }
 
@@ -135,8 +147,19 @@ struct LiveCommandRunner: MacAppCommandRunning {
         try exchange(.menuList(path: path)).menu ?? []
     }
 
-    private func exchange(_ command: DriverCommand, text: String? = nil) throws -> DriverResponse {
-        let response = try pipe.exchange(command, text: text, timeoutSeconds: Self.replyTimeoutSeconds)
+    func audit(types: [String]) throws -> MacAppAudit {
+        // The copy gives an audit 60 s.
+        let response = try exchange(.audit(types: types), timeoutSeconds: 70)
+        guard let findings = response.findings, let window = response.window else {
+            throw CommandLineError.internalFailure("The hidden copy's audit gave no result")
+        }
+        return MacAppAudit(window: window, findings: findings, skipped: response.skipped ?? [])
+    }
+
+    private func exchange(
+        _ command: DriverCommand, text: String? = nil, timeoutSeconds: TimeInterval = replyTimeoutSeconds
+    ) throws -> DriverResponse {
+        let response = try pipe.exchange(command, text: text, timeoutSeconds: timeoutSeconds)
         guard response.exitCode == 0 else { throw Self.makeError(for: response) }
         return response
     }

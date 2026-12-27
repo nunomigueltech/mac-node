@@ -104,7 +104,7 @@ describe("mac-node-mcp server", () => {
     const { tools } = await client.listTools();
 
     assert.deepEqual(tools.map((tool) => tool.name).sort(), [
-      "app_launch", "app_reset", "app_terminate", "click", "device", "drag", "grant_permission", "hover", "logs",
+      "app_launch", "app_reset", "app_terminate", "audit", "click", "device", "drag", "grant_permission", "hover", "logs",
       "mac_build", "mac_cancel", "mac_gc", "mac_job", "mac_results", "mac_status", "mac_test", "mac_wait",
       "menu_list", "menu_select", "open_url", "press_key", "push_notification", "screenshot", "scroll", "set_appearance",
       "set_location", "swipe", "tap", "type_text", "ui_session_end", "ui_session_start", "ui_tree",

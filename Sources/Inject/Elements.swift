@@ -46,6 +46,11 @@ struct Elements {
         if let editor = focused as? NSTextView, editor.isFieldEditor { focused = editor.delegate as AnyObject? }
         return elements.map { element in
             let object = element.object
+            // Asked through accessibility, AppKit tells the menu's delegate that the menu closed, and an app may
+            // drop its items then. The item itself says what is needed.
+            if let item = object as? NSMenuItem {
+                return NodeFacts(selected: false, focused: false, title: item.title, placeholder: "", hittable: nil)
+            }
             let isFocused = object === focused || (object as? NSCell)?.controlView.map { $0 === focused } == true
                 || server.flag("isAccessibilityFocused", object, default: false)
             return NodeFacts(
@@ -206,7 +211,8 @@ struct Elements {
                     role: "AXMenuItem", identifier: Self.identifier(of: item),
                     label: item.title, value: item.state == .on ? "1" : nil, enabled: item.isEnabled)
                 if let submenu = item.submenu {
-                    submenu.update()
+                    // A refused item's menu belongs to another process or acts there, so the app's side is not asked.
+                    if Commands.isAvailable(item) { Server.shared.refresh(submenu) } else { submenu.update() }
                     itemNode.children = [read(menu: submenu)]
                 }
                 node.children.append(itemNode)

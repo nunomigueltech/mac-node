@@ -42,6 +42,22 @@ struct UIResult: Equatable {
     var treeScale: Double?
     var logs: AppLogChunk?
     var menu: [MenuEntry]?
+    var audit: UIAudit?
+}
+
+/// One finding of an accessibility audit, its frame in screenshot pixels.
+struct UIAuditFinding: Encodable, Equatable {
+    let type: String
+    let text: String
+    /// The accessibility identifier of the element; nil when it has none or the finding names no element.
+    let element: String?
+    let frame: Frame?
+}
+
+/// What an audit found and what it could not check.
+struct UIAudit: Equatable {
+    let findings: [UIAuditFinding]
+    let skipped: [String]
 }
 
 /// The JSON object `mac-run ui` prints.
@@ -54,6 +70,8 @@ struct UIOutput: Encodable {
     var logs: String?
     var truncated: Bool?
     var menu: [MenuEntry]?
+    var findings: [UIAuditFinding]?
+    var skipped: [String]?
     /// Whether a live app that was started again has the data it had before.
     var data: LiveData?
     var note: String?
@@ -61,7 +79,7 @@ struct UIOutput: Encodable {
 
     private enum CodingKeys: String, CodingKey {
         case sessionID = "session_id"
-        case action, tree, scale, logs, truncated, menu, data, note, screenshot
+        case action, tree, scale, logs, truncated, menu, findings, skipped, data, note, screenshot
         case coordinateSpace = "coordinate_space"
     }
 }
@@ -106,7 +124,7 @@ extension MacRun {
             return try perform(request, with: &driver, in: session)
         case .live:
             let commands = LiveCommandRunner(
-                pipe: LiveCopyPipe(files: session.files))
+                pipe: LiveCopyPipe(files: session.files.liveCopyFiles))
             var driver = MacOSUIDriver(
                 appControl: appControl, files: session.files, commands: commands, status: session.status)
             switch request.operation {
@@ -159,7 +177,7 @@ extension MacRun {
                 "\(request.action.rawValue) is not supported in a live app; end the session and start a new one, with target desktop if you need this action")
         }
         switch request.operation {
-        case .hover, .menuList:
+        case .hover, .menuList, .audit:
             throw CommandLineError.invalidInput("\(request.action.rawValue) is for target live only")
         case .tap:
             throw CommandLineError.invalidInput("\(request.action.rawValue) --button right, --count 2 and --modifier are for target live only")
@@ -187,7 +205,9 @@ extension MacRun {
 
         var output = UIOutput(sessionID: session.id.rawValue, action: request.action.rawValue)
         output.tree = result.tree
-        if result.tree != nil { output.coordinateSpace = "screenshot_pixels" }
+        output.findings = result.audit?.findings
+        output.skipped = result.audit?.skipped
+        if result.tree != nil || result.audit != nil { output.coordinateSpace = "screenshot_pixels" }
         output.scale = result.treeScale
         output.logs = result.logs?.text
         output.truncated = result.logs?.truncated

@@ -161,14 +161,11 @@ enum HiddenUIPlan {
                 TestFailure(test: result.test.name, target: result.test.target, message: $0.message, file: $0.file, line: $0.line)
             }
         }
-        let incomplete = results.filter { $0.report.outcome == .incomplete }.map {
-            IncompleteTest(test: $0.test.name, target: $0.test.target, reason: $0.report.reason ?? "not every check ran")
-        }
         return ResultSummary(
             counts: TestCounts(
                 total: results.count, passed: count(.passed), failed: count(.failed), skipped: count(.skipped),
-                expectedFailures: 0, incomplete: incomplete.count),
-            failures: failures, failureScreenshots: screenshots, incomplete: incomplete.isEmpty ? nil : incomplete)
+                expectedFailures: 0),
+            failures: failures, failureScreenshots: screenshots)
     }
 
     /// The test that `process` belongs to: its test process, or a copy of the app that the test started.
@@ -180,7 +177,7 @@ enum HiddenUIPlan {
     }
 
     static func describe(_ counts: TestCounts) -> String {
-        "\(counts.failed) failed, \(counts.passed) passed, \(counts.incomplete ?? 0) incomplete, "
+        "\(counts.failed) failed, \(counts.passed) passed, "
             + "\(counts.skipped) skipped of \(counts.total)"
     }
 }

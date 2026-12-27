@@ -49,7 +49,6 @@ enum Renderer {
         guard let texture = device.makeTexture(descriptor: descriptor) else { say("no texture"); return nil }
         // A new texture's content is undefined, and a popover does not cover its corners.
         texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: [UInt8](repeating: 0, count: width * height * 4), bytesPerRow: width * 4)
-        let colours = CGColorSpace(name: CGColorSpace.sRGB)!
         let renderer = CARenderer(mtlTexture: texture, options: [kCARendererColorSpace: colours, kCARendererMetalCommandQueue: queue])
 
         CATransaction.begin()
@@ -100,12 +99,19 @@ enum Renderer {
         return Pixels(width: width, height: height, bytes: bytes)
     }
 
+    private static let colours = CGColorSpace(name: CGColorSpace.sRGB)!
+    private static let pixelFormat = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+
+    /// An empty bitmap to draw the windows' pictures into, in their own pixel format.
+    static func bitmap(width: Int, height: Int) -> CGContext? {
+        CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: colours, bitmapInfo: pixelFormat)
+    }
+
     private static func image(_ pixels: Pixels) -> CGImage? {
         guard let provider = CGDataProvider(data: Data(pixels.bytes) as CFData) else { return nil }
         return CGImage(
                 width: pixels.width, height: pixels.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: pixels.width * 4,
-                space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                space: colours, bitmapInfo: CGBitmapInfo(rawValue: pixelFormat),
                 provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }
 }

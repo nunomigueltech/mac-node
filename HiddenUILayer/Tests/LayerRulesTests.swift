@@ -53,4 +53,31 @@ struct LayerRulesTests {
         #expect(HiddenCopy.reachesAppPastOpenBarMenu([.command, .shift]))
         #expect(!HiddenCopy.reachesAppPastOpenBarMenu([]))
     }
+
+    @Test func asksTheEngineForTheAuditTypesTheTestNames() {
+        #expect(XCUIAccessibilityAuditType([.contrast, .hitRegion]).engineNames == ["testTypeContrast", "testTypeHitRegion"])
+        #expect(XCUIAccessibilityAuditType.all.engineNames.count == 6)
+        #expect(XCUIAccessibilityAuditType.all.subtracting(.contrast).engineNames.count == 5)
+        // macOS has no audit of it, so the copy refuses it instead of auditing the rest alone.
+        #expect(XCUIAccessibilityAuditType([.contrast, .dynamicType]).engineNames == ["testTypeContrast", "testTypeDynamicType"])
+        #expect(XCUIAccessibilityAuditType(engineName: "testTypeAction") == .action)
+        #expect(XCUIAccessibilityAuditType(engineName: "testTypeFuture") == [])
+    }
+
+    @Test func clicksAMovedElementOnlyWhereNoOtherIsLikeIt() {
+        let row = HiddenElementNode(type: .button, identifier: "tick", label: "Tick")
+        let other = HiddenElementNode(type: .button, identifier: "add", label: "Add")
+
+        #expect(findRetryProblem(of: row, among: [row, other], again: row, among: [other, row]) == nil)
+        // Another row is like it, or was before this one left.
+        #expect(findRetryProblem(of: row, among: [row, row], again: row, among: [row, row]) != nil)
+        #expect(findRetryProblem(of: row, among: [row, row], again: row, among: [row]) != nil)
+        #expect(findRetryProblem(of: row, among: [row], again: other, among: [other]) != nil)
+    }
+
+    @Test func matchesAnAuditFindingToAFrameThatRoundsDifferently() {
+        let tree = CGRect(x: 10, y: 20.5, width: 30, height: 40)
+        #expect(isSameFrame(tree, Frame(x: 10, y: 21, width: 30, height: 40)))
+        #expect(!isSameFrame(tree, Frame(x: 10, y: 23, width: 30, height: 40)))
+    }
 }

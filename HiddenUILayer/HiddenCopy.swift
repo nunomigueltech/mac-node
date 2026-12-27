@@ -27,6 +27,7 @@ final class HiddenCopy {
     /// The test asked the app to quit and it did, cleanly. It then has no windows, and its end is no failure.
     private(set) var hasQuit = false
     private static let quitWaitSeconds: TimeInterval = 5
+    private static let providedBytesLimit = 20_000_000
     /// A point on the menu bar, in the screen's top-left coordinates; the titles' own places are not in the copy's tree.
     private static let menuBarPoint = CGPoint(x: 300, y: 12)
 
@@ -52,7 +53,7 @@ final class HiddenCopy {
             executable: URL(filePath: appPath).appending(path: "Contents/MacOS/\(executableName)"), arguments: arguments,
             harness: URL(filePath: harness), limitSeconds: limitSeconds)
         process = try launch.startAndAwaitWindow(files: files) { print($0) }
-        pipe = LiveCopyPipe(requestFIFO: files.requestFIFO, replyFile: files.replyFile)
+        pipe = LiveCopyPipe(files: files)
         target = ["--pid", "\(process.processID)", "--bundle-id", bundleID, "--app-path", appPath]
         checkStaysHidden()
     }
@@ -129,10 +130,11 @@ final class HiddenCopy {
         }
     }
 
-    /// The alert or save panel that still waits for an answer, in words, from a look at the tree.
+    /// The alert or panel that still waits for an answer, in words, from a look at the tree.
     private func findUnansweredDialog() -> String? {
         let nodes = tree(withMenuBar: false)
         if nodes.contains(where: { $0.identifier == "save-panel" }) { return "a save panel" }
+        if nodes.contains(where: { $0.identifier == "open-panel" }) { return "an open panel" }
         // An alert is listed as the sheet or dialog that its window is.
         guard let alert = nodes.indices.first(where: {
             [.sheet, .dialog].contains(nodes[$0].type) && nodes[$0].label == "alert"
@@ -149,6 +151,23 @@ final class HiddenCopy {
     /// The Quit item of the app's own menu, the first one.
     static func isQuitItem(_ menuPath: [String]) -> Bool {
         menuPath.count == 2 && menuPath[1].hasPrefix("Quit ")
+    }
+
+    /// The findings of an audit of the copy, or nil when the audit failed, which fails the test.
+    func audit(_ types: [String], file: StaticString, line: UInt) -> [AuditFinding]? {
+        do {
+            // The copy gives an audit 60 s.
+            let response = try pipe.exchange(.audit(types: types), timeoutSeconds: 70)
+            guard response.exitCode == 0, let findings = response.findings else {
+                XCTFail(response.message ?? "The accessibility audit gave no result (exit \(response.exitCode))", file: file, line: line)
+                return nil
+            }
+            for part in response.skipped ?? [] { print("The accessibility audit did not check \(part)") }
+            return findings
+        } catch {
+            fail(with: error, file: file, line: line)
+            return nil
+        }
     }
 
     func tree(withMenuBar: Bool) -> [HiddenElementNode] {
@@ -191,7 +210,10 @@ final class HiddenCopy {
             }
             nodes[opener ?? 0].children.append(menuRoot)
         }
-        if withMenuBar, menuRoot == nil {
+        if withMenuBar, menuRoot != nil {
+            // While a menu is open the bar's menus cannot be listed; the bar itself, whose size tests read, is there.
+            addBar(to: &nodes)
+        } else if withMenuBar {
             // A failure leaves a test by an exception, which must not happen while `nodes` is open for writing.
             do { try addMenuBar(to: &nodes) } catch { fail(with: error) }
         }
@@ -200,16 +222,22 @@ final class HiddenCopy {
 
     /// The menu bar is not in the copy's tree. As in XCUITest, every menu's items are there, open or not.
     private func addMenuBar(to nodes: inout [HiddenElementNode]) throws {
-        let bar = nodes.count
-        let screenWidth = NSScreen.screens.first?.frame.width ?? 0
-        nodes.append(HiddenElementNode(type: .menuBar, frame: CGRect(x: 0, y: 0, width: screenWidth, height: 24)))
-        nodes[0].children.append(bar)
+        let bar = addBar(to: &nodes)
         for entry in try listMenu([]) {
             let item = nodes.count
             nodes.append(HiddenElementNode(type: .menuBarItem, label: entry.title, title: entry.title))
             nodes[bar].children.append(item)
             try addMenu(at: [entry.title], under: item, in: &nodes)
         }
+    }
+
+    @discardableResult
+    private func addBar(to nodes: inout [HiddenElementNode]) -> Int {
+        let bar = nodes.count
+        let screenWidth = NSScreen.screens.first?.frame.width ?? 0
+        nodes.append(HiddenElementNode(type: .menuBar, frame: CGRect(x: 0, y: 0, width: screenWidth, height: 24)))
+        nodes[0].children.append(bar)
+        return bar
     }
 
     /// As in XCUITest, an item that opens a menu has a menu element, and the menu's items are its children.
@@ -247,48 +275,73 @@ final class HiddenCopy {
         actOnControl(.click(at: .windowPoint(point: point), button: .left, count: 1, modifiers: []), file: file, line: line)
     }
 
-    func click(_ node: HiddenElementNode, button: MouseButton = .left, file: StaticString, line: UInt) {
+    /// True, with nothing clicked and no failure, when `mayHaveMoved` and the element is no longer where the tree
+    /// showed it: the caller looks it up again.
+    @discardableResult
+    func click(
+        _ node: HiddenElementNode, button: MouseButton = .left, file: StaticString, line: UInt, mayHaveMoved: Bool = false
+    ) -> Bool {
         if node.type == .menuBarItem {
             // The real pointer travels to the menu bar, and the app sees it cross its window on the way.
             hover(Self.menuBarPoint, file: file, line: line)
             openBarMenu = node.title
-            return
+            return false
         }
-        // A submenu's items are in the tree already; choosing one of them is the next click.
-        if node.type == .menuItem, !node.children.isEmpty { return }
+        // A menu bar submenu's items are in the tree already; choosing one of them is the next click. In an open menu
+        // the click reaches the copy, which opens the submenu.
+        if node.type == .menuItem, !node.children.isEmpty, node.reference == nil { return false }
         if !node.menuPath.isEmpty {
             openBarMenu = nil
             let choice = macui("menu", node.menuPath.flatMap { ["--item", $0] })
-            if Self.isQuitItem(node.menuPath) { return quit(choice, file: file, line: line) }
-            return act(choice, file: file, line: line)
+            if Self.isQuitItem(node.menuPath) { quit(choice, file: file, line: line) }
+            else { act(choice, file: file, line: line) }
+            return false
         }
-        guard let element = node.reference else { return XCTFail("Cannot click \(node.description)", file: file, line: line) }
+        guard let element = node.reference else {
+            XCTFail("Cannot click \(node.description)", file: file, line: line)
+            return false
+        }
         openBarMenu = nil
         if node.type != .menuItem { menuOpener = node }
         let click = DriverCommand.clickElement(element: element, button: button)
-        if isQuitAwaitingAnswer { return actOnControl(click, file: file, line: line) }
-        guard let response = send(click, file: file, line: line) else { return }
-        if response.exitCode != 0 { XCTFail("click \(node.description): \(response.message ?? "")", file: file, line: line) }
+        if isQuitAwaitingAnswer {
+            actOnControl(click, file: file, line: line)
+            return false
+        }
+        guard let response = send(click, file: file, line: line) else { return false }
+        if response.exitCode == 0 { return false }
+        if mayHaveMoved, response.message == ElementReference.movedMessage { return true }
+        XCTFail("click \(node.description): \(response.message ?? "")", file: file, line: line)
+        return false
     }
 
-    func scroll(_ node: HiddenElementNode, deltaY: CGFloat, file: StaticString, line: UInt) {
-        let pointsPerStep: CGFloat = 50
-        var steps = Int((abs(deltaY) / pointsPerStep).rounded(.up))
-        let options = [
-            "--direction", deltaY < 0 ? "down" : "up",
-            "--x", "\(Int(node.frame.midX - canvasOrigin.x))", "--y", "\(Int(node.frame.midY - canvasOrigin.y))",
-        ]
-        while steps > 0 {
-            let amount = min(steps, 20)
-            guard let response = send(macui("scroll", options + ["--amount", "\(amount)"]), file: file, line: line) else { return }
-            if response.exitCode != 0 {
-                // XCUITest does not fail a scroll at the end of the content; the assertions after it tell.
-                let isAtEnd = response.message?.hasPrefix("No scroll view at that point scrolled") == true
-                if isAtEnd { print(response.message ?? "") } else { XCTFail(response.message ?? "scroll", file: file, line: line) }
-                return
+    func scroll(_ node: HiddenElementNode, deltaX: CGFloat, deltaY: CGFloat, file: StaticString, line: UInt) {
+        let at = ["--x", "\(Int(node.frame.midX - canvasOrigin.x))", "--y", "\(Int(node.frame.midY - canvasOrigin.y))"]
+        for move in ScrollDelta.moves(deltaX: deltaX, deltaY: deltaY) {
+            var steps = move.amount
+            while steps > 0 {
+                let amount = min(steps, 20)
+                let options = ["--direction", move.direction.rawValue] + at + ["--amount", "\(amount)"]
+                guard let response = send(macui("scroll", options), file: file, line: line) else { return }
+                if response.exitCode != 0 {
+                    // XCUITest does not fail a scroll at the end of the content; the assertions after it tell.
+                    guard response.message?.hasPrefix("No scroll view at that point scrolled") == true else {
+                        return XCTFail(response.message ?? "scroll", file: file, line: line)
+                    }
+                    print(response.message ?? "")
+                    break
+                }
+                steps -= amount
             }
-            steps -= amount
         }
+    }
+
+    func hover(_ node: HiddenElementNode, file: StaticString, line: UInt) {
+        guard node.type == .menuItem else {
+            return hover(CGPoint(x: node.frame.midX, y: node.frame.midY), file: file, line: line)
+        }
+        // The menu bar's menus are never open in the copy, and an open menu's items have no place to point at.
+        if node.reference != nil { act(.hover(at: .elementLabel(label: node.label)), file: file, line: line) }
     }
 
     func hover(_ screenPoint: CGPoint, file: StaticString, line: UInt) {
@@ -308,7 +361,38 @@ final class HiddenCopy {
 
     func type(_ text: String, file: StaticString, line: UInt) {
         if openBarMenu != nil { return HiddenTestRun.failUnsupported("typing while a menu bar menu is open", file: file, line: line) }
+        provideFiles(namedBy: text.trimmingCharacters(in: .newlines), file: file, line: line)
         act(macui("type", ["--text-file", "/unused"]), text: text.replacingOccurrences(of: "\r", with: "\n"), file: file, line: line)
+    }
+
+    /// The copy cannot read the files that a test writes, and no panel grants it one. So when a test types the path of
+    /// a file or folder that it made in its temporary folder, the copy gets the bytes first, for its open panel to find.
+    private func provideFiles(namedBy path: String, file: StaticString, line: UInt) {
+        guard path.hasPrefix("/"), isMadeByThisTest(URL(filePath: path)) else { return }
+        var total = 0
+        let inside = FileManager.default.enumerator(atPath: path)?.compactMap { $0 as? String }.map { "\(path)/\($0)" }
+        for source in [path] + (inside ?? []) {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: source)
+            var bytes: Data?
+            // A link is left out: it may lead out of the test's folder.
+            switch attributes?[.type] as? FileAttributeType {
+            case .typeDirectory?: bytes = nil
+            case .typeRegular?:
+                total += attributes?[.size] as? Int ?? 0
+                guard total <= Self.providedBytesLimit, let contents = FileManager.default.contents(atPath: source) else {
+                    return XCTFail("Cannot give the copy the files of \(path): \(source)", file: file, line: line)
+                }
+                bytes = contents
+            default: continue
+            }
+            act(.provideFile(path: source), text: bytes?.base64EncodedString(), file: file, line: line)
+        }
+    }
+
+    /// The temporary folder is the user's, shared with everything else it runs, mac-node's own jobs among it.
+    private func isMadeByThisTest(_ url: URL) -> Bool {
+        PanelFiles.isOwnTemporaryEntry(
+            holding: url, in: FileManager.default.temporaryDirectory, testStart: HiddenTestRun.testStart)
     }
 
     func key(_ character: String, _ modifiers: XCUIElement.KeyModifierFlags, file: StaticString, line: UInt) {

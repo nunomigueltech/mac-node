@@ -95,6 +95,23 @@ func hideAllWindows() {
         method_setImplementation(method, imp_implementationWithBlock(block))
     }
     blockOrderingAtTheSource()
+    stopSystemFades()
+}
+
+/// Tooltips and popovers fade in through the window server.
+@MainActor
+private func stopSystemFades() {
+    UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 1_000_000_000])
+    let show = NSSelectorFromString("showRelativeToRect:ofView:preferredEdge:")
+    if let method = class_getInstanceMethod(NSPopover.self, show) {
+        typealias Fn = @convention(c) (AnyObject, Selector, NSRect, AnyObject, Int) -> Void
+        let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
+        let block: @convention(block) (AnyObject, NSRect, AnyObject, Int) -> Void = { popover, rect, view, edge in
+            MainActor.assumeIsolated { (popover as? NSPopover)?.animates = false }
+            original(popover, show, rect, view, edge)
+        }
+        method_setImplementation(method, imp_implementationWithBlock(block))
+    }
 }
 
 @MainActor
@@ -143,9 +160,21 @@ func fakeClipboard() {
     method_setImplementation(method, imp_implementationWithBlock(block))
 }
 
+/// A framework loaded after the start may bring window classes with ordering methods of their own, and
+/// `UNUserNotificationCenter`: both blocks are run again over what is there now.
+@MainActor
+func blockWhatWasLoadedSinceTheStart() {
+    blockOrderingAtTheSource()
+    blockOtherProcesses()
+}
+
 /// The titles (empty when unknown) of the panels, sheets, alerts and modal windows blocked and not yet reported,
 /// those of the app's start left out: the app asked something that nobody can answer.
 nonisolated(unsafe) var blockedDialogs: [String] = []
+
+/// Why something that the app was asked to do did not happen, where no call could return the reason; reported like a
+/// blocked dialog.
+nonisolated(unsafe) var unreportedFailures: [String] = []
 
 private func noteBlockedDialog(_ what: String, _ dialog: AnyObject?) {
     say("BLOCKED \(what)")
@@ -160,15 +189,9 @@ private func noteBlockedDialog(_ what: String, _ dialog: AnyObject?) {
 func blockExits() {
     func blocked(_ what: String) { say("BLOCKED \(what)") }
     // An NSAlert is drawn by this process, so AppKit runs it itself, in a window that stays hidden like every other.
-    // Open and save panels are drawn by another process.
-    // A save panel's `runModal` gets a stand-in (see `standInForSavePanels`).
-    replace(NSOpenPanel.self, "runModal", { (dialog: AnyObject) -> Int in noteBlockedDialog("runModal", dialog); return 0 } as @convention(block) (AnyObject) -> Int)
-    for cls in [NSSavePanel.self, NSOpenPanel.self] as [AnyClass] {
-        replace(cls, "beginSheetModalForWindow:completionHandler:", { (dialog: AnyObject, _: AnyObject?, _: AnyObject?) in noteBlockedDialog("panel sheet", dialog) } as @convention(block) (AnyObject, AnyObject?, AnyObject?) -> Void)
-        replace(cls, "beginWithCompletionHandler:", { (dialog: AnyObject, _: AnyObject?) in noteBlockedDialog("panel begin", dialog) } as @convention(block) (AnyObject, AnyObject?) -> Void)
-    }
+    // Open and save panels are drawn by another process, so a stand-in answers them (see `standInForPanels`).
     blockModalLoopsButAlerts()
-    standInForSavePanels { noteBlockedDialog("runModal", $0) }
+    standInForPanels { noteBlockedDialog($0, $1) }
     replace(NSPrintOperation.self, "runOperation", { (_: AnyObject) -> Bool in blocked("print"); return false } as @convention(block) (AnyObject) -> Bool)
     blockOtherProcesses()
     blockDesktopChanges()
@@ -176,7 +199,7 @@ func blockExits() {
     imitateFullScreen()
 }
 
-/// The modal loop of an alert and of a save panel's stand-in runs, so that the app gets the answer given to it. Any
+/// The modal loop of an alert and of a panel's stand-in runs, so that the app gets the answer given to it. Any
 /// other stays blocked and reported.
 @MainActor
 private func blockModalLoopsButAlerts() {
@@ -185,8 +208,8 @@ private func blockModalLoopsButAlerts() {
     typealias Fn = @convention(c) (AnyObject, Selector, NSWindow) -> Int
     let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
     let block: @convention(block) (AnyObject, NSWindow) -> Int = { app, window in
-        let isSavePanelStandIn = MainActor.assumeIsolated { window.delegate is SavePanelStandIn }
-        guard NSStringFromClass(type(of: window)) == alertWindowClass || isSavePanelStandIn else {
+        let isPanelStandIn = MainActor.assumeIsolated { window.delegate is PanelStandIn }
+        guard NSStringFromClass(type(of: window)) == alertWindowClass || isPanelStandIn else {
             noteBlockedDialog("runModalForWindow \(type(of: window))", window)
             return NSApplication.ModalResponse.abort.rawValue
         }
@@ -196,20 +219,32 @@ private func blockModalLoopsButAlerts() {
 }
 
 /// The actions of the Spelling panel's controls that change or open something outside the copy: the user's dictionary
-/// (Learn), Dictionary (Define) and the spelling language of every app.
-let spellingPanelActions = ["_learn:", "_define:", "_changeLanguage:"]
+/// (Learn) and Dictionary (Define).
+let spellingPanelActions = ["_learn:", "_define:"]
 /// Also the text view's own "Learn Spelling".
 let sharedSpellingActions = spellingPanelActions + ["learnSpelling:"]
 
-/// `learnWord:` and `unlearnWord:` write the user's dictionary also for the app and its text views.
+/// What writes the user's dictionary: the public ways to learn and forget a word, which text views use too, and the
+/// one method through which they and the Spelling panel reach the spell server.
+private let dictionaryWriters = [
+    "learnWord:", "unlearnWord:", "forgetWord:", "learnWord:language:", "forgetWord:language:",
+    "_learnOrForgetOrInvalidate:word:dictionary:language:ephemeral:",
+]
+
 @MainActor
 private func blockSharedSpelling() {
-    let unblocked = (spellingPanelActions + ["learnWord:", "unlearnWord:"]).filter { name in
-        let block: @convention(block) (AnyObject, AnyObject?) -> Void = { _, _ in say("BLOCKED \(name)") }
+    let unblocked = (spellingPanelActions + dictionaryWriters).filter { name in
+        // Returns nil for those that return an object; the others ignore it.
+        let block: @convention(block) (AnyObject) -> AnyObject? = { _ in
+            say("BLOCKED \(name)")
+            return nil
+        }
         return !replaceAndProve(NSSpellChecker.self, name, block)
     }
     say("shared spelling blocked unblocked=\(unblocked)")
     if !unblocked.isEmpty { say("FATAL shared spelling not blocked: \(unblocked)"); _exit(94) }
+    keepSpellingLanguageInTheCopy()
+    keepIgnoredWordsInTheCopy()
 }
 
 /// Replaces the method and checks that a message to the class now reaches the block.
@@ -326,12 +361,42 @@ let otherProcessActions = [
 ]
 
 nonisolated(unsafe) var capturedMenu: NSMenu? { didSet { highlightedMenuPath = [] } }
-/// The item of the open menu that the arrow keys have moved to, after the items whose submenus lead to it.
-nonisolated(unsafe) var highlightedMenuPath: [Int] = []
+/// The highlighted item of the open menu, after the items whose open submenus lead to it (see `MenuArrows`).
+nonisolated(unsafe) var highlightedMenuPath: [Int] = [] { didSet { tellDelegatesOfOpenMenus() } }
+/// Where the open menu was asked for, which the picture draws it at.
+nonisolated(unsafe) var openMenuAnchor: NSPoint?
+
+/// Keeps the menu that was asked onto the screen at the pointer, as the open one.
+@MainActor
+private func capture(_ menu: NSMenu?) {
+    // AppKit lets the delegate fill the menu before it shows it.
+    if let menu { Server.shared.refresh(menu) }
+    openMenuAnchor = Commands.lastPoint
+    capturedMenu = menu
+}
+
+/// A click on an AppKit pop-up button, as the one of the Spelling panel, reaches the screen through none of NSMenu's
+/// own methods, so the button's tracking is replaced too. Without that its menu's window is never ordered in.
+@MainActor
+private func interceptPopUpButtons() {
+    replace(NSPopUpButtonCell.self, "trackMouse:inRect:ofView:untilMouseUp:", { (cell: NSPopUpButtonCell, _: NSEvent, _: NSRect, view: NSView, _: Bool) -> Bool in
+        MainActor.assumeIsolated {
+            // As AppKit does before it shows the menu: an app may fill it only then.
+            NotificationCenter.default.post(name: NSPopUpButtonCell.willPopUpNotification, object: cell)
+            if let button = view as? NSPopUpButton {
+                NotificationCenter.default.post(name: NSPopUpButton.willPopUpNotification, object: button)
+            }
+            capture(cell.menu)
+            if !cell.pullsDown, cell.indexOfSelectedItem >= 0 { highlightedMenuPath = [cell.indexOfSelectedItem] }
+        }
+        return true
+    } as @convention(block) (NSPopUpButtonCell, NSEvent, NSRect, NSView, Bool) -> Bool)
+}
 
 /// Every way NSMenu has to put itself on screen hands the menu to the harness instead. Nothing is ever drawn.
 @MainActor
 func interceptAllPopUps() {
+    interceptPopUpButtons()
     for (cls, isClass) in [(NSMenu.self as AnyClass, false), (object_getClass(NSMenu.self)!, true)] {
         var count: UInt32 = 0
         guard let list = class_copyMethodList(cls, &count) else { continue }
@@ -342,7 +407,7 @@ func interceptAllPopUps() {
             // A class method gets the menu as its first argument; an instance method is the menu.
             let block: @convention(block) (AnyObject, AnyObject?) -> Int = { me, first in
                 MainActor.assumeIsolated {
-                    capturedMenu = (isClass ? first : me) as? NSMenu
+                    capture((isClass ? first : me) as? NSMenu)
                     // A menu asked to open with an item under the pointer starts highlighted there.
                     if let item = first as? NSMenuItem, let index = capturedMenu?.items.firstIndex(of: item) {
                         highlightedMenuPath = [index]
@@ -433,7 +498,7 @@ func blockOrderingAtTheSource() {
         say("source block: the scan missed \(NSStringFromClass(base))")
         classes.append(base)
     }
-    if let meta = NSClassFromString("NSWindow"),
+    if realOrderWindow == nil, let meta = NSClassFromString("NSWindow"),
        let method = class_getInstanceMethod(meta, NSSelectorFromString("orderWindow:relativeTo:")) {
         realOrderWindow = method_getImplementation(method)
     }
@@ -479,18 +544,6 @@ func blockOrderingAtTheSource() {
                 original(parent, selector, child, place)
             } as @convention(block) (AnyObject, AnyObject, Int) -> Void
         }) { wrapped += 1 }
-    }
-    UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 1_000_000_000])
-    // A popover fades in through the window server too.
-    let show = NSSelectorFromString("showRelativeToRect:ofView:preferredEdge:")
-    if let method = class_getInstanceMethod(NSPopover.self, show) {
-        typealias Fn = @convention(c) (AnyObject, Selector, NSRect, AnyObject, Int) -> Void
-        let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
-        let block: @convention(block) (AnyObject, NSRect, AnyObject, Int) -> Void = { popover, rect, view, edge in
-            MainActor.assumeIsolated { (popover as? NSPopover)?.animates = false }
-            original(popover, show, rect, view, edge)
-        }
-        method_setImplementation(method, imp_implementationWithBlock(block))
     }
     say("source block: windowClasses=\(classes.count) wrappedMethods=\(wrapped)")
     // No copy goes on unless every ordering call on the two base classes lands in the block.

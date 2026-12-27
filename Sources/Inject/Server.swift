@@ -1,4 +1,5 @@
 import AppKit
+import UICore
 import XCDriverCore
 
 // The harness's side of the live session's pipe, and what it asks of the app's windows and elements.
@@ -89,24 +90,16 @@ final class Server {
         }
     }
 
-    /// An answer that cannot be encoded is answered with the reason, so that the copy stays.
-    private func encodedReply(_ response: DriverResponse) throws -> Data {
-        do {
-            return try DriverJSON.encode(response)
-        } catch {
-            say("cannot encode a reply: \(error)")
-            return try DriverJSON.encode(DriverResponse(
-                id: response.id, exitCode: 70, message: "The app's answer could not be encoded: \(error)"))
-        }
-    }
-
     func reply(_ response: DriverResponse) {
         var data: Data
         do {
-            data = try encodedReply(response)
+            data = try DriverJSON.encode(response)
         } catch {
-            say("FATAL cannot encode a reply: \(error)")
-            exit(94)
+            // The request still gets its answer, and the copy goes on.
+            say("cannot encode a reply: \(error)")
+            let failure = MacUIError.internalFailure("The app's answer cannot be encoded: \(error)")
+            guard let encoded = try? DriverJSON.encode(DriverResponse(id: response.id, error: failure)) else { exit(94) }
+            data = encoded
         }
         data.append(10)
         data.withUnsafeBytes { buffer in
@@ -195,9 +188,19 @@ final class Server {
     }
 
     func refresh(_ menu: NSMenu) {
-        menu.delegate?.menuNeedsUpdate?(menu)
+        if let delegate = menu.delegate, delegate.menuNeedsUpdate?(menu) == nil { fillItemByItem(menu, from: delegate) }
         menu.update()
         addOnScreenMenuItems(to: menu)
+    }
+
+    /// The other way a delegate fills a menu that opens: it says how many items there are and sets up each of them.
+    private func fillItemByItem(_ menu: NSMenu, from delegate: NSMenuDelegate) {
+        guard let count = delegate.numberOfItems?(in: menu), count >= 0 else { return }
+        while menu.numberOfItems > count { menu.removeItem(at: menu.numberOfItems - 1) }
+        while menu.numberOfItems < count { menu.addItem(NSMenuItem()) }
+        for (index, item) in menu.items.enumerated() {
+            if delegate.menu?(menu, update: item, at: index, shouldCancel: false) == false { break }
+        }
     }
 
     /// XCUITest scrolls an element into view before it clicks it.

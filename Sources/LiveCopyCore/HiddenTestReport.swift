@@ -7,7 +7,7 @@ public struct HiddenTestReport: Codable, Equatable, Sendable {
     public static let pictureFileName = "picture.png"
 
     public enum Outcome: String, Codable, Sendable {
-        case passed, failed, skipped, incomplete
+        case passed, failed, skipped
     }
 
     public struct Failure: Codable, Equatable, Sendable {
@@ -46,15 +46,12 @@ public struct HiddenTestReport: Codable, Equatable, Sendable {
     }
 
     public var outcome: Outcome
-    /// Why the outcome is `incomplete`.
-    public var reason: String?
     public var failures: [Failure]
     /// A window of the copy reached the screen, or the copy came to the front: no further test may start.
     public var wasCopyVisible: Bool
 
-    public init(outcome: Outcome, reason: String? = nil, failures: [Failure] = [], wasCopyVisible: Bool = false) {
+    public init(outcome: Outcome, failures: [Failure] = [], wasCopyVisible: Bool = false) {
         self.outcome = outcome
-        self.reason = reason
         self.failures = failures
         self.wasCopyVisible = wasCopyVisible
     }

@@ -16,7 +16,7 @@ public enum DriverWire {
 /// What the driver is asked: to answer `hello`, to run one command of macui's own argument list, the command's
 /// name first, then the target options and the command's options, as `macui` takes them, or to drag, which `macui`
 /// cannot do. The harness of a live session alone also clicks with another button, twice or with modifier keys, hovers and
-/// lists menus.
+/// lists menus, gives a copy the files a test names and audits its accessibility.
 public enum DriverCommand: Equatable, Codable, Sendable {
     case hello
     case macui(arguments: [String])
@@ -27,6 +27,11 @@ public enum DriverCommand: Equatable, Codable, Sendable {
     case clickElement(element: ElementReference, button: MouseButton)
     /// The items of the menu bar's menu named by `path`; with an empty path, of the open menu, or the bar's titles.
     case menuList(path: [String])
+    /// The bytes, base64 in the request's text, of a file that a test keeps where the copy cannot read it, for the
+    /// copy's open panel to find under the same path.
+    case provideFile(path: String)
+    /// Apple's accessibility audit of the copy, for the audit types of these names.
+    case audit(types: [String])
     /// Ends the app as its Quit item does, so that what it saves on quitting is saved.
     case quit
 }
@@ -43,6 +48,9 @@ public struct ElementReference: Equatable, Codable, Sendable {
     public var role: String
     public var identifier: String?
     public var label: String?
+
+    /// How a click on an element is refused when the element is not where the tree showed it.
+    public static let movedMessage = "The element moved or left since the tree was read"
 
     public init(index: Int, node: AccessibilityNode) {
         self.index = index
@@ -185,6 +193,10 @@ public struct DriverResponse: Equatable, Codable, Sendable {
     public var menu: [MenuEntry]?
     /// One for each node of `tree`, in flattened order; only a live session's copy sends them.
     public var facts: [NodeFacts]?
+    /// What `audit` found; only a live session's copy sends it.
+    public var findings: [AuditFinding]?
+    /// What `audit` could not check, in words.
+    public var skipped: [String]?
     /// The database files a live app's copy holds open, in its answer to `hello`.
     public var openDatabases: [String]?
 

@@ -1,11 +1,14 @@
 import AppKit
 import LiveCopyCore
+import UICore
+import XCDriverCore
 import XCTest
 
 /// Where a test's own code made a query or an element, which a failing read of a property names: a property cannot
-/// take the caller's file and line. Empty where no call of the test's gave them.
+/// take the caller's file and line. The layer's own file where no call of the test's gave them, which a failure does
+/// not name; XCTest crashes on an empty one.
 struct TestSourceOrigin {
-    var file: StaticString = ""
+    var file: StaticString = #filePath
     var line: UInt = 0
 }
 
@@ -247,6 +250,11 @@ class XCUIElement: XCUIElementTypeQueryProvider, XCUIScreenshotProviding {
 
     /// Acts only when two looks 50 ms apart find the element in the same place.
     private func settled(file: StaticString, line: UInt) -> HiddenElementNode? {
+        settledLook(file: file, line: line).map { $0.nodes[$0.index] }
+    }
+
+    /// The tree at that moment, and the element's place in it.
+    private func settledLook(file: StaticString, line: UInt) -> (nodes: [HiddenElementNode], index: Int)? {
         guard var found = existing(file: file, line: line) else { return nil }
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline {
@@ -256,22 +264,33 @@ class XCUIElement: XCUIElementTypeQueryProvider, XCUIScreenshotProviding {
             found = next
             if isStill { break }
         }
-        return found.nodes[found.index]
+        return found
     }
 
-    func click(file: StaticString = #filePath, line: UInt = #line) {
-        guard let node = settled(file: file, line: line) else { return }
-        app.copy?.click(node, file: file, line: line)
-    }
+    func click(file: StaticString = #filePath, line: UInt = #line) { click(.left, file: file, line: line) }
 
-    func rightClick(file: StaticString = #filePath, line: UInt = #line) {
-        guard let node = settled(file: file, line: line) else { return }
-        app.copy?.click(node, button: .right, file: file, line: line)
+    func rightClick(file: StaticString = #filePath, line: UInt = #line) { click(.right, file: file, line: line) }
+
+    /// As XCUITest, an element that moved between the look and the click is looked up again, where it is surely the
+    /// same element (see `findRetryProblem`).
+    private func click(_ button: MouseButton, file: StaticString, line: UInt) {
+        guard var look = settledLook(file: file, line: line) else { return }
+        for _ in 1..<3 {
+            let node = look.nodes[look.index]
+            guard app.copy?.click(node, button: button, file: file, line: line, mayHaveMoved: true) == true,
+                let again = settledLook(file: file, line: line)
+            else { return }
+            if let problem = findRetryProblem(of: node, among: look.nodes, again: again.nodes[again.index], among: again.nodes) {
+                return XCTFail("\(path) \(problem)", file: file, line: line)
+            }
+            look = again
+        }
+        app.copy?.click(look.nodes[look.index], button: button, file: file, line: line)
     }
 
     func hover(file: StaticString = #filePath, line: UInt = #line) {
         guard let node = settled(file: file, line: line) else { return }
-        app.copy?.hover(CGPoint(x: node.frame.midX, y: node.frame.midY), file: file, line: line)
+        app.copy?.hover(node, file: file, line: line)
     }
 
     func click(forDuration duration: TimeInterval, thenDragTo target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
@@ -281,9 +300,8 @@ class XCUIElement: XCUIElementTypeQueryProvider, XCUIScreenshotProviding {
     }
 
     func scroll(byDeltaX deltaX: CGFloat, deltaY: CGFloat, file: StaticString = #filePath, line: UInt = #line) {
-        guard deltaX == 0 else { return HiddenTestRun.failUnsupported("sideways scrolling", file: file, line: line) }
         guard let node = settled(file: file, line: line) else { return }
-        app.copy?.scroll(node, deltaY: deltaY, file: file, line: line)
+        app.copy?.scroll(node, deltaX: deltaX, deltaY: deltaY, file: file, line: line)
     }
 
     /// XCUITest refuses to type into an element that does not have the keyboard.
@@ -395,27 +413,9 @@ final class XCUIApplication: XCUIElement {
         let nodes = copy.tree(withMenuBar: steps.contains(where: \.needsMenuBar))
         return (nodes, evaluate(steps, nodes))
     }
-
-    /// The audit needs XCTest's own attachment to the app, so the test can only end as incomplete.
-    func performAccessibilityAudit(_ handler: ((XCUIAccessibilityAuditIssue) throws -> Bool)? = nil) throws {
-        HiddenTestRun.isAuditSkipped = true
-    }
 }
 
 // MARK: - the rest of XCUITest that the files name
-
-struct XCUIAccessibilityAuditType: OptionSet {
-    let rawValue: UInt64
-    static let contrast = Self(rawValue: 1), sufficientElementDescription = Self(rawValue: 8),
-        dynamicType = Self(rawValue: 16), parentChild = Self(rawValue: 256)
-}
-
-struct XCUIAccessibilityAuditIssue {
-    let auditType: XCUIAccessibilityAuditType
-    let element: XCUIElement?
-    let compactDescription: String
-    let detailedDescription: String
-}
 
 struct XCUIScreenshot { let pngRepresentation: Data }
 protocol XCUIScreenshotProviding { func screenshot() -> XCUIScreenshot }
@@ -453,4 +453,21 @@ final class NSPasteboard {
     func setString(_ string: String, forType type: AppKit.NSPasteboard.PasteboardType) -> Bool {
         copyBoard?.setString(string, forType: type) ?? false
     }
+}
+
+/// Why `again`, found after `node` moved, must not be clicked in its place, or nil. Only an element whose type,
+/// identifier and label no other element has, before and after, is surely the same one: rows often share them.
+func findRetryProblem(
+    of node: HiddenElementNode, among before: [HiddenElementNode], again: HiddenElementNode, among after: [HiddenElementNode]
+) -> String? {
+    func isAlike(_ other: HiddenElementNode) -> Bool {
+        other.type == node.type && other.identifier == node.identifier && other.label == node.label
+    }
+    guard isAlike(again) else { return "was replaced by another element before the click" }
+    let alikeCount = max(before.filter(isAlike).count, after.filter(isAlike).count)
+    guard alikeCount == 1 else {
+        return "moved before the click, and \(alikeCount) elements have its type, identifier and label, "
+            + "so which one was meant is unknown"
+    }
+    return nil
 }

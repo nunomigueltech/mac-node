@@ -30,6 +30,43 @@ struct LiveSessionTests {
         #expect(LiveCopyPipe.findReply(to: "new", in: try line("new", "b")) == nil)
     }
 
+    // MARK: The harness log
+
+    @Test func aStartAddsItsLineAfterWhatEarlierCopiesWrote() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let files = CopyFiles(
+            requestFIFO: directory.appending(path: "fifo"), replyFile: directory.appending(path: "replies"),
+            harnessLog: directory.appending(path: "log"))
+        try Data("HARNESS END footprint 1044940528\n".utf8).write(to: files.harnessLog)
+        let launch = CopyLaunch(
+            executable: URL(filePath: "/usr/bin/true"), arguments: [], harness: URL(filePath: "/dev/null"),
+            limitSeconds: 60)
+
+        let copy = try launch.spawn(files: files)
+        copy.stop(log: { _ in })
+
+        let log = try String(contentsOf: files.harnessLog, encoding: .utf8)
+        #expect(log.hasPrefix("HARNESS END footprint 1044940528\n\(CopyEnd.startLine)\n"))
+        #expect(CopyEnd.explanation(ofHarnessLog: log) == nil)
+    }
+
+    @Test func aBadByteInTheLogDoesNotLoseTheMemoryReason() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let files = CopyFiles(
+            requestFIFO: directory.appending(path: "fifo"), replyFile: directory.appending(path: "replies"),
+            harnessLog: directory.appending(path: "log"))
+        try (Data([0xFF, 0x0A]) + Data("HARNESS END footprint 1044940528\n".utf8)).write(to: files.harnessLog)
+
+        // Nothing reads the pipe, as when the copy has exited.
+        let error = #expect(throws: LiveCopyError.self) {
+            try LiveCopyPipe(files: files).exchange(.hello, timeoutSeconds: 1)
+        }
+
+        #expect(error?.description.contains("ended for its memory") == true)
+    }
+
     // MARK: Slots and the end of the copy
 
     @Test func takesTheNextFreeSlotAndNamesTheCopyAfterIt() throws {

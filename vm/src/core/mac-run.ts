@@ -77,14 +77,6 @@ export interface TestCounts {
   failed: number;
   skipped: number;
   expected_failures: number;
-  /** Ran and left part of their checks out; never part of `passed`. Only a `hidden-ui` job counts them. */
-  incomplete?: number;
-}
-
-export interface IncompleteTest {
-  test: string;
-  target: string;
-  reason: string;
 }
 
 export interface ResultsSummary {
@@ -97,8 +89,6 @@ export interface ResultsSummary {
   failure_previews?: string[];
   /** Things that did not fail the job but need attention, such as windows the UI tests left open; absent when none. */
   warnings?: string[];
-  /** The incomplete tests of a `hidden-ui` job; absent when there is none. */
-  incomplete?: IncompleteTest[];
 }
 
 export interface ResultsResult {
@@ -207,7 +197,7 @@ export interface Screenshot {
 
 export type UiAction =
   | "launch" | "terminate" | "reset" | "screenshot" | "tree" | "logs" | "tap" | "type" | "key" | "drag" | "scroll"
-  | "swipe" | "wait-for" | "menu-select" | "hover" | "menu-list" | "window-resize" | "open-url" | "set-location" | "push" | "grant"
+  | "swipe" | "wait-for" | "menu-select" | "hover" | "menu-list" | "audit" | "window-resize" | "open-url" | "set-location" | "push" | "grant"
   | "device" | "appearance";
 
 /** What `mac-run ui` prints: the action's own result fields (tree, logs, ...) plus a screenshot for most actions. */
@@ -380,6 +370,8 @@ const cancelTimeoutMs = 40_000;
 const sessionStartTimeoutMs = 30_000;
 const sessionEndTimeoutMs = 40_000;
 const uiTimeoutMs = 50_000;
+/** mac-run gives the copy's audit 70 s. */
+const auditTimeoutMs = 90_000;
 /** Deleting many gigabytes can take minutes. */
 const gcTimeoutMs = 10 * 60_000;
 const drainTimeoutMs = 40_000;
@@ -563,7 +555,8 @@ export function createMacRunClient(run: RunMacRun) {
     },
 
     ui(action: UiAction, sessionId: string, options: UiOptions = {}) {
-      return call<UiResult>("ui", buildUiArgs(action, sessionId, options), uiTimeoutMs);
+      const timeoutMs = action === "audit" ? auditTimeoutMs : uiTimeoutMs;
+      return call<UiResult>("ui", buildUiArgs(action, sessionId, options), timeoutMs);
     },
   };
 }

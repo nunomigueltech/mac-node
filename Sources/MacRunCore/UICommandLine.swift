@@ -45,6 +45,8 @@ enum UIOperation: Equatable {
     case hover(UITarget)
     /// An empty path asks for the open menu, or the menu bar's titles when none is open.
     case menuList(path: [String])
+    /// Apple's accessibility audit of a hidden copy.
+    case audit
     case type(text: String)
     case key(Key, modifiers: [Modifier])
     case drag(from: UITarget, to: UITarget, modifiers: [Modifier], holdSeconds: Double)
@@ -65,13 +67,13 @@ enum UIOperation: Equatable {
         if target == .live {
             return switch self {
             case .launch, .terminate, .screenshot, .tree, .logs, .tap, .type, .key, .waitFor, .menuSelect, .windowResize,
-                .hover, .menuList, .scroll, .drag:
+                .hover, .menuList, .audit, .scroll, .drag:
                 true
             default: false
             }
         }
         return switch self {
-        case .hover, .menuList: false
+        case .hover, .menuList, .audit: false
         case .tap(_, let button, let count, let modifiers): button == .left && count == 1 && modifiers.isEmpty
         case .menuSelect, .windowResize, .drag: target == .mac
         case .swipe, .openURL, .setLocation, .push, .grant, .device, .appearance: target == .ios
@@ -82,7 +84,7 @@ enum UIOperation: Equatable {
     /// Tree and logs read state; every other action ends with a screenshot of the result.
     var capturesScreenshot: Bool {
         switch self {
-        case .tree, .logs, .menuList: false
+        case .tree, .logs, .menuList, .audit: false
         default: true
         }
     }
@@ -104,12 +106,12 @@ enum UIAction: String, CaseIterable {
     case windowResize = "window-resize"
     case openURL = "open-url"
     case setLocation = "set-location"
-    case push, grant, device, appearance
+    case push, grant, device, appearance, audit
 
     var optionSpec: OptionSpec {
         switch self {
         case .launch: OptionSpec(valued: ["--arg"], repeatable: ["--arg"])
-        case .terminate, .reset, .screenshot: OptionSpec()
+        case .terminate, .reset, .screenshot, .audit: OptionSpec()
         case .tree: OptionSpec(valued: ["--max-depth"])
         case .logs: OptionSpec(valued: ["--max-bytes"])
         case .tap:
@@ -169,6 +171,7 @@ extension CommandParser {
         case .terminate: return .terminate
         case .reset: return .reset
         case .screenshot: return .screenshot
+        case .audit: return .audit
         case .tree: return .tree(maxDepth: try arguments.integer("--max-depth", in: UIRules.treeDepthRange))
         case .logs:
             return .logs(
@@ -394,6 +397,7 @@ extension Usage {
                                          right, 2 and --modifier (left only): live only
           hover (--id I | --label L | --x N --y N)   live only; the pointer stays there
           menu-list [--item A]...        live only; a menu's items, else the open menu's, else the bar's titles; no screenshot
+          audit                          live only; Apple's accessibility audit: its findings and what it could not check
           type --text T                  no line breaks; press return with key
           key --key K [--modifier M]...  M is cmd, shift, option or control
           drag (--from-id I | --from-label L | --from-x N --from-y N) (--to-id I | --to-label L | --to-x N --to-y N)
@@ -411,7 +415,7 @@ extension Usage {
         Values of --arg may start with "-" but must not be empty or contain line breaks.
         Coordinates are pixels of the latest screenshot (0..10000). --service is one of: \
         \(PrivacyService.allCases.map(\.rawValue).joined(separator: ", ")).
-        Prints one JSON object with session_id, action, the action's result and, except for tree, logs and menu-list,
+        Prints one JSON object with session_id, action, the action's result and, except for tree, logs, menu-list and audit,
         a JPEG screenshot as base64 under "screenshot". logs shows only what the app launched by the session
         writes to stdout and stderr (including os_log messages), not system logs or crash reports.
         """

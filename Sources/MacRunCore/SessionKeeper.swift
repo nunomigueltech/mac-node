@@ -1,5 +1,6 @@
 import Foundation
 import LiveCopyCore
+import XCDriverCore
 
 /// The long-lived process behind one UI session (`mac-run run-session <id>`). It holds the session lock,
 /// which is the session's liveness, and a resource lock (`mac-desktop` or a simulator slot), starts the
@@ -70,7 +71,9 @@ struct SessionKeeper {
         } catch {
             return tearDown(session, reason: .startFailed, message: describeForUser(error))
         }
-        return tearDown(session, reason: reason, message: reason.message(under: .of(session.request.target)))
+        let explanation = reason == .appExited ? explainCopyExit(of: session) : nil
+        return tearDown(
+            session, reason: reason, message: explanation ?? reason.message(under: .of(session.request.target)))
     }
 
     // MARK: Starting
@@ -263,6 +266,11 @@ struct SessionKeeper {
             answerLiveAppRequest(of: session)
             sleep(Self.loopIntervalSeconds)
         }
+    }
+
+    private func explainCopyExit(of session: RunningSession) -> String? {
+        let log = try? Data(contentsOf: store.files(for: session.id).liveHarnessLog)
+        return log.flatMap { CopyEnd.explanation(ofHarnessLog: String(decoding: $0, as: UTF8.self)) }
     }
 
     // MARK: Quitting and starting a live app again

@@ -1,0 +1,24 @@
+/// Why a hidden copy ended by itself, as far as the harness inside it said before it ended.
+public enum CopyEnd {
+    /// The most memory a copy may hold.
+    public static let memoryLimitBytes: UInt64 = 1_000_000_000
+
+    /// What the harness logs, after `HARNESS`, when it ends a copy over the limit; its footprint follows.
+    public static let memoryMarker = "END footprint "
+
+    /// The line written into a harness log as a copy starts: the log outlives the copy, so it may hold earlier ones.
+    public static let startLine = "HARNESS copy start"
+
+    /// What the caller is told, or nil when the log names no reason since the last copy started.
+    public static func explanation(ofHarnessLog log: String) -> String? {
+        let prefix = "HARNESS " + memoryMarker
+        let lines = log.split(separator: "\n")
+        // A suffix, because an earlier copy may have ended in the middle of a line.
+        let lastStart = lines.lastIndex { $0.hasSuffix(startLine) } ?? lines.startIndex
+        guard let line = lines[lastStart...].last(where: { $0.hasPrefix(prefix) }),
+            let footprint = UInt64(line.dropFirst(prefix.count))
+        else { return nil }
+        return "The hidden copy of the app was ended for its memory: it held \(footprint / 1_000_000) MB, over the "
+            + "limit of \(memoryLimitBytes / 1_000_000) MB. A smaller window, out of full screen, holds less"
+    }
+}

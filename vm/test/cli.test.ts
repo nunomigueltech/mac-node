@@ -259,18 +259,6 @@ describe("running a job", () => {
     assert.ok(out.includes(`Results: ${path.join(home, "results", workspaceId, jobId)}`));
   });
 
-  it("countsIncompleteTestsApartFromPassedOnesAndNamesThem", async () => {
-    const summary = {
-      counts: { total: 3, passed: 2, failed: 0, skipped: 0, expected_failures: 0, incomplete: 1 },
-      incomplete: [{ test: "AlphaUITests/testAudit", target: "AppUITests", reason: "accessibility audit not run" }],
-      failures: [], build_errors: [], log_excerpt: [], failure_screenshots: [],
-    };
-    const args = ["test", appPath(), "--kind", "hidden-ui", "--platform", "macos"];
-    const { out } = await run(args, { job: inSequence(finishedJob("passed")), results: () => resultsResult("passed", summary) });
-    assert.ok(out.includes("Tests: 2 passed, 0 failed, 1 incomplete, 0 skipped of 3"));
-    assert.ok(out.includes("INCOMPLETE AppUITests/AlphaUITests/testAudit: accessibility audit not run"));
-  });
-
   it("printsTheSummaryWarnings", async () => {
     const summary = { failures: [], build_errors: [], log_excerpt: [], failure_screenshots: [], warnings: ["Windows left open by the tests: Finder +2"] };
     const { out } = await run(buildArgs(), { job: inSequence(finishedJob("passed")), results: () => resultsResult("passed", summary) });
