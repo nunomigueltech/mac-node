@@ -158,6 +158,10 @@ public struct CopyLaunch: Sendable {
             guard FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600])
             else { throw LiveCopyError("Cannot create \(file.path)") }
         }
+        let harnessLog = try FileHandle(forWritingTo: files.harnessLog)
+        defer { try? harnessLog.close() }
+        try harnessLog.seekToEnd()
+        try harnessLog.write(contentsOf: Data("\(CopyEnd.startLine)\n".utf8))
 
         var environment = try DetachedProcess.makeEnvironment()
         environment += ["HARNESS=1", "DYLD_INSERT_LIBRARIES=\(harness.path)", "HARNESS_LIMIT=\(limitSeconds)"]

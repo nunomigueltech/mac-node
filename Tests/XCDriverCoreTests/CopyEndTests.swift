@@ -7,7 +7,18 @@ struct CopyEndTests {
         #expect(
             CopyEnd.explanation(ofHarnessLog: log)
                 == "The hidden copy of the app was ended for its memory: it held 1044 MB, over the limit of 1000 MB. "
-                + "End the session and start a new one; a smaller window, out of full screen, holds less")
+                + "A smaller window, out of full screen, holds less")
+    }
+
+    @Test func aMemoryEndOfAnEarlierCopyDoesNotExplainALaterExit() {
+        let earlier = "HARNESS copy start\nHARNESS END footprint 1044940528\n"
+        #expect(CopyEnd.explanation(ofHarnessLog: earlier + "HARNESS copy start\nHARNESS END parent gone\n") == nil)
+        #expect(CopyEnd.explanation(ofHarnessLog: earlier + "half a lineHARNESS copy start\n") == nil)
+    }
+
+    @Test func aMemoryEndSinceTheLastStartIsNamed() {
+        let log = "HARNESS copy start\nHARNESS copy start\nHARNESS END footprint 1044940528\n"
+        #expect(CopyEnd.explanation(ofHarnessLog: log)?.contains("held 1044 MB") == true)
     }
 
     @Test func aLogThatNamesNoReasonExplainsNothing() {

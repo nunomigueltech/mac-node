@@ -62,7 +62,8 @@ public struct LiveCopyPipe {
     }
 
     private func makeExitedError() -> LiveCopyError {
-        let log = (try? String(contentsOf: harnessLog, encoding: .utf8)) ?? ""
+        // Decoded leniently: the app's own logging goes there too, and one bad byte must not lose the reason.
+        let log = String(decoding: (try? Data(contentsOf: harnessLog)) ?? Data(), as: UTF8.self)
         return LiveCopyError(
             CopyEnd.explanation(ofHarnessLog: log)
                 ?? "The hidden copy of the app has exited; end the session and start a new one")

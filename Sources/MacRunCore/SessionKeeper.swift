@@ -269,8 +269,8 @@ struct SessionKeeper {
     }
 
     private func explainCopyExit(of session: RunningSession) -> String? {
-        let log = try? String(contentsOf: store.files(for: session.id).liveHarnessLog, encoding: .utf8)
-        return log.flatMap(CopyEnd.explanation(ofHarnessLog:))
+        let log = try? Data(contentsOf: store.files(for: session.id).liveHarnessLog)
+        return log.flatMap { CopyEnd.explanation(ofHarnessLog: String(decoding: $0, as: UTF8.self)) }
     }
 
     // MARK: Quitting and starting a live app again

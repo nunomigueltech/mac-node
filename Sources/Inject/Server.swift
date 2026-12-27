@@ -90,21 +90,10 @@ final class Server {
         }
     }
 
-    /// An answer that cannot be encoded is answered with the reason, so that the copy stays.
-    private func encodedReply(_ response: DriverResponse) throws -> Data {
-        do {
-            return try DriverJSON.encode(response)
-        } catch {
-            say("cannot encode a reply: \(error)")
-            return try DriverJSON.encode(DriverResponse(
-                id: response.id, exitCode: 70, message: "The app's answer could not be encoded: \(error)"))
-        }
-    }
-
     func reply(_ response: DriverResponse) {
         var data: Data
         do {
-            data = try encodedReply(response)
+            data = try DriverJSON.encode(response)
         } catch {
             // The request still gets its answer, and the copy goes on.
             say("cannot encode a reply: \(error)")
