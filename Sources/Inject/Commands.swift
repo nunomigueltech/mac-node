@@ -325,6 +325,7 @@ enum Commands {
                 server.post(event)
             }
         }
+        if button == .right { RowMenus.open(at: local, in: window) }
     }
 
     /// A modal dialog is the only window the app hears until it is answered; `window` is what the action is for, nil

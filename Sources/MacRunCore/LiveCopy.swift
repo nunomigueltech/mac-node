@@ -21,12 +21,6 @@ extension SessionFiles {
     var liveCopyFiles: CopyFiles { CopyFiles(requestFIFO: liveRequestFIFO, replyFile: liveReplyFile, harnessLog: liveHarnessLog) }
 }
 
-extension LiveCopyPipe {
-    init(files: SessionFiles) {
-        self.init(requestFIFO: files.liveRequestFIFO, replyFile: files.liveReplyFile)
-    }
-}
-
 struct LiveCopy {
     /// The only app that knows the fixture and clean store arguments.
     static let supportedBundleID = "com.carrelwriter"
