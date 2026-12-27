@@ -191,11 +191,21 @@ let spellingPanelActions = ["_learn:", "_define:", "_changeLanguage:"]
 /// Also the text view's own "Learn Spelling".
 let sharedSpellingActions = spellingPanelActions + ["learnSpelling:"]
 
-/// `learnWord:` and `unlearnWord:` write the user's dictionary also for the app and its text views.
+/// What writes the user's dictionary: the public ways to learn and forget a word, which text views use too, and the
+/// one method through which they and the Spelling panel reach the spell server.
+private let dictionaryWriters = [
+    "learnWord:", "unlearnWord:", "forgetWord:", "learnWord:language:", "forgetWord:language:",
+    "_learnOrForgetOrInvalidate:word:dictionary:language:ephemeral:",
+]
+
 @MainActor
 private func blockSharedSpelling() {
-    let unblocked = (spellingPanelActions + ["learnWord:", "unlearnWord:"]).filter { name in
-        let block: @convention(block) (AnyObject, AnyObject?) -> Void = { _, _ in say("BLOCKED \(name)") }
+    let unblocked = (spellingPanelActions + dictionaryWriters).filter { name in
+        // Returns nil for those that return an object; the others ignore it.
+        let block: @convention(block) (AnyObject) -> AnyObject? = { _ in
+            say("BLOCKED \(name)")
+            return nil
+        }
         return !replaceAndProve(NSSpellChecker.self, name, block)
     }
     say("shared spelling blocked unblocked=\(unblocked)")
