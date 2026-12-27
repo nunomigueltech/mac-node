@@ -21,7 +21,7 @@ const sessionId = "20260101-000000-abcdef";
 const screenshotJson = JSON.stringify({
   session_id: sessionId,
   action: "screenshot",
-  screenshot: { mime_type: "image/jpeg", data: jpegBase64, width: 402, height: 874, scale: 1 },
+  screenshot: { mime_type: "image/jpeg", data: jpegBase64, width: 402, height: 874, scale: 1, cursor: "iBeam" },
 });
 const workspacesJson = JSON.stringify({
   workspaces: [
@@ -121,7 +121,7 @@ describe("mac-node-mcp server", () => {
     assert.equal(content[0]?.type, "text");
     assert.equal(content[0]?.text?.includes(jpegBase64), false);
     assert.deepEqual(content[1], { type: "image", data: jpegBase64, mimeType: "image/jpeg" });
-    assert.deepEqual(output.screenshot, { mime_type: "image/jpeg", width: 402, height: 874, scale: 1 });
+    assert.deepEqual(output.screenshot, { mime_type: "image/jpeg", width: 402, height: 874, scale: 1, cursor: "iBeam" });
     assert.equal(output.session_id, sessionId);
   });
 

@@ -194,6 +194,9 @@ public struct DriverResponse: Equatable, Codable, Sendable {
     public var window: Frame?
     public var tree: [AccessibilityNode]?
     public var pngBase64: String?
+    /// The shape of the cursor that `pngBase64` shows, by its `NSCursor` name, or "custom" or "hidden"; only a live
+    /// session's copy sends it, and only once its pointer has moved.
+    public var cursor: String?
     public var menu: [MenuEntry]?
     /// One for each node of `tree`, in flattened order; only a live session's copy sends them.
     public var facts: [NodeFacts]?

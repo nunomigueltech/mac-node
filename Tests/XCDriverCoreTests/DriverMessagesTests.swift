@@ -87,3 +87,11 @@ private let sampleDrag = DriverDrag(
     #expect(response.exitCode == 70)
     #expect(response.message == "Broken()")
 }
+
+@Test func readsAReplyOfAHarnessThatNamesNoCursorAndOneThatDoes() throws {
+    let without = try DriverJSON.decodeResponse(from: Data(#"{"exit_code":0,"id":"r1","png_base64":"AA=="}"#.utf8))
+    let with = try DriverJSON.decodeResponse(from: Data(#"{"cursor":"iBeam","exit_code":0,"id":"r2"}"#.utf8))
+
+    #expect(without.cursor == nil)
+    #expect(with.cursor == "iBeam")
+}

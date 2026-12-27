@@ -9,6 +9,8 @@ struct MacAppAnswer: Decodable, Equatable {
     var window: Frame?
     var tree: [AccessibilityNode]?
     var menu: [MenuEntry]?
+    /// The cursor that the capture shows (see `DriverResponse.cursor`); nil where none is known.
+    var cursor: String?
 }
 
 /// A hidden copy's audit, its frames and its window in screen points.
@@ -128,7 +130,7 @@ struct LiveCommandRunner: MacAppCommandRunning {
         if case .capture(let outputPath) = action, try !response.writePNG(to: outputPath) {
             throw CommandLineError.internalFailure("The live app's capture has no picture")
         }
-        return MacAppAnswer(window: response.window, tree: response.tree)
+        return MacAppAnswer(window: response.window, tree: response.tree, cursor: response.cursor)
     }
 
     func drag(_ drag: DriverDrag) throws {

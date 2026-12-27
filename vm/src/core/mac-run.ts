@@ -193,6 +193,8 @@ export interface Screenshot {
   width: number;
   height: number;
   scale: number;
+  /** The mouse cursor in a live app's picture: its NSCursor name, "custom" or "hidden". */
+  cursor?: string;
 }
 
 export type UiAction =

@@ -11,10 +11,12 @@ struct UIScreenshot: Encodable, Equatable {
     let height: Int
     /// Image pixels per point.
     let scale: Double
+    /// The shape of the mouse cursor in a live app's picture; nil where the picture has none to name.
+    var cursor: String?
 
     private enum CodingKeys: String, CodingKey {
         case mimeType = "mime_type"
-        case data, width, height, scale
+        case data, width, height, scale, cursor
     }
 
     /// Renders the PNG at `url`, which shows `pointSize` points, at the size `ScreenshotGeometry` prescribes.
