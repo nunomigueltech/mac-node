@@ -369,8 +369,13 @@ private func capture(_ menu: NSMenu?) {
 /// own methods, so the button's tracking is replaced too. Without that its menu's window is never ordered in.
 @MainActor
 private func interceptPopUpButtons() {
-    replace(NSPopUpButtonCell.self, "trackMouse:inRect:ofView:untilMouseUp:", { (cell: NSPopUpButtonCell, _: NSEvent, _: NSRect, _: NSView, _: Bool) -> Bool in
+    replace(NSPopUpButtonCell.self, "trackMouse:inRect:ofView:untilMouseUp:", { (cell: NSPopUpButtonCell, _: NSEvent, _: NSRect, view: NSView, _: Bool) -> Bool in
         MainActor.assumeIsolated {
+            // As AppKit does before it shows the menu: an app may fill it only then.
+            NotificationCenter.default.post(name: NSPopUpButtonCell.willPopUpNotification, object: cell)
+            if let button = view as? NSPopUpButton {
+                NotificationCenter.default.post(name: NSPopUpButton.willPopUpNotification, object: button)
+            }
             capture(cell.menu)
             if !cell.pullsDown, cell.indexOfSelectedItem >= 0 { highlightedMenuPath = [cell.indexOfSelectedItem] }
         }

@@ -17,10 +17,16 @@ public enum PanelFiles {
         return path[base.count]
     }
 
-    /// Whether an entry of the shared temporary folder is a test's own: made since the test began, and not one that
-    /// mac-node keeps there for its jobs.
-    public static func isOwnTemporaryEntry(named name: String, created: Date, testStart: Date) -> Bool {
-        !name.hasPrefix("mn-") && created >= testStart
+    /// Whether the entry of the shared temporary folder that holds `url` is a test's own: put there since the test
+    /// began, and not one that mac-node keeps there for its jobs. A copy of an old file keeps the old file's
+    /// creation date, so the date it was added to the folder counts.
+    public static func isOwnTemporaryEntry(holding url: URL, in temporaryFolder: URL, testStart: Date) -> Bool {
+        guard let name = findEntryName(of: url, in: temporaryFolder), !name.hasPrefix("mn-") else { return false }
+        let entry = temporaryFolder.appending(path: name)
+        guard let added = try? entry.resourceValues(forKeys: [.addedToDirectoryDateKey]).addedToDirectoryDate else {
+            return false
+        }
+        return added >= testStart
     }
 
     /// The path's components with every link followed, also a link ahead of a part that does not exist yet. Nil for

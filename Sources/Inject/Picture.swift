@@ -12,6 +12,11 @@ enum Picture {
             .sorted { VirtualMouse.rank($0) < VirtualMouse.rank($1) }
     }
 
+    /// Where each window that the picture shows lies, by its number.
+    static var windowFrames: [Int: NSRect] {
+        Dictionary(windows.map { ($0.windowNumber, $0.frame) }, uniquingKeysWith: { first, _ in first })
+    }
+
     /// What the picture shows, in screen coordinates: the union of every visible window. Clicks and the tree
     /// are relative to its top left corner.
     static var canvas: NSRect {

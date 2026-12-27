@@ -50,7 +50,11 @@ struct XCUIAccessibilityAuditType: OptionSet {
     static let contrast = Self(rawValue: 1 << 0), elementDetection = Self(rawValue: 1 << 1),
         hitRegion = Self(rawValue: 1 << 2), sufficientElementDescription = Self(rawValue: 1 << 3),
         dynamicType = Self(rawValue: 1 << 16), action = Self(rawValue: 1 << 32), parentChild = Self(rawValue: 1 << 33)
+    /// As in XCUITest, every bit: on macOS, every type that macOS audits.
     static let all = Self(rawValue: ~0)
+    private static let typesWithNames: Self = [
+        .contrast, .elementDetection, .hitRegion, .sufficientElementDescription, .dynamicType, .action, .parentChild,
+    ]
 
     /// The engine's names of the types that macOS audits.
     private static let names: [(type: Self, name: String)] = [
@@ -62,7 +66,8 @@ struct XCUIAccessibilityAuditType: OptionSet {
 
     /// A type that XCUITest has and macOS does not audit, asked for by name, is passed on for the copy to refuse.
     var engineNames: [String] {
-        let isDynamicTypeAskedByName = self != .all && contains(.dynamicType)
+        // A set made from `all` also holds bits that no type has.
+        let isDynamicTypeAskedByName = contains(.dynamicType) && isSubset(of: Self.typesWithNames)
         return Self.names.filter { contains($0.type) }.map(\.name) + (isDynamicTypeAskedByName ? ["testTypeDynamicType"] : [])
     }
 

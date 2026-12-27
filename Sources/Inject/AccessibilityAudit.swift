@@ -16,6 +16,13 @@ enum AccessibilityAudit {
         let skipped: [String]
     }
 
+    /// What the audit has to live up to, noted as it starts.
+    private struct Asked {
+        let isContrastChecked: Bool
+        let windowFrames: [Int: NSRect]
+        let isTextShown: Bool
+    }
+
     static func run(types: [String], _ done: @escaping (Result<Outcome, Error>) -> Void) {
         do {
             guard abandoned.isEmpty else {
@@ -23,37 +30,47 @@ enum AccessibilityAudit {
             }
             let engine = try AuditEngine.load()
             guard let picture = Picture.image() else { throw makeAuditError("the app has no window to look at") }
+            let asked = Asked(
+                isContrastChecked: types.contains("testTypeContrast"), windowFrames: Picture.windowFrames,
+                isTextShown: isTextShown())
             AuditCapture.start(with: picture, frame: Picture.canvas)
             AuditEngine.hasAskedForTarget = false
             let listener = AuditListener(engine)
             // The copy answers its own accessibility calls on the thread that makes them, and AppKit must be on main.
             let auditer = try engine.start(types: types, delegate: listener)
-            waitForCompletion(of: listener, auditer, until: Date(timeIntervalSinceNow: limitSeconds), done)
+            waitForCompletion(of: listener, auditer, asked, until: Date(timeIntervalSinceNow: limitSeconds), done)
         } catch {
             done(.failure(error))
         }
     }
 
     private static func waitForCompletion(
-        of listener: AuditListener, _ auditer: NSObject, until end: Date,
+        of listener: AuditListener, _ auditer: NSObject, _ asked: Asked, until end: Date,
         _ done: @escaping (Result<Outcome, Error>) -> Void
     ) {
-        if listener.isComplete { return done(Result { try outcome(of: listener) }) }
+        if listener.isComplete { return done(Result { try outcome(of: listener, asked) }) }
         guard Date() < end else {
             abandoned = [listener, auditer]
             return done(.failure(makeAuditError("the audit did not complete within \(Int(limitSeconds)) s")))
         }
-        Server.shared.after(0.05) { waitForCompletion(of: listener, auditer, until: end, done) }
+        Server.shared.after(0.05) { waitForCompletion(of: listener, auditer, asked, until: end, done) }
     }
 
-    private static func outcome(of listener: AuditListener) throws -> Outcome {
+    private static func isTextShown() -> Bool {
+        Elements.read().roots.flatMap { $0.flattened() }.contains { node in
+            let text: String = node.value ?? node.label ?? ""
+            return node.role == "AXStaticText" && !text.isEmpty && node.frame.width > 0 && node.frame.height > 0
+        }
+    }
+
+    private static func outcome(of listener: AuditListener, _ asked: Asked) throws -> Outcome {
         AuditCapture.picture = nil
         guard AuditEngine.hasAskedForTarget else { throw makeAuditError("the engine did not look at the copy") }
         if let problem = listener.problems.first { throw makeAuditError(problem) }
         if let capture = AuditCapture.unanswered.first {
             throw makeAuditError("it could not be given a picture of \(capture)")
         }
-        guard Picture.canvas == AuditCapture.frame else {
+        guard Picture.windowFrames == asked.windowFrames else {
             throw makeAuditError("a window opened, closed or moved while it ran, so its picture was out of date: audit again")
         }
         let skipped = AuditCapture.skipped.map { rect in
@@ -61,8 +78,11 @@ enum AccessibilityAudit {
             return "the contrast at \(Int(frame.x)),\(Int(frame.y)) \(Int(frame.width))x\(Int(frame.height)): "
                 + "it lies outside the app's windows"
         }
-        if AuditCapture.answered == 0, !skipped.isEmpty {
-            throw makeAuditError("every picture it asked for lies outside the app's windows, so no contrast was checked")
+        if asked.isContrastChecked,
+            let problem = ContrastCheck.findProblem(
+                answeredPictures: AuditCapture.answered, skippedPictures: skipped.count, isTextShown: asked.isTextShown)
+        {
+            throw makeAuditError(problem)
         }
         return Outcome(findings: listener.findings, skipped: skipped)
     }

@@ -391,11 +391,8 @@ final class HiddenCopy {
 
     /// The temporary folder is the user's, shared with everything else it runs, mac-node's own jobs among it.
     private func isMadeByThisTest(_ url: URL) -> Bool {
-        let temporary = FileManager.default.temporaryDirectory
-        guard let name = PanelFiles.findEntryName(of: url, in: temporary) else { return false }
-        let attributes = try? FileManager.default.attributesOfItem(atPath: temporary.appending(path: name).path)
-        guard let created = attributes?[.creationDate] as? Date else { return false }
-        return PanelFiles.isOwnTemporaryEntry(named: name, created: created, testStart: HiddenTestRun.testStart)
+        PanelFiles.isOwnTemporaryEntry(
+            holding: url, in: FileManager.default.temporaryDirectory, testStart: HiddenTestRun.testStart)
     }
 
     func key(_ character: String, _ modifiers: XCUIElement.KeyModifierFlags, file: StaticString, line: UInt) {

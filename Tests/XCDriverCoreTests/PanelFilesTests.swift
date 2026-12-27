@@ -65,10 +65,19 @@ struct PanelFilesTests {
         #expect(PanelFiles.findEntryName(of: folder.appending(path: "root/../.."), in: folder) == nil)
     }
 
-    @Test func takesOnlyWhatTheTestMadeForItsOwn() {
-        let start = Date(timeIntervalSince1970: 1000)
-        #expect(PanelFiles.isOwnTemporaryEntry(named: "import", created: start, testStart: start))
-        #expect(!PanelFiles.isOwnTemporaryEntry(named: "import", created: start - 1, testStart: start))
-        #expect(!PanelFiles.isOwnTemporaryEntry(named: "mn-b", created: start + 1, testStart: start))
+    @Test func takesOnlyWhatTheTestPutThereForItsOwn() throws {
+        let folder = try makeFolder()
+        let start = Date()
+        func isOwn(_ path: String, testStart: Date) -> Bool {
+            PanelFiles.isOwnTemporaryEntry(holding: folder.appending(path: path), in: folder, testStart: testStart)
+        }
+        // A copy of an old fixture keeps its creation date.
+        try FileManager.default.setAttributes(
+            [.creationDate: start - 100_000], ofItemAtPath: folder.appending(path: "root").path)
+        try FileManager.default.createDirectory(at: folder.appending(path: "mn-b"), withIntermediateDirectories: true)
+
+        #expect(isOwn("root/inner", testStart: start - 60))
+        #expect(!isOwn("root/inner", testStart: start + 60))
+        #expect(!isOwn("mn-b", testStart: start - 60))
     }
 }

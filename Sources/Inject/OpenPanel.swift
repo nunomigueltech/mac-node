@@ -66,8 +66,8 @@ final class OpenPanelStandIn: PanelStandIn, NSTableViewDataSource, NSTableViewDe
 
     /// With nothing selected, a panel that chooses folders chooses the one it shows.
     override func findChosenURLs() -> [URL]? {
-        // After a path that was refused, the folder shown is not what was asked for.
-        guard refusal.stringValue.isEmpty else { return nil }
+        // After a path that was refused, or with one typed and not gone to, the selection is not what was asked for.
+        guard refusal.stringValue.isEmpty, pathField.isHidden else { return nil }
         let selected = table.selectedRowIndexes.map { entries[$0] }
         if selected.isEmpty, !openPanel.canChooseDirectories { return nil }
         let urls = selected.isEmpty ? [folder] : selected.map(\.url)
@@ -136,12 +136,14 @@ final class OpenPanelStandIn: PanelStandIn, NSTableViewDataSource, NSTableViewDe
         refusal.stringValue = ""
         pathField.stringValue = text
         pathField.isHidden = false
+        updateConfirmButton()
         window.makeFirstResponder(pathField)
         pathField.currentEditor()?.selectedRange = NSRange(location: (text as NSString).length, length: 0)
     }
 
     private func closePathField() {
         pathField.isHidden = true
+        updateConfirmButton()
         window.makeFirstResponder(table)
     }
 

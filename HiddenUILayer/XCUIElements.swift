@@ -250,6 +250,11 @@ class XCUIElement: XCUIElementTypeQueryProvider, XCUIScreenshotProviding {
 
     /// Acts only when two looks 50 ms apart find the element in the same place.
     private func settled(file: StaticString, line: UInt) -> HiddenElementNode? {
+        settledLook(file: file, line: line).map { $0.nodes[$0.index] }
+    }
+
+    /// The tree at that moment, and the element's place in it.
+    private func settledLook(file: StaticString, line: UInt) -> (nodes: [HiddenElementNode], index: Int)? {
         guard var found = existing(file: file, line: line) else { return nil }
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline {
@@ -259,27 +264,28 @@ class XCUIElement: XCUIElementTypeQueryProvider, XCUIScreenshotProviding {
             found = next
             if isStill { break }
         }
-        return found.nodes[found.index]
+        return found
     }
 
     func click(file: StaticString = #filePath, line: UInt = #line) { click(.left, file: file, line: line) }
 
     func rightClick(file: StaticString = #filePath, line: UInt = #line) { click(.right, file: file, line: line) }
 
-    /// As XCUITest, an element that moved between the look and the click is looked up again. Only the same element
-    /// is clicked then: one with the same type, identifier and label.
+    /// As XCUITest, an element that moved between the look and the click is looked up again, where it is surely the
+    /// same element (see `findRetryProblem`).
     private func click(_ button: MouseButton, file: StaticString, line: UInt) {
-        guard var node = settled(file: file, line: line) else { return }
+        guard var look = settledLook(file: file, line: line) else { return }
         for _ in 1..<3 {
+            let node = look.nodes[look.index]
             guard app.copy?.click(node, button: button, file: file, line: line, mayHaveMoved: true) == true,
-                let again = settled(file: file, line: line)
+                let again = settledLook(file: file, line: line)
             else { return }
-            guard again.type == node.type, again.identifier == node.identifier, again.label == node.label else {
-                return XCTFail("\(path) was replaced by another element before the click", file: file, line: line)
+            if let problem = findRetryProblem(of: node, among: look.nodes, again: again.nodes[again.index], among: again.nodes) {
+                return XCTFail("\(path) \(problem)", file: file, line: line)
             }
-            node = again
+            look = again
         }
-        app.copy?.click(node, button: button, file: file, line: line)
+        app.copy?.click(look.nodes[look.index], button: button, file: file, line: line)
     }
 
     func hover(file: StaticString = #filePath, line: UInt = #line) {
@@ -447,4 +453,21 @@ final class NSPasteboard {
     func setString(_ string: String, forType type: AppKit.NSPasteboard.PasteboardType) -> Bool {
         copyBoard?.setString(string, forType: type) ?? false
     }
+}
+
+/// Why `again`, found after `node` moved, must not be clicked in its place, or nil. Only an element whose type,
+/// identifier and label no other element has, before and after, is surely the same one: rows often share them.
+func findRetryProblem(
+    of node: HiddenElementNode, among before: [HiddenElementNode], again: HiddenElementNode, among after: [HiddenElementNode]
+) -> String? {
+    func isAlike(_ other: HiddenElementNode) -> Bool {
+        other.type == node.type && other.identifier == node.identifier && other.label == node.label
+    }
+    guard isAlike(again) else { return "was replaced by another element before the click" }
+    let alikeCount = max(before.filter(isAlike).count, after.filter(isAlike).count)
+    guard alikeCount == 1 else {
+        return "moved before the click, and \(alikeCount) elements have its type, identifier and label, "
+            + "so which one was meant is unknown"
+    }
+    return nil
 }
