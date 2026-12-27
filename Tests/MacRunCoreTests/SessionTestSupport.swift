@@ -595,7 +595,8 @@ final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws {}
 
     func launch(
-        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void,
+        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool,
+        systemAppearance: AppearanceMode?, log: (String) -> Void,
         isAbandoned: () -> Bool
     ) throws -> any LiveCopyProcess {
         launches.append(Launch(arguments: arguments, emptiesPreferences: emptiesPreferences))

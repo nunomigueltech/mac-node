@@ -190,7 +190,8 @@ struct SessionKeeper {
             session.status.app, files: store.files(for: session.id),
             arguments: CopyLaunch.arguments(
                 fixture: isInKeptStore ? nil : session.request.fixture, keptStore: keptStore, extra: extraArguments),
-            emptiesPreferences: isFirstStart, log: { log($0, session) },
+            emptiesPreferences: isFirstStart, systemAppearance: store.files(for: session.id).readSystemAppearance(),
+            log: { log($0, session) },
             isAbandoned: { !isFirstStart && isEndAsked(of: session) })
         let data: LiveData = !copy.openDatabases.isEmpty && copy.openDatabases == session.openDatabases ? .kept : .new
         session.liveCopy = copy

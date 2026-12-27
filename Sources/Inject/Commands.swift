@@ -108,6 +108,9 @@ enum Commands {
                 }
                 try ProvidedFiles.add(bytes, at: path)
                 answer(ok())
+            case .appearance(let mode):
+                try setSystemAppearance(mode)
+                answerWhenQuiet(ok)
             case .menuList(let path):
                 answer(DriverResponse(id: request.id, window: canvasFrame, menu: try listMenu(path)))
             case .audit(let types):

@@ -1,4 +1,5 @@
 import Foundation
+import XCDriverCore
 import UICore
 
 /// Acts on the session's own simulator copy through AXe (input, tree, screenshots) and `simctl`.

@@ -190,7 +190,8 @@ extension MacRun {
             case .appearance:
                 "; a macOS app follows the system appearance, which is shared by builder's desktop and not changed "
                     + "by mac-node. To test dark mode, have the app read a launch argument (app_launch arguments) "
-                    + "and apply .preferredColorScheme or NSApp.appearance itself"
+                    + "and apply .preferredColorScheme or NSApp.appearance itself. A live app (target live) "
+                    + "takes appearance"
             default: ""
             }
         throw CommandLineError.invalidInput("\(request.action.rawValue) is \(supportedPlatform) only\(hint)")

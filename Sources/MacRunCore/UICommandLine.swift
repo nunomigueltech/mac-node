@@ -67,7 +67,7 @@ enum UIOperation: Equatable {
         if target == .live {
             return switch self {
             case .launch, .terminate, .screenshot, .tree, .logs, .tap, .type, .key, .waitFor, .menuSelect, .windowResize,
-                .hover, .menuList, .audit, .scroll, .drag:
+                .hover, .menuList, .audit, .scroll, .drag, .appearance:
                 true
             default: false
             }

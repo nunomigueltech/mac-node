@@ -24,6 +24,15 @@ struct SessionFiles: Sendable {
     var logsCursor: URL { directory.appending(path: "logs-cursor") }
     /// Standard output and standard error of the app under test.
     var appOutputLog: URL { internalDirectory.appending(path: "app-output.log") }
+    /// The system look a live session set, which every later start of its app gets.
+    private var systemAppearance: URL { directory.appending(path: "appearance") }
+    func writeSystemAppearance(_ mode: AppearanceMode) throws {
+        try Data(mode.rawValue.utf8).write(to: systemAppearance, options: .atomic)
+    }
+    /// Nil until the session sets one.
+    func readSystemAppearance() -> AppearanceMode? {
+        (try? String(contentsOf: systemAppearance, encoding: .utf8)).flatMap(AppearanceMode.init(rawValue:))
+    }
     var pushPayload: URL { directory.appending(path: "push.json") }
 
     /// The XCTest driver's folder on the internal disk: its request and stop files, its products and its logs.

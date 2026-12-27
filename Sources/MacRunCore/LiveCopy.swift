@@ -13,7 +13,8 @@ protocol LiveCopyHosting: Sendable {
     /// Starts a copy of a proven app with these arguments and returns once it has a window. Once `isAbandoned`
     /// answers yes, the start fails.
     func launch(
-        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void,
+        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool,
+        systemAppearance: AppearanceMode?, log: (String) -> Void,
         isAbandoned: () -> Bool
     ) throws -> any LiveCopyProcess
 }
@@ -173,10 +174,13 @@ struct LiveCopyHost: LiveCopyHosting {
     // MARK: Starting
 
     func launch(
-        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void,
+        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool,
+        systemAppearance: AppearanceMode?, log: (String) -> Void,
         isAbandoned: () -> Bool
     ) throws -> any LiveCopyProcess {
-        try makeLaunch(app, arguments: arguments, proof: nil, emptiesPreferences: emptiesPreferences)
+        try makeLaunch(
+            app, arguments: arguments, proof: nil, emptiesPreferences: emptiesPreferences,
+            systemAppearance: systemAppearance)
             .startAndAwaitWindow(files: files.liveCopyFiles, log: log, isAbandoned: isAbandoned)
     }
 
@@ -186,13 +190,14 @@ struct LiveCopyHost: LiveCopyHosting {
     }
 
     private func makeLaunch(
-        _ app: SessionApp, arguments: [String], proof: String?, emptiesPreferences: Bool
+        _ app: SessionApp, arguments: [String], proof: String?, emptiesPreferences: Bool,
+        systemAppearance: AppearanceMode? = nil
     ) -> CopyLaunch {
         CopyLaunch(
             executable: URL(filePath: app.path).appending(path: "Contents/MacOS/\(app.executableName)"),
             arguments: arguments, harness: harness,
             limitSeconds: Int(SessionLimits.Timeouts.of(.live).durationSeconds + Self.harnessLimitMarginSeconds),
-            proof: proof, emptiesPreferences: emptiesPreferences)
+            proof: proof, emptiesPreferences: emptiesPreferences, systemAppearance: systemAppearance)
     }
 
     private func proveWatchdogOnce(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws {
