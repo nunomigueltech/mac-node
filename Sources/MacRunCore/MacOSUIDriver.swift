@@ -49,7 +49,11 @@ struct MacOSUIDriver: UIDriver {
             try run("menu", items.flatMap { ["--item", $0] })
         case .windowResize(let width, let height):
             try run("resize", ["--width", String(width), "--height", String(height)])
-        case .swipe, .openURL, .setLocation, .push, .grant, .device, .appearance:
+        case .appearance(let mode):
+            // Saved first: the copy sets the look before it replies, so a failed call can leave it in that look.
+            try files.writeSystemAppearance(mode)
+            try commands.setAppearance(mode)
+        case .swipe, .openURL, .setLocation, .push, .grant, .device:
             preconditionFailure("\(operation) is not supported on macOS and was refused before the driver")
         }
         return UIResult()

@@ -20,7 +20,7 @@ public enum DriverWire {
 /// What the driver is asked: to answer `hello`, to run one command of macui's own argument list, the command's
 /// name first, then the target options and the command's options, as `macui` takes them, or to drag, which `macui`
 /// cannot do. The harness of a live session alone also clicks with another button, twice or with modifier keys, hovers and
-/// lists menus, gives a copy the files a test names and audits its accessibility.
+/// lists menus, gives a copy the files a test names, audits its accessibility and sets its system look.
 public enum DriverCommand: Equatable, Codable, Sendable {
     case hello
     case macui(arguments: [String])
@@ -36,8 +36,16 @@ public enum DriverCommand: Equatable, Codable, Sendable {
     case provideFile(path: String)
     /// Apple's accessibility audit of the copy, for the audit types of these names.
     case audit(types: [String])
+    /// The look the copy of a live session sees as the system's.
+    case appearance(mode: AppearanceMode)
     /// Ends the app as its Quit item does, so that what it saves on quitting is saved.
     case quit
+}
+
+/// A light or dark look, of an iOS simulator or of what a live app's copy sees as the system's.
+public enum AppearanceMode: String, Codable, Sendable, CaseIterable {
+    case light
+    case dark
 }
 
 public enum MouseButton: String, CaseIterable, Codable, Sendable {
