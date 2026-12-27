@@ -48,6 +48,31 @@ struct LiveSessionTests {
         #expect(environment.liveCopies.startedCopies.first?.isStopped == true)
     }
 
+    @Test func runsATrialBuildUnderTheAppsOwnLiveID() throws {
+        let environment = try SessionTestEnvironment()
+        var trial = liveApp
+        trial.bundleID = "com.carrelwriter.trial.swap-notes"
+        let id = try environment.createSession(target: .live, app: trial)
+
+        _ = environment.makeKeeper().run(id)
+
+        #expect(environment.liveCopies.preparedBundleIDs == ["com.carrelwriter.live-1"])
+        #expect(try environment.store.readStoredStatus(id).app.bundleID == "com.carrelwriter.live-1")
+    }
+
+    @Test(arguments: ["com.carrelwriter", "com.carrelwriter.trial.swap-notes"])
+    func runsTheAppAndItsTrialBuildsLive(_ bundleID: String) {
+        #expect(LiveCopy.supportsLive(bundleID))
+    }
+
+    @Test(arguments: [
+        "com.carrelwriter.swap", "com.carrelwriter.trial.a.b", "com.carrelwriter.trial.", "com.carrelwriterx",
+        "com.carrelwriter.live-1",
+    ])
+    func runsNoOtherBuildLive(_ bundleID: String) {
+        #expect(!LiveCopy.supportsLive(bundleID))
+    }
+
     @Test func takesASharedSlotAfterItsOwnAndNamesTheCopyFromFive() throws {
         let environment = try SessionTestEnvironment()
         let others = try Resource.liveSlots.map {
@@ -81,6 +106,7 @@ struct LiveSessionTests {
         HARNESS window class=SwiftUI.AppKitWindow shown-transparent
         HARNESS PROVE block appWindow class=SwiftUI.AppKitWindow visible=true onScreenInServer=true
         HARNESS childAdded parent=SwiftUI.AppKitWindow
+        HARNESS PROVE block database temporary=true path=/container/tmp/run/carrel.sqlite
         HARNESS PROVE block alive unknownPanel onScreenInServer=false
         """
 
@@ -93,11 +119,50 @@ struct LiveSessionTests {
         ("alive unknownPanel onScreenInServer=false", "alive unknownPanel onScreenInServer=true"),
         ("UnknownProofPanel NEVER ORDERED IN", "UnknownProofPanel ordered"),
         ("childAdded parent=SwiftUI.AppKitWindow", "childAdded parent=none"),
+        ("PROVE block database", "PROVE block nothing"),
+        ("temporary=true", "temporary=false"),
     ])
     func refusesAProofWithOneCheckMissing(_ passing: String, _ failing: String) {
         let log = passingLog.replacingOccurrences(of: passing, with: failing)
 
         #expect(LiveCopy.findBlockProofProblem(log: log, exitStatus: "exit 0") != nil)
+    }
+
+    @Test func namesTheDatabaseThatAProofFoundOutsideTheTemporaryFolder() {
+        let log = passingLog + "\nHARNESS PROVE block database temporary=false path=/container/Application Support/carrel.sqlite"
+
+        #expect(
+            LiveCopy.findBlockProofProblem(log: log, exitStatus: "exit 0")?
+                .hasSuffix("/container/Application Support/carrel.sqlite") == true)
+    }
+
+    @Test(arguments: [
+        "com.apple.security.temporary-exception.files.home-relative-path.read-write", "keychain-access-groups",
+        "com.apple.developer.icloud-services", "com.apple.developer.ubiquity-kvstore-identifier",
+    ])
+    func refusesAnEntitlementThatReachesOutOfTheCopysContainer(_ entitlement: String) {
+        let entitlements: [String: Any] = ["com.apple.security.app-sandbox": true, entitlement: ["value"]]
+
+        #expect(LiveCopy.findEntitlementsProblem(entitlements)?.contains(entitlement) == true)
+    }
+
+    private let readEverything = "com.apple.security.temporary-exception.files.absolute-path.read-only"
+
+    @Test func acceptsTheExceptionsThatXcodeAddsToABuildForTesting() {
+        let entitlements: [String: Any] = [
+            "com.apple.security.app-sandbox": true, readEverything: ["/"],
+            "com.apple.security.temporary-exception.mach-lookup.global-name": ["com.apple.testmanagerd"],
+        ]
+
+        #expect(LiveCopy.findEntitlementsProblem(entitlements) == nil)
+    }
+
+    @Test func refusesAnotherValueOfAnExceptionThatXcodeAdds() {
+        let entitlements: [String: Any] = [
+            "com.apple.security.app-sandbox": true, readEverything: ["/Users/writer/Library/"],
+        ]
+
+        #expect(LiveCopy.findEntitlementsProblem(entitlements) != nil)
     }
 
     @Test func refusesAProofThatDidNotEndWell() {
@@ -160,13 +225,34 @@ struct LiveSessionTests {
     @Test func refusesTheActionsALiveSessionCannotDo() {
         #expect(UIOperation.tree(maxDepth: nil).isSupported(on: .live))
         #expect(!UIOperation.reset.isSupported(on: .live))
-        #expect(!UIOperation.terminate.isSupported(on: .live))
-        #expect(!UIOperation.logs(maxBytes: 1).isSupported(on: .live))
+        #expect(UIOperation.terminate.isSupported(on: .live))
+        #expect(UIOperation.launch(arguments: []).isSupported(on: .live))
+        #expect(UIOperation.logs(maxBytes: 1).isSupported(on: .live))
+        #expect(UIOperation.windowResize(width: 900, height: 700).isSupported(on: .live))
     }
 
     @Test func givesALiveCopyAPreparedDataSetOrAnEmptyStore() {
         #expect(CopyLaunch.arguments(fixture: "plan").contains("--fixture=plan"))
         #expect(CopyLaunch.arguments(fixture: nil).contains("--clean-store"))
         #expect(CopyLaunch.arguments(fixture: nil).first == "-ApplePersistenceIgnoreState")
+    }
+
+    @Test func addsTheKeptStoreAndTheCallersArgumentsAfterItsOwn() {
+        let arguments = CopyLaunch.arguments(fixture: nil, keptStore: "s-1", extra: ["--appearance=dark"])
+
+        #expect(arguments.suffix(2) == ["--kept-store=s-1", "--appearance=dark"])
+    }
+
+    @Test(arguments: ["--appearance=dark", "--short-export-sheet", "--window-width=900", "--value="])
+    func takesAnOptionAsALaunchArgument(_ argument: String) throws {
+        try CopyLaunch.checkLaunchArguments([argument])
+    }
+
+    @Test(arguments: [
+        "--", "-ApplePersistenceIgnoreState", "NO", "/tmp/book.md", "--clean-store", "--fixture=plan", "--fixture",
+        "--kept-store=other", "--render-screens", "--workshop-keep", "--swap-erase",
+    ])
+    func refusesALaunchArgumentThatCouldChangeTheCopysDataOrWayOfRunning(_ argument: String) {
+        #expect(throws: LiveCopyError.self) { try CopyLaunch.checkLaunchArguments(["--appearance=dark", argument]) }
     }
 }

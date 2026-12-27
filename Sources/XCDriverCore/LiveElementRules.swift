@@ -28,6 +28,12 @@ extension AccessibilityNode {
 }
 
 extension Frame {
+    /// JSON has no infinity, so the frame of an element that reports no real place, as a null rectangle does,
+    /// reads as empty.
+    public var zeroedIfNotFinite: Frame {
+        [x, y, width, height].allSatisfy(\.isFinite) ? self : Frame(x: 0, y: 0, width: 0, height: 0)
+    }
+
     /// Where the segment at `index` of `count` equal ones is drawn inside this frame of their group.
     public func equalShare(at index: Int, of count: Int) -> Frame {
         let share = width / Double(count)

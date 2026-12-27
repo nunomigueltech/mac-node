@@ -14,14 +14,14 @@ import {
 import { respondTo, toolSuccess } from "./results.ts";
 
 const sessionRules =
-  "The session ends after 2 minutes without a call and always after 20 minutes (a live session: 15 minutes and 2 hours), so always call ui_session_end when you are done. Interactive sessions never count as passing tests: use mac_test for that. A call on a session that still waits in line fails with mac_busy naming its place, and keeps the place.";
+  "The session ends after 2 minutes without a call and always after 20 minutes (a live app: 15 minutes and 2 hours), so always call ui_session_end when you are done. Interactive sessions never count as passing tests: use mac_test for that. A call on a session that still waits in line fails with mac_busy naming its place, and keeps the place.";
 const screenshotNote = "Returns a fresh screenshot of the app.";
 const coordinateNote = "x and y are pixels of the latest screenshot.";
 const iosOnly = "iOS simulator sessions only.";
 const macOnly = "macOS sessions only.";
 const liveOnly = "Target live only.";
 const liveSessionNotes =
-  "Target live is a hidden copy of the macOS Debug app (Carrel Writer only) that does not use the Mac desktop, so up to 8 run at once, also while others use the desktop. Use it to look at your work or try an interaction without waiting in the desktop's line; use target mac for anything it cannot do. It starts with an empty store, or with the prepared data named by fixture. It supports only screenshot, ui_tree, tap, click (also right-click, double-click and with modifier keys), hover, scroll, drag, menu_list, type_text, press_key (not cmd-control-d, cmd-control-space or cmd-shift-slash), wait_for and menu_select. A drag that the app turns into a drag and drop is delivered inside the copy; the call is refused when nothing at the target accepts it. A right-click and a click on a pop-up or pull-down button open a menu that is never put on screen: the picture shows a stand-in, menu_list lists it, click with an item's label chooses it and escape closes it. Items that another process serves (Look Up, Translate, Share, Writing Tools, Speech and the like) are refused. There is no app_launch, app_reset, app_terminate, window_resize, logs or iOS tools; to start the app again, end the session and start a new one. It ends with app_exited when the copy quits.";
+  "A live app is a hidden copy of the macOS Debug app (Carrel Writer and its trial builds only); up to 8 run at once, also while others use the desktop. Use it to look at your work or try an interaction without waiting in the desktop's line. It starts with an empty store, or with the prepared data named by fixture. It has every tool except app_reset and the iOS ones; only there do tap and click also right-click, double-click and hold modifier keys, and press_key refuses cmd-control-d, cmd-control-space and cmd-shift-slash. A drag that the app turns into a drag and drop is delivered inside the copy; the call is refused when nothing at the target accepts it. A right-click and a click on a pop-up or pull-down button open a menu that is never put on screen: the picture shows a stand-in, menu_list lists it, click with an item's label chooses it and escape closes it. The arrow keys, return and space work in an open menu. A drag from the title bar moves the copy's window and one from an edge of a resizable window resizes it. Alerts and confirmation dialogs are answered by clicking their buttons, and while one is open only it and the text-editing shortcuts act; a save panel run with runModal shows as a stand-in that saves inside the copy's container; open panels and other save panels are blocked. Enter Full Screen and Move & Resize change only the copy's window. Items that another process serves (Look Up, Translate, Share, Writing Tools, Speech and the like) are refused. window_resize is limited in height by the Mac's screen, not in width, and fails in full screen. It ends with app_exited when the app quits by itself or from its own Quit item; use app_terminate to quit it.";
 
 const keyNames = [
   "return", "escape", "tab", "space", "delete", "forward-delete", "up", "down", "left", "right", "home", "end",
@@ -87,13 +87,13 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
   server.registerTool(
     "ui_session_start",
     {
-      description: `Starts an interactive UI session: launches the app built by an earlier passing mac_build or mac_test job (app_job_id) on the Mac desktop (target mac), as a hidden copy (target live) or on its own iOS simulator copy (target ios), and returns session_id with a first screenshot. If another job or session holds the Mac's desktop or simulator slots, the session waits in line (the same line as jobs, with a CI head start of 15 minutes) and the state is waiting: call mac_wait with the session_id, and again while the result has next; then call screenshot. If the state is still starting, call screenshot shortly. ${liveSessionNotes} ${sessionRules}`,
+      description: `Starts an interactive UI session with the app built by an earlier passing mac_build or mac_test job (app_job_id). Use target live for Carrel Writer (ready in seconds). Use the desktop only for what live cannot do, or for other apps. desktop: the app runs on the Mac's desktop, which everyone shares; ios: it runs on its own iOS simulator copy. Returns session_id with a first screenshot. If another job or session holds the Mac's desktop or simulator slots, the session waits in line (the same line as jobs, with a CI head start of 15 minutes) and the state is waiting: call mac_wait with the session_id, and again while the result has next; then call screenshot. If the state is still starting, call screenshot shortly. ${liveSessionNotes} ${sessionRules}`,
       inputSchema: z.object({
-        target: z.enum(["mac", "live", "ios"]).describe("mac: the app runs on the Mac desktop. live: a hidden copy of a macOS app, off the desktop. ios: it runs in an iOS simulator."),
-        app_job_id: z.string().describe("The job_id of a finished mac_build or mac_test job for the same platform (macos for mac and live, ios-sim for ios)."),
+        target: z.enum(["live", "desktop", "ios", "mac"]).describe("live (first choice for Carrel Writer): a live app. desktop: the app runs on the Mac desktop (mac is an accepted alias). ios: an iOS simulator."),
+        app_job_id: z.string().describe("The job_id of a finished mac_build or mac_test job for the same platform (macos for live and desktop, ios-sim for ios)."),
         device: z.string().optional().describe(`${iosOnly} Simulator model, e.g. "iPhone 17"; omit for the default.`),
         driver: z.enum(["xctest", "macui"]).optional().describe(`${macOnly} xctest (default) needs no privacy grants; macui needs macui's Accessibility and Screen Recording grants.`),
-        fixture: z.string().optional().describe("live sessions only. Name of the app's prepared data to start with; omit for an empty store."),
+        fixture: z.string().optional().describe("Live app only. Name of the app's prepared data to start with; omit for an empty store."),
       }),
     },
     respondTo(
@@ -112,7 +112,7 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
     respondTo(({ session_id: sessionId }) => endSession(node, sessionId)),
   );
 
-  addTool("app_launch", `Launches the app in the session (restarting it if it is running), keeping its data. ${screenshotNote} ${sessionRules}`,
+  addTool("app_launch", `Launches the app in the session (restarting it if it is running), keeping its data. In a live app the data is kept only if the app build supports --kept-store: the result says data kept or new, and arguments must be --name or --name=value (for example --appearance=dark) and are not remembered. ${screenshotNote} ${sessionRules}`,
     { arguments: z.array(z.string()).optional().describe("Launch arguments passed to the app.") },
     ({ arguments: args }) => ({ action: "launch", options: { args } }));
 
@@ -153,7 +153,7 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
     targetShape,
     (input) => ({ action: "hover", options: requireTarget(input, { isRequired: true }) }));
 
-  addTool("menu_list", `Lists menu items as JSON, without a screenshot: for each one title, enabled, checked, shortcut, has_submenu and available (false: a live session refuses it). With path, that menu of the menu bar, e.g. ["View"]; without it, the menu that is open now (context menu, pull-down or pop-up list), or the menu bar's titles when none is open. ${liveOnly} ${sessionRules}`,
+  addTool("menu_list", `Lists menu items as JSON, without a screenshot: for each one title, enabled, checked, shortcut, has_submenu and available (false: a live app refuses it). With path, that menu of the menu bar, e.g. ["View"]; without it, the menu that is open now (context menu, pull-down or pop-up list), or the menu bar's titles when none is open. ${liveOnly} ${sessionRules}`,
     { path: z.array(z.string().min(1)).max(6).optional().describe("Menu bar path, outermost first.") },
     ({ path }) => ({ action: "menu-list", options: { items: path } }));
 
@@ -168,7 +168,7 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
     },
     ({ key, modifiers }) => ({ action: "key", options: { key, modifiers } }));
 
-  addTool("drag", `Drags with the mouse inside the app: presses at the source, moves to the target, rests there for hold_seconds, then releases, optionally holding modifier keys. It starts real AppKit drag sessions (SwiftUI onDrag/onDrop, NSDraggingSource), so use it for drag and drop, reordering, and dragging a selection. Source: exactly one of from_id, from_label, or from_x and from_y together. Target: exactly one of to_id, to_label, or to_x and to_y together. ${coordinateNote} Nothing moves, and the call is refused, when an end is off the app's window, under another app's window, the Dock, the menu bar or a notification banner, or within 8 points of the screen edge; when the straight path between the ends passes over another app's window; or when the drag would take over 20 s (0.5 s plus distance at 100 points per second plus hold_seconds). Pixel ends refer to the latest screenshot, which covers the main window and the popovers and sheets that meet it, so only an id or label end can reach a separate window of the app. ${macOnly} Needs the default xctest driver: a session started with driver macui refuses it. A live session drags too; there the refusals above do not apply, except that an end must be in the app's window and in view. ${screenshotNote} ${sessionRules}`,
+  addTool("drag", `Drags with the mouse inside the app: presses at the source, moves to the target, rests there for hold_seconds, then releases, optionally holding modifier keys. It starts real AppKit drag sessions (SwiftUI onDrag/onDrop, NSDraggingSource), so use it for drag and drop, reordering, and dragging a selection. Source: exactly one of from_id, from_label, or from_x and from_y together. Target: exactly one of to_id, to_label, or to_x and to_y together. ${coordinateNote} Nothing moves, and the call is refused, when an end is off the app's window, under another app's window, the Dock, the menu bar or a notification banner, or within 8 points of the screen edge; when the straight path between the ends passes over another app's window; or when the drag would take over 20 s (0.5 s plus distance at 100 points per second plus hold_seconds). Pixel ends refer to the latest screenshot, which covers the main window and the popovers and sheets that meet it, so only an id or label end can reach a separate window of the app. ${macOnly} Needs the default xctest driver: a session started with driver macui refuses it. A live app drags too; there the refusals above do not apply, except that an end must be in the app's window and in view. ${screenshotNote} ${sessionRules}`,
     {
       from_id: z.string().optional().describe("Accessibility identifier of the element to press; its center is used."),
       from_label: z.string().optional().describe("Exact accessibility label of the element to press; its center is used."),
@@ -183,7 +183,7 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
     },
     (input) => ({ action: "drag", options: requireDragOptions(input) }));
 
-  addTool("scroll", `Scrolls the app's content. On macOS it scrolls over the point x, y (${coordinateNote}), or the middle of the window when you omit them (a live session fails when no scroll view there can move that way); on iOS it scrolls the whole screen and takes no point. ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
+  addTool("scroll", `Scrolls the app's content. On macOS it scrolls over the point x, y (${coordinateNote}), or the middle of the window when you omit them (a live app fails when no scroll view there can move that way); on iOS it scrolls the whole screen and takes no point. ${screenshotNote} Works on macOS and iOS sessions. ${sessionRules}`,
     {
       direction: directionSchema,
       amount: z.number().int().min(1).max(20).optional().describe("Default 3."),

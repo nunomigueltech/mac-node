@@ -31,6 +31,23 @@ struct LiveElementRulesTests {
         #expect(!AccessibilityNode(role: "AXTextArea", enabled: false).isDisabledControl)
     }
 
+    @Test(arguments: [
+        Frame(x: .nan, y: 0, width: 1, height: 1), Frame(x: 0, y: 0, width: .infinity, height: 1),
+        Frame(x: .infinity, y: .infinity, width: 0, height: 0),
+    ])
+    func aFrameWithNoFiniteValueReadsAsEmpty(_ frame: Frame) throws {
+        let zeroed = frame.zeroedIfNotFinite
+
+        #expect(zeroed == Frame(x: 0, y: 0, width: 0, height: 0))
+        _ = try DriverJSON.encode(DriverResponse(id: "1", window: zeroed))
+    }
+
+    @Test func aFiniteFrameStaysAsItIs() {
+        let frame = Frame(x: -10, y: 2, width: 3, height: 4)
+
+        #expect(frame.zeroedIfNotFinite == frame)
+    }
+
     @Test func aStandInSegmentIsClickedInItsEqualShareOfTheGroup() {
         let group = Frame(x: 10, y: 20, width: 300, height: 30)
         #expect(group.equalShare(at: 2, of: 3) == Frame(x: 210, y: 20, width: 100, height: 30))

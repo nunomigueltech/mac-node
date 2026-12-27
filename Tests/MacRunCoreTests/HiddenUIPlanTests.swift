@@ -104,7 +104,7 @@ struct HiddenUIPlanTests {
 
     @Test func saysToUseTheUIKindForWhatTheHarnessRefuses() {
         let report = HiddenTestReport(
-            outcome: .failed, failures: [.init(message: "A drag would move the window; a live session cannot")])
+            outcome: .failed, failures: [.init(message: "A drag would move the window; a live app cannot")])
 
         let judged = HiddenUIPlan.judge(report, exit: "exit 1", limitSeconds: 5)
 
@@ -112,7 +112,7 @@ struct HiddenUIPlanTests {
     }
 
     @Test func wordsWhatTheHarnessSaysForATestResult() {
-        let refusal = "The app asked something in a dialog that a live session cannot show. "
+        let refusal = "The app asked something in a dialog that a live app cannot show. "
             + "The app may show no further dialog: start a new session"
         let report = HiddenTestReport(outcome: .failed, failures: [.init(message: refusal)])
 

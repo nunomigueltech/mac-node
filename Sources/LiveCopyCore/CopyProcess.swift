@@ -4,10 +4,25 @@ import XCDriverCore
 /// A running hidden copy, a child of the process that started it.
 public protocol LiveCopyProcess: AnyObject {
     var processID: Int32 { get }
+    /// The database files the copy held open once it had its window.
+    var openDatabases: [String] { get }
     /// How the copy ended, or nil while it runs.
     func findExit() -> String?
+    /// Asks the app to quit, as its Quit item does, so that what it saves on quitting is saved; a copy that stays
+    /// for `CopyWaits.exitSeconds`, or until `isAbandoned` answers yes, is killed. Returns whether it had to be.
+    func quit(log: (String) -> Void, isAbandoned: () -> Bool) -> Bool
     /// Closes the copy's pipe, which ends it, and kills it if it stays.
     func stop(log: (String) -> Void)
+}
+
+/// How long the steps of quitting a copy and starting one may take.
+public enum CopyWaits {
+    /// For a copy to end once it is asked to quit or its pipe is closed; then it is killed.
+    public static let exitSeconds: TimeInterval = 5
+    /// For a started copy to have its window and its database.
+    public static let windowSeconds: TimeInterval = 30
+    /// A quit, then a start that fails, and the end of that copy.
+    public static let slowestRestartSeconds = exitSeconds + windowSeconds + exitSeconds
 }
 
 /// The files through which a copy is driven and reports.
@@ -25,8 +40,6 @@ public struct CopyFiles: Sendable {
 
 /// One start of an app as a hidden copy: the app's binary with the harness loaded into it.
 public struct CopyLaunch: Sendable {
-    private static let windowTimeoutSeconds: TimeInterval = 30
-
     let executable: URL
     let arguments: [String]
     let harness: URL
@@ -34,13 +47,19 @@ public struct CopyLaunch: Sendable {
     let limitSeconds: Int
     /// The harness's proof of itself to run instead of a normal start.
     let proof: String?
+    /// The harness empties the copy's own preferences before the app reads them.
+    let emptiesPreferences: Bool
 
-    public init(executable: URL, arguments: [String], harness: URL, limitSeconds: Int, proof: String? = nil) {
+    public init(
+        executable: URL, arguments: [String], harness: URL, limitSeconds: Int, proof: String? = nil,
+        emptiesPreferences: Bool = false
+    ) {
         self.executable = executable
         self.arguments = arguments
         self.harness = harness
         self.limitSeconds = limitSeconds
         self.proof = proof
+        self.emptiesPreferences = emptiesPreferences
     }
 
     // MARK: Arguments
@@ -49,11 +68,34 @@ public struct CopyLaunch: Sendable {
     private static let fixturePrefix = "--fixture="
     private static let ignoreState = "-ApplePersistenceIgnoreState"
     private static let noPredictions = "--no-inline-predictions"
+    private static let keptStorePrefix = "--kept-store="
 
     /// The preference pair goes first: after a "--" argument the app opens no window. The app always gets a prepared
-    /// data set or an empty store, never the owner's library.
-    public static func arguments(fixture: String?) -> [String] {
+    /// data set or an empty store, never the owner's library. With `keptStore`, a build that knows the argument keeps
+    /// the store under that name; other builds ignore it. `extra` are a caller's own, checked by
+    /// `checkLaunchArguments`.
+    public static func arguments(fixture: String?, keptStore: String? = nil, extra: [String] = []) -> [String] {
         [ignoreState, "YES", fixture.map { fixturePrefix + $0 } ?? cleanStore, noPredictions]
+            + (keptStore.map { [keptStorePrefix + $0] } ?? []) + extra
+    }
+
+    /// The names that choose the data a copy opens, and `render-screens`, which writes pictures and quits.
+    private static let reservedNames: Set<String> = ["clean-store", "fixture", "kept-store", "render-screens"]
+    /// A trial build's own arguments, which act on its sample book and on the helper that erases.
+    private static let reservedPrefixes = ["workshop-", "swap-"]
+
+    /// Refuses launch arguments that a caller may not give a live app. Only `--name` and `--name=value` pass: a bare
+    /// `--` would leave the app without a window, a `-Name value` pair sets a preference and a bare path opens a file.
+    public static func checkLaunchArguments(_ arguments: [String]) throws {
+        for argument in arguments {
+            guard let match = argument.wholeMatch(of: /--([A-Za-z0-9][A-Za-z0-9-]*)(=.*)?/) else {
+                throw LiveCopyError("A live app takes only --name or --name=value as a launch argument, not \(argument.debugDescription)")
+            }
+            let name = String(match.1)
+            guard !reservedNames.contains(name), !reservedPrefixes.contains(where: name.hasPrefix) else {
+                throw LiveCopyError("--\(name) is not allowed: a live app's data and way of running are set by mac-node")
+            }
+        }
     }
 
     /// The arguments of a copy that a test launches with `testArguments`. A test that names neither a prepared data
@@ -75,15 +117,18 @@ public struct CopyLaunch: Sendable {
 
     // MARK: Starting
 
-    /// Starts the copy and returns once it has a window.
-    public func startAndAwaitWindow(files: CopyFiles, log: (String) -> Void) throws -> SpawnedCopy {
+    /// Starts the copy and returns once it has a window. Once `isAbandoned` answers yes, the start fails.
+    public func startAndAwaitWindow(
+        files: CopyFiles, log: (String) -> Void, isAbandoned: () -> Bool = { false }
+    ) throws -> SpawnedCopy {
         let copy = try spawn(files: files)
         do {
-            let pipe = LiveCopyPipe(requestFIFO: files.requestFIFO, replyFile: files.replyFile)
-            let response = try pipe.exchange(.hello, timeoutSeconds: Self.windowTimeoutSeconds)
+            let response = try copy.pipe.exchange(
+                .hello, timeoutSeconds: CopyWaits.windowSeconds, isAbandoned: isAbandoned)
             guard response.exitCode == 0 else {
                 throw LiveCopyError(response.message ?? "The hidden copy opened no window")
             }
+            copy.openDatabases = response.openDatabases ?? []
             return copy
         } catch {
             log("The hidden copy did not start: \(Self.tail(of: files.harnessLog))")
@@ -94,7 +139,8 @@ public struct CopyLaunch: Sendable {
 
     public func spawn(files: CopyFiles) throws -> SpawnedCopy {
         let fifo = files.requestFIFO
-        guard mkfifo(fifo.path, 0o600) == 0 else {
+        // A later start in the same session finds the pipe of the earlier one.
+        guard mkfifo(fifo.path, 0o600) == 0 || errno == EEXIST else {
             throw LiveCopyError("Cannot create the pipe \(fifo.path): \(String(cString: strerror(errno)))")
         }
         // A reader of our own for the moment it takes to open the writer and to start the copy, so that neither blocks.
@@ -106,19 +152,25 @@ public struct CopyLaunch: Sendable {
         }
 
         // What the app answers and logs holds its text, so only this user may read it.
-        for file in [files.replyFile, files.harnessLog] {
+        // A later start adds to the harness's log, in which `logs` has its place.
+        let hasHarnessLog = FileManager.default.fileExists(atPath: files.harnessLog.path)
+        for file in hasHarnessLog ? [files.replyFile] : [files.replyFile, files.harnessLog] {
             guard FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600])
             else { throw LiveCopyError("Cannot create \(file.path)") }
         }
 
         var environment = try DetachedProcess.makeEnvironment()
         environment += ["HARNESS=1", "DYLD_INSERT_LIBRARIES=\(harness.path)", "HARNESS_LIMIT=\(limitSeconds)"]
+        // The app's `Logger` lines then reach its standard error, which `logs` reads, as on the desktop.
+        environment.append("OS_ACTIVITY_DT_MODE=YES")
+        if emptiesPreferences { environment.append("HARNESS_EMPTY_PREFERENCES=1") }
         if let proof { environment.append("HARNESS_PROVE_VISIBLE=\(proof)") }
         do {
             let processID = try DetachedProcess.spawn(
                 executablePath: executable.path, arguments: [executable.path] + arguments, environment: environment,
                 logPath: files.replyFile.path, standardInputPath: fifo.path, standardErrorPath: files.harnessLog.path)
-            return SpawnedCopy(processID: processID, writer: writer)
+            let pipe = LiveCopyPipe(requestFIFO: fifo, replyFile: files.replyFile)
+            return SpawnedCopy(processID: processID, writer: writer, pipe: pipe)
         } catch {
             close(writer)
             throw error
@@ -135,15 +187,16 @@ public struct CopyLaunch: Sendable {
 
 /// A child process of this one, and the write end of the pipe that is its standard input.
 public final class SpawnedCopy: LiveCopyProcess {
-    private static let quitWaitSeconds: TimeInterval = 5
-
     public let processID: Int32
+    public fileprivate(set) var openDatabases: [String] = []
+    fileprivate let pipe: LiveCopyPipe
     private var writer: Int32?
     private var exit: String?
 
-    init(processID: Int32, writer: Int32) {
+    init(processID: Int32, writer: Int32, pipe: LiveCopyPipe) {
         self.processID = processID
         self.writer = writer
+        self.pipe = pipe
     }
 
     public func writeLine(_ line: Data) {
@@ -161,19 +214,37 @@ public final class SpawnedCopy: LiveCopyProcess {
         return exit
     }
 
-    public func waitForExit(seconds: TimeInterval) -> String? {
+    public func waitForExit(seconds: TimeInterval, isAbandoned: () -> Bool = { false }) -> String? {
         let deadline = Date().addingTimeInterval(seconds)
-        while findExit() == nil, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        while findExit() == nil, Date() < deadline, !isAbandoned() { Thread.sleep(forTimeInterval: 0.05) }
         return findExit()
     }
 
     public func stop(log: (String) -> Void) {
         if let writer { close(writer) }
         writer = nil
-        guard waitForExit(seconds: Self.quitWaitSeconds) == nil else { return }
+        guard waitForExit(seconds: CopyWaits.exitSeconds) == nil else { return }
+        killAndReap(after: "did not end when its pipe closed", log: log)
+    }
+
+    public func quit(log: (String) -> Void, isAbandoned: () -> Bool) -> Bool {
+        // One limit for the answer and the exit together.
+        let deadline = Date().addingTimeInterval(CopyWaits.exitSeconds)
+        do {
+            _ = try pipe.exchange(.quit, timeoutSeconds: CopyWaits.exitSeconds, isAbandoned: isAbandoned)
+        } catch {
+            log("The hidden copy did not answer the quit request: \(error)")
+        }
+        let isStillRunning = waitForExit(seconds: deadline.timeIntervalSinceNow, isAbandoned: isAbandoned) == nil
+        if isStillRunning { killAndReap(after: "did not quit", log: log) }
+        stop(log: log)
+        return isStillRunning
+    }
+
+    private func killAndReap(after failure: String, log: (String) -> Void) {
         // Still our unreaped child, so the pid cannot belong to another process.
         kill(processID, SIGKILL)
-        log("Killed the hidden copy, pid \(processID), which did not end when its pipe closed")
-        _ = waitForExit(seconds: Self.quitWaitSeconds)
+        log("Killed the hidden copy, pid \(processID), which \(failure)")
+        _ = waitForExit(seconds: CopyWaits.exitSeconds)
     }
 }

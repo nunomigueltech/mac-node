@@ -1,6 +1,11 @@
 import Foundation
 import UICore
 
+public extension WindowInfo {
+    /// A live app's windows are on the window list but invisible, and take no clicks.
+    var isVisible: Bool { alpha > 0 }
+}
+
 /// What a drag may start on, pass over and end on. The click checks (`TargetGuard`) only look at normal windows, so a
 /// drop could still land on the Dock, the menu bar or another app's floating panel; these checks close that gap.
 public enum DragGuard {
@@ -19,7 +24,7 @@ public enum DragGuard {
     public static func checkNoOtherWindow(
         at point: Point, windows: [WindowInfo], appPID: Int32, notificationCenterPID: Int32?
     ) throws {
-        let windowsUnderPoint = windows.filter { $0.layer >= 0 && $0.alpha > 0 && $0.bounds.contains(point) }
+        let windowsUnderPoint = windows.filter { $0.layer >= 0 && $0.isVisible && $0.bounds.contains(point) }
         let windowsThatCount = windowsUnderPoint.filter {
             $0.ownerPID != notificationCenterPID && $0.ownerName != automationOverlayOwnerName
         }

@@ -147,7 +147,10 @@ export interface WifiStatus {
 
 export type MemoryPressure = "normal" | "warning" | "critical";
 
-export type SessionTarget = "mac" | "ios" | "live";
+export type SessionTarget = "desktop" | "ios" | "live";
+
+/** What a caller may ask for: `mac` is an accepted alias of `desktop`. */
+export type RequestedTarget = SessionTarget | "mac";
 
 /** What carries out the UI actions of a macOS session. */
 export type SessionDriver = "xctest" | "macui";
@@ -211,6 +214,9 @@ export type UiAction =
 export interface UiResult {
   session_id: string;
   action: UiAction;
+  /** A live app started again: whether it has the data it had before. */
+  data?: "kept" | "new";
+  note?: string;
   screenshot?: Screenshot;
   [resultField: string]: unknown;
 }
@@ -415,6 +421,15 @@ function buildUiArgs(action: UiAction, sessionId: string, options: UiOptions): s
   return args;
 }
 
+/** mac-run calls the desktop target `mac`; agents only ever see `desktop`. */
+function toWireTarget(target: RequestedTarget): "mac" | "ios" | "live" {
+  return target === "desktop" ? "mac" : target;
+}
+
+function fromWireTarget<Result extends { target: SessionTarget }>(result: Result): Result {
+  return (result.target as string) === "mac" ? { ...result, target: "desktop" } : result;
+}
+
 export function createMacRunClient(run: RunMacRun) {
   async function call<Result>(subcommand: string, args: string[], timeoutMs: number): Promise<Result> {
     return parseJsonObject<Result>(await run([subcommand, ...args], timeoutMs), subcommand);
@@ -476,8 +491,9 @@ export function createMacRunClient(run: RunMacRun) {
       return call<CancelResult>("cancel", [jobId], cancelTimeoutMs);
     },
 
-    status() {
-      return call<StatusResult>("status", [], statusTimeoutMs);
+    async status() {
+      const status = await call<StatusResult>("status", [], statusTimeoutMs);
+      return { ...status, sessions: status.sessions.map(fromWireTarget) };
     },
 
     workspaces() {
@@ -515,13 +531,13 @@ export function createMacRunClient(run: RunMacRun) {
     },
 
     sessionStart({ target, appJobId, device, driver, fixture }: {
-      target: SessionTarget;
+      target: RequestedTarget;
       appJobId: string;
       device?: string;
       driver?: SessionDriver;
       fixture?: string;
     }) {
-      const args = ["--target", target, "--app-job", appJobId];
+      const args = ["--target", toWireTarget(target), "--app-job", appJobId];
       if (device !== undefined) {
         args.push("--device", device);
       }
@@ -531,7 +547,7 @@ export function createMacRunClient(run: RunMacRun) {
       if (fixture !== undefined) {
         args.push("--fixture", fixture);
       }
-      return call<SessionStartResult>("session-start", args, sessionStartTimeoutMs);
+      return call<SessionStartResult>("session-start", args, sessionStartTimeoutMs).then(fromWireTarget);
     },
 
     session(sessionId: string, waitSeconds: number) {
@@ -539,11 +555,11 @@ export function createMacRunClient(run: RunMacRun) {
         "session",
         [sessionId, "--wait-seconds", String(waitSeconds)],
         (waitSeconds + jobCallMarginSeconds) * 1000,
-      );
+      ).then(fromWireTarget);
     },
 
     sessionEnd(sessionId: string) {
-      return call<SessionStateResult>("session-end", [sessionId], sessionEndTimeoutMs);
+      return call<SessionStateResult>("session-end", [sessionId], sessionEndTimeoutMs).then(fromWireTarget);
     },
 
     ui(action: UiAction, sessionId: string, options: UiOptions = {}) {

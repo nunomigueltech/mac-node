@@ -64,7 +64,9 @@ enum UIOperation: Equatable {
     func isSupported(on target: SessionTarget) -> Bool {
         if target == .live {
             return switch self {
-            case .screenshot, .tree, .tap, .type, .key, .waitFor, .menuSelect, .hover, .menuList, .scroll, .drag: true
+            case .launch, .terminate, .screenshot, .tree, .logs, .tap, .type, .key, .waitFor, .menuSelect, .windowResize,
+                .hover, .menuList, .scroll, .drag:
+                true
             default: false
             }
         }
@@ -384,7 +386,7 @@ extension Usage {
         usage: mac-run ui <action> --session <id> [options]
 
         Actions and their options (every action takes --session):
-          launch [--arg A]...            restart the app with these launch arguments
+          launch [--arg A]...            restart the app with these launch arguments (live: --name or --name=value only)
           terminate | reset | screenshot
           tree [--max-depth 1..50]       the accessibility tree; no screenshot
           logs [--max-bytes 1..262144]   what the app wrote to stdout and stderr since the last call (default 65536)

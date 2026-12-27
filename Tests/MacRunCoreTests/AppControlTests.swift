@@ -322,7 +322,7 @@ struct ActiveSessionResolverTests {
         let error = #expect(throws: CommandLineError.self) { try makeResolver(environment).resolve(id) }
 
         let place = "Waiting for mac-desktop: 2nd in line, behind ci job 20261214-080000-aaaaaa…"
-        #expect(error == .busy("\(place); call again within 120 s to keep the place"))
+        #expect(error == .busy("\(place) To stay in line, call again within 120 s."))
         #expect(environment.store.readLastActivity(of: id) == environment.clock.now)
         #expect(!LockAcquisition.isHeld(environment.store.actionLock(for: id)))
     }

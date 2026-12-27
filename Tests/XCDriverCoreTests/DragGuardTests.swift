@@ -32,6 +32,17 @@ private func checkWindows(_ windows: [WindowInfo]) -> String? {
     }
 }
 
+@Test func aClickCheckOnVisibleWindowsSkipsAnInvisibleWindowOfAnotherProcess() {
+    let target = ExpectedTarget(pid: appPID, bundleID: "test.fixture", appPath: "/Fixture.app")
+    let app = window(pid: appPID, name: "Fixture")
+    func check(_ windows: [WindowInfo]) -> String? {
+        refusal { try TargetGuard.checkPoint(point, windows: windows.filter(\.isVisible), expected: target) }
+    }
+
+    #expect(check([window(pid: 300, alpha: 0), app]) == nil)
+    #expect(check([window(pid: 300), app]) != nil)
+}
+
 @Test func refusesAPointUnderTheDockOrAFloatingPanelInFrontOfTheApp() {
     let dock = window(pid: 300, name: "Dock", layer: 20)
     let app = window(pid: appPID, name: "Fixture")
