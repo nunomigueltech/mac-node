@@ -35,4 +35,11 @@ struct MenuArrowsTests {
         #expect(path(after: "right", from: []) == [])
         #expect(path(after: "left", from: [2]) == [2])
     }
+
+    @Test func inASubmenuWithNothingHighlightedDownAndUpStartAtItsEnds() {
+        #expect(path(after: "down", from: [3, MenuArrows.noItem]) == [3, 0])
+        #expect(path(after: "up", from: [3, MenuArrows.noItem]) == [3, 1])
+        #expect(path(after: "right", from: [3, MenuArrows.noItem]) == [3, MenuArrows.noItem])
+        #expect(path(after: "left", from: [3, MenuArrows.noItem]) == [3])
+    }
 }

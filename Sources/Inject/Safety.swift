@@ -316,8 +316,10 @@ let otherProcessActions = [
 ]
 
 nonisolated(unsafe) var capturedMenu: NSMenu? { didSet { highlightedMenuPath = [] } }
-/// The item of the open menu that the arrow keys have moved to, after the items whose submenus lead to it.
-nonisolated(unsafe) var highlightedMenuPath: [Int] = []
+/// The highlighted item of the open menu, after the items whose open submenus lead to it (see `MenuArrows`).
+nonisolated(unsafe) var highlightedMenuPath: [Int] = [] { didSet { tellDelegatesOfOpenMenus() } }
+/// Where the open menu was asked for, which the picture draws it at.
+nonisolated(unsafe) var openMenuAnchor: NSPoint?
 
 /// Every way NSMenu has to put itself on screen hands the menu to the harness instead. Nothing is ever drawn.
 @MainActor
@@ -332,7 +334,11 @@ func interceptAllPopUps() {
             // A class method gets the menu as its first argument; an instance method is the menu.
             let block: @convention(block) (AnyObject, AnyObject?) -> Int = { me, first in
                 MainActor.assumeIsolated {
-                    capturedMenu = (isClass ? first : me) as? NSMenu
+                    let menu = (isClass ? first : me) as? NSMenu
+                    // AppKit lets the delegate fill the menu before it shows it.
+                    if let menu { Server.shared.refresh(menu) }
+                    openMenuAnchor = Commands.lastPoint
+                    capturedMenu = menu
                     // A menu asked to open with an item under the pointer starts highlighted there.
                     if let item = first as? NSMenuItem, let index = capturedMenu?.items.firstIndex(of: item) {
                         highlightedMenuPath = [index]

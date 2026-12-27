@@ -205,7 +205,8 @@ struct Elements {
                     role: "AXMenuItem", identifier: Self.identifier(of: item),
                     label: item.title, value: item.state == .on ? "1" : nil, enabled: item.isEnabled)
                 if let submenu = item.submenu {
-                    submenu.update()
+                    // A refused item's menu belongs to another process or acts there, so the app's side is not asked.
+                    if Commands.isAvailable(item) { Server.shared.refresh(submenu) } else { submenu.update() }
                     itemNode.children = [read(menu: submenu)]
                 }
                 node.children.append(itemNode)

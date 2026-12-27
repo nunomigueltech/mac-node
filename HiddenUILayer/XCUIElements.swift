@@ -271,7 +271,7 @@ class XCUIElement: XCUIElementTypeQueryProvider, XCUIScreenshotProviding {
 
     func hover(file: StaticString = #filePath, line: UInt = #line) {
         guard let node = settled(file: file, line: line) else { return }
-        app.copy?.hover(CGPoint(x: node.frame.midX, y: node.frame.midY), file: file, line: line)
+        app.copy?.hover(node, file: file, line: line)
     }
 
     func click(forDuration duration: TimeInterval, thenDragTo target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
