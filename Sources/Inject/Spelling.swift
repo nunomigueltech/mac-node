@@ -24,6 +24,20 @@ func keepSpellingLanguageInTheCopy() {
     }
 }
 
+// Ignoring a word. AppKit tells the spell server through the method that also learns words, which is blocked, so the
+// word is put on the document's ignored list in this process instead, which is what the app reads.
+
+@MainActor
+func keepIgnoredWordsInTheCopy() {
+    let block: @convention(block) (NSSpellChecker, NSString, Int) -> Void = { checker, word, tag in
+        MainActor.assumeIsolated {
+            let ignored = checker.ignoredWords(inSpellDocumentWithTag: tag) ?? []
+            checker.setIgnoredWords(ignored + [word as String], inSpellDocumentWithTag: tag)
+        }
+    }
+    replace(NSSpellChecker.self, "ignoreWord:inSpellDocumentWithTag:", block)
+}
+
 /// The language that an item of the panel's menu stands for: the menu holds each with its speller, as
 /// `[language, vendor]`.
 private func spellingLanguage(of item: NSMenuItem) -> String? {

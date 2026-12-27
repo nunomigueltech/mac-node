@@ -234,6 +234,7 @@ private func blockSharedSpelling() {
     say("shared spelling blocked unblocked=\(unblocked)")
     if !unblocked.isEmpty { say("FATAL shared spelling not blocked: \(unblocked)"); _exit(94) }
     keepSpellingLanguageInTheCopy()
+    keepIgnoredWordsInTheCopy()
 }
 
 /// Replaces the method and checks that a message to the class now reaches the block.
@@ -355,9 +356,32 @@ nonisolated(unsafe) var highlightedMenuPath: [Int] = [] { didSet { tellDelegates
 /// Where the open menu was asked for, which the picture draws it at.
 nonisolated(unsafe) var openMenuAnchor: NSPoint?
 
+/// Keeps the menu that was asked onto the screen at the pointer, as the open one.
+@MainActor
+private func capture(_ menu: NSMenu?) {
+    // AppKit lets the delegate fill the menu before it shows it.
+    if let menu { Server.shared.refresh(menu) }
+    openMenuAnchor = Commands.lastPoint
+    capturedMenu = menu
+}
+
+/// A click on an AppKit pop-up button, as the one of the Spelling panel, reaches the screen through none of NSMenu's
+/// own methods, so the button's tracking is replaced too. Without that its menu's window is never ordered in.
+@MainActor
+private func interceptPopUpButtons() {
+    replace(NSPopUpButtonCell.self, "trackMouse:inRect:ofView:untilMouseUp:", { (cell: NSPopUpButtonCell, _: NSEvent, _: NSRect, _: NSView, _: Bool) -> Bool in
+        MainActor.assumeIsolated {
+            capture(cell.menu)
+            if !cell.pullsDown, cell.indexOfSelectedItem >= 0 { highlightedMenuPath = [cell.indexOfSelectedItem] }
+        }
+        return true
+    } as @convention(block) (NSPopUpButtonCell, NSEvent, NSRect, NSView, Bool) -> Bool)
+}
+
 /// Every way NSMenu has to put itself on screen hands the menu to the harness instead. Nothing is ever drawn.
 @MainActor
 func interceptAllPopUps() {
+    interceptPopUpButtons()
     for (cls, isClass) in [(NSMenu.self as AnyClass, false), (object_getClass(NSMenu.self)!, true)] {
         var count: UInt32 = 0
         guard let list = class_copyMethodList(cls, &count) else { continue }
@@ -368,11 +392,7 @@ func interceptAllPopUps() {
             // A class method gets the menu as its first argument; an instance method is the menu.
             let block: @convention(block) (AnyObject, AnyObject?) -> Int = { me, first in
                 MainActor.assumeIsolated {
-                    let menu = (isClass ? first : me) as? NSMenu
-                    // AppKit lets the delegate fill the menu before it shows it.
-                    if let menu { Server.shared.refresh(menu) }
-                    openMenuAnchor = Commands.lastPoint
-                    capturedMenu = menu
+                    capture((isClass ? first : me) as? NSMenu)
                     // A menu asked to open with an item under the pointer starts highlighted there.
                     if let item = first as? NSMenuItem, let index = capturedMenu?.items.firstIndex(of: item) {
                         highlightedMenuPath = [index]
