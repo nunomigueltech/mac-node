@@ -81,6 +81,12 @@ enum Commands {
             case .hover(let target):
                 try hover(target)
                 answerWhenQuiet(ok)
+            case .provideFile(let path):
+                guard let bytes = request.text.flatMap({ Data(base64Encoded: $0) }) else {
+                    throw MacUIError.invalidInput("No bytes for \(path.debugDescription)")
+                }
+                try ProvidedFiles.add(bytes, at: path)
+                answer(ok())
             case .menuList(let path):
                 answer(DriverResponse(id: request.id, window: canvasFrame, menu: try listMenu(path)))
             case .macui(var arguments):
@@ -471,7 +477,9 @@ enum Commands {
     /// menu item has goes to the dialog.
     private static func checkIsNotHeldBackByModalDialog(_ typed: KeyChord) throws {
         guard NSApp.modalWindow != nil, let menu = NSApp.mainMenu, let item = findItem(withShortcut: typed, in: menu),
-            !textEditingActions.contains(item.action.map(NSStringFromSelector) ?? "")
+            !textEditingActions.contains(item.action.map(NSStringFromSelector) ?? ""),
+            // A panel takes its own "Go to Folder" ahead of the menu bar.
+            !(NSApp.modalWindow?.delegate is PanelStandIn && typed == KeyChord(key: "g", modifiers: [.cmd, .shift]))
         else { return }
         throw makeModalDialogError()
     }

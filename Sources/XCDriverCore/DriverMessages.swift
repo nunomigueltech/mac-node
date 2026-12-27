@@ -16,7 +16,7 @@ public enum DriverWire {
 /// What the driver is asked: to answer `hello`, to run one command of macui's own argument list, the command's
 /// name first, then the target options and the command's options, as `macui` takes them, or to drag, which `macui`
 /// cannot do. The harness of a live session alone also clicks with another button, twice or with modifier keys, hovers and
-/// lists menus.
+/// lists menus, and gives a copy the files a test names.
 public enum DriverCommand: Equatable, Codable, Sendable {
     case hello
     case macui(arguments: [String])
@@ -27,6 +27,9 @@ public enum DriverCommand: Equatable, Codable, Sendable {
     case clickElement(element: ElementReference, button: MouseButton)
     /// The items of the menu bar's menu named by `path`; with an empty path, of the open menu, or the bar's titles.
     case menuList(path: [String])
+    /// The bytes, base64 in the request's text, of a file that a test keeps where the copy cannot read it, for the
+    /// copy's open panel to find under the same path.
+    case provideFile(path: String)
 }
 
 public enum MouseButton: String, CaseIterable, Codable, Sendable {
