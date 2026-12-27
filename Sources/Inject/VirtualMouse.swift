@@ -102,6 +102,7 @@ enum VirtualMouse {
     // MARK: tracking areas
 
     private static var inside: [(NSTrackingArea, NSView, String)] = []
+    private static var windowNumberUnderPointer: Int?
     static var areaKey: UInt8 = 0
     static var trackingSwizzled = false
 
@@ -167,11 +168,21 @@ enum VirtualMouse {
     }
 
     /// What changed under a pointer that rests, after a scroll, a new size or a closed window: the exits, the cursor
-    /// and the enters that a real mouse then gets, and no move.
+    /// and the enters that a real mouse then gets, and no move while the same window lies under it.
     static func updateUnderRestingPointer() {
         // While a menu is open, no window under it hears of the pointer.
         guard hasMoved, capturedMenu == nil else { return }
-        deliver(at: location, isMove: false)
+        if topWindow(at: location)?.windowNumber == windowNumberUnderPointer {
+            deliver(at: location, isMove: false)
+        } else {
+            // SwiftUI looks again in a window that came under the pointer only once the pointer is elsewhere than it
+            // was: a point aside and back.
+            let rest = location
+            for place in [NSPoint(x: rest.x + 1, y: rest.y), rest] {
+                location = place
+                deliver(at: place, isMove: true)
+            }
+        }
         // SwiftUI asks for some of its cursors on the run loop's next turns.
         Harness.pump(0.1)
     }
@@ -181,6 +192,7 @@ enum VirtualMouse {
     private static func deliver(at screen: NSPoint, isMove: Bool) {
         swizzleTrackingArea()
         let top = topWindow(at: screen)
+        windowNumberUnderPointer = top?.windowNumber
         var now: [(NSTrackingArea, NSView, String)] = []
         if let window = top, let root = window.contentView?.superview ?? window.contentView {
             let point = window.convertPoint(fromScreen: screen)

@@ -338,6 +338,22 @@ final class CursorTests: XCTestCase {
         }
     }
 
+    func testFollowsASwiftUIPointerStyleUncoveredUnderARestingPointer() throws {
+        try withWindow(host(Color.green.pointerStyle(.link))) { window in
+            let front = makeWindow(size: size)
+            front.level = .floating
+            front.orderFrontRegardless()
+            settle()
+            try move(to: over, in: front)
+            XCTAssertEqual(Cursor.shapeName, "arrow")
+
+            front.close()
+            VirtualMouse.updateUnderRestingPointer()
+
+            XCTAssertEqual(Cursor.shapeName, "pointingHand")
+        }
+    }
+
     func testAResizedWindowLeavesNoStaleCursor() throws {
         let target = RectView(cursor: .openHand)
 
