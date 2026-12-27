@@ -8,20 +8,17 @@ public struct TestCounts: Codable, Equatable, Sendable {
     public var failed: Int
     public var skipped: Int
     public var expectedFailures: Int
-    /// Tests that ran and left part of their checks out; not counted as passed. Only a `hidden-ui` job has any.
-    public var incomplete: Int?
 
-    public init(total: Int, passed: Int, failed: Int, skipped: Int, expectedFailures: Int, incomplete: Int? = nil) {
+    public init(total: Int, passed: Int, failed: Int, skipped: Int, expectedFailures: Int) {
         self.total = total
         self.passed = passed
         self.failed = failed
         self.skipped = skipped
         self.expectedFailures = expectedFailures
-        self.incomplete = incomplete
     }
 
     enum CodingKeys: String, CodingKey {
-        case total, passed, failed, skipped, incomplete
+        case total, passed, failed, skipped
         case expectedFailures = "expected_failures"
     }
 }
@@ -40,13 +37,6 @@ public struct TestFailure: Codable, Equatable, Sendable {
         self.file = file
         self.line = line
     }
-}
-
-/// A test that ran without a failure but left part of its checks out.
-public struct IncompleteTest: Codable, Equatable, Sendable {
-    public var test: String
-    public var target: String
-    public var reason: String
 }
 
 public struct BuildIssue: Codable, Equatable, Sendable {
@@ -73,8 +63,6 @@ public struct ResultSummary: Codable, Equatable, Sendable {
     public var failurePreviews: [String]?
     /// Things the user should know that did not fail the job; nil when there are none.
     public var warnings: [String]?
-    /// Nil when no test was left incomplete.
-    public var incomplete: [IncompleteTest]?
 
     public init(
         counts: TestCounts? = nil,
@@ -83,8 +71,7 @@ public struct ResultSummary: Codable, Equatable, Sendable {
         logExcerpt: [String] = [],
         failureScreenshots: [String] = [],
         failurePreviews: [String]? = nil,
-        warnings: [String]? = nil,
-        incomplete: [IncompleteTest]? = nil
+        warnings: [String]? = nil
     ) {
         self.counts = counts
         self.failures = failures
@@ -93,11 +80,10 @@ public struct ResultSummary: Codable, Equatable, Sendable {
         self.failureScreenshots = failureScreenshots
         self.failurePreviews = failurePreviews
         self.warnings = warnings
-        self.incomplete = incomplete
     }
 
     enum CodingKeys: String, CodingKey {
-        case counts, failures, warnings, incomplete
+        case counts, failures, warnings
         case buildErrors = "build_errors"
         case logExcerpt = "log_excerpt"
         case failureScreenshots = "failure_screenshots"

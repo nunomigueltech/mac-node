@@ -89,6 +89,16 @@ enum Commands {
                 answer(ok())
             case .menuList(let path):
                 answer(DriverResponse(id: request.id, window: canvasFrame, menu: try listMenu(path)))
+            case .audit(let types):
+                AccessibilityAudit.run(types: types) { outcome in
+                    switch outcome {
+                    case .success(let findings):
+                        var response = ok()
+                        response.findings = findings
+                        answer(response)
+                    case .failure(let error): answer(DriverResponse(id: request.id, error: error))
+                    }
+                }
             case .macui(var arguments):
                 // fn is no `Modifier`: a system shortcut would slip past the checks that compare modifier sets.
                 let holdsFunction = arguments.suffix(2) == ["--modifier", "fn"]

@@ -21,6 +21,10 @@ enum Picture {
     }
 
     static func png() -> Data? {
+        image().flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
+    }
+
+    static func image() -> CGImage? {
         flushViews()
         let canvas = self.canvas
         // In the pixel format of the windows' pictures: to draw them into any other, Core Graphics converts each one
@@ -39,7 +43,7 @@ enum Picture {
         for window in windows { draw(window, at: window.frame.offsetBy(dx: -canvas.minX, dy: -canvas.minY)) }
         if capturedMenu != nil { drawOpenMenus(in: canvas.size) }
         NSGraphicsContext.restoreGraphicsState()
-        return bitmap.makeImage().flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
+        return bitmap.makeImage()
     }
 
     /// Core Animation's renderer draws the window; when it cannot, `cacheDisplay` draws the views.

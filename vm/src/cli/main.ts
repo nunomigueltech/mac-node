@@ -734,11 +734,9 @@ function printResults({ results, localResultsDirectory, failureScreenshots }: Fe
   const summary = results.summary;
   if (summary !== null) {
     if (summary.counts !== undefined) {
-      const { passed, failed, skipped, total, incomplete } = summary.counts;
-      const incompletePart = incomplete ? `, ${incomplete} incomplete` : "";
-      io.out(`Tests: ${passed} passed, ${failed} failed${incompletePart}, ${skipped} skipped of ${total}`);
+      const { passed, failed, skipped, total } = summary.counts;
+      io.out(`Tests: ${passed} passed, ${failed} failed, ${skipped} skipped of ${total}`);
     }
-    summary.incomplete?.forEach(({ target, test, reason }) => io.out(`INCOMPLETE ${target}/${test}: ${reason}`));
     for (const failure of summary.failures) {
       const name = [failure.target, failure.test].filter((part) => part !== undefined).join("/");
       const location = formatLocation(failure.file, failure.line);

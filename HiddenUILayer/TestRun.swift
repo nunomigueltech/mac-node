@@ -31,7 +31,6 @@ enum HiddenTestRun {
     static let environment = ProcessInfo.processInfo.environment
     nonisolated(unsafe) static var apps: [XCUIApplication] = []
     nonisolated(unsafe) static var failures: [HiddenTestReport.Failure] = []
-    nonisolated(unsafe) static var isAuditSkipped = false
     nonisolated(unsafe) static var wasCopyVisible = false
     nonisolated(unsafe) private static var parentWatch: DispatchSourceProcess?
 
@@ -66,13 +65,12 @@ enum HiddenTestRun {
     static func outcome(of testRun: XCTestRun?) -> HiddenTestReport.Outcome {
         if testRun == nil || testRun?.totalFailureCount != 0 { return .failed }
         if testRun?.hasBeenSkipped == true { return .skipped }
-        return isAuditSkipped ? .incomplete : .passed
+        return .passed
     }
 
     static func writeReport(_ outcome: HiddenTestReport.Outcome) {
         let report = HiddenTestReport(
-            outcome: outcome, reason: outcome == .incomplete ? "accessibility audit not run" : nil, failures: failures,
-            wasCopyVisible: wasCopyVisible)
+            outcome: outcome, failures: failures, wasCopyVisible: wasCopyVisible)
         do {
             try JSONEncoder().encode(report).write(
                 to: folder.appending(path: HiddenTestReport.fileName), options: .atomic)

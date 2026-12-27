@@ -153,6 +153,22 @@ final class HiddenCopy {
         menuPath.count == 2 && menuPath[1].hasPrefix("Quit ")
     }
 
+    /// The findings of an audit of the copy, or nil when the audit failed, which fails the test.
+    func audit(_ types: [String], file: StaticString, line: UInt) -> [AuditFinding]? {
+        do {
+            // The copy gives an audit 60 s.
+            let response = try pipe.exchange(.audit(types: types), timeoutSeconds: 70)
+            guard response.exitCode == 0, let findings = response.findings else {
+                XCTFail(response.message ?? "The accessibility audit gave no result (exit \(response.exitCode))", file: file, line: line)
+                return nil
+            }
+            return findings
+        } catch {
+            fail(with: error, file: file, line: line)
+            return nil
+        }
+    }
+
     func tree(withMenuBar: Bool) -> [HiddenElementNode] {
         if hasQuit { return [] }
         guard let response = send(macui("tree", ["--max-depth", "50"])) else { return [] }

@@ -16,7 +16,7 @@ public enum DriverWire {
 /// What the driver is asked: to answer `hello`, to run one command of macui's own argument list, the command's
 /// name first, then the target options and the command's options, as `macui` takes them, or to drag, which `macui`
 /// cannot do. The harness of a live session alone also clicks with another button, twice or with modifier keys, hovers and
-/// lists menus, and gives a copy the files a test names.
+/// lists menus, gives a copy the files a test names and audits its accessibility.
 public enum DriverCommand: Equatable, Codable, Sendable {
     case hello
     case macui(arguments: [String])
@@ -30,6 +30,8 @@ public enum DriverCommand: Equatable, Codable, Sendable {
     /// The bytes, base64 in the request's text, of a file that a test keeps where the copy cannot read it, for the
     /// copy's open panel to find under the same path.
     case provideFile(path: String)
+    /// Apple's accessibility audit of the copy, for the audit types of these names.
+    case audit(types: [String])
 }
 
 public enum MouseButton: String, CaseIterable, Codable, Sendable {
@@ -186,6 +188,8 @@ public struct DriverResponse: Equatable, Codable, Sendable {
     public var menu: [MenuEntry]?
     /// One for each node of `tree`, in flattened order; only a live session's copy sends them.
     public var facts: [NodeFacts]?
+    /// What `audit` found; only a live session's copy sends it.
+    public var findings: [AuditFinding]?
 
     public init(
         id: String, exitCode: Int32 = 0, message: String? = nil, window: Frame? = nil,

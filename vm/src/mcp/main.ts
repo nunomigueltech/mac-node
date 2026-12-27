@@ -104,7 +104,7 @@ export function createMacNodeServer(node: MacNode): McpServer {
   server.registerTool(
     "mac_test",
     {
-      description: `Syncs the project to the Mac mini and starts its tests there. kind selects package (swift test), unit, ui, hidden-ui or all; only optionally restricts the run to the named tests. hidden-ui runs the UI tests against hidden copies of the app, several at once and without waiting for the desktop (macOS, Carrel Writer only); its result counts incomplete tests (part of their checks did not run) apart from passed ones, and a test that fails as not supported there has to run with kind ui. Returns a job_id immediately; ${followJobAdvice} ${retryAdvice}`,
+      description: `Syncs the project to the Mac mini and starts its tests there. kind selects package (swift test), unit, ui, hidden-ui or all; only optionally restricts the run to the named tests. hidden-ui runs the UI tests against hidden copies of the app, several at once and without waiting for the desktop (macOS, Carrel Writer only), and a test that fails as not supported there has to run with kind ui. Returns a job_id immediately; ${followJobAdvice} ${retryAdvice}`,
       inputSchema: z.object({
         ...startJobShape,
         kind: z.enum(["package", "unit", "ui", "hidden-ui", "all"]).describe("Which tests to run."),

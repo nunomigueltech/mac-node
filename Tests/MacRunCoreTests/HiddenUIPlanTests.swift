@@ -45,18 +45,17 @@ struct HiddenUIPlanTests {
         }
     }
 
-    @Test func countsIncompleteTestsApartFromPassedOnes() throws {
+    @Test func countsEachOutcomeAndListsTheFailures() throws {
         let results = [
             HiddenTestResult(test: tests[0], report: HiddenTestReport(outcome: .passed)),
-            HiddenTestResult(test: tests[1], report: HiddenTestReport(outcome: .incomplete, reason: "no audit")),
+            HiddenTestResult(test: tests[1], report: HiddenTestReport(outcome: .skipped)),
             HiddenTestResult(
                 test: tests[2], report: HiddenTestReport(outcome: .failed, failures: [.init(message: "no button")])),
         ]
 
         let summary = try HiddenUIPlan.summarize(results, selected: tests, screenshots: [])
 
-        #expect(summary.counts == TestCounts(total: 3, passed: 1, failed: 1, skipped: 0, expectedFailures: 0, incomplete: 1))
-        #expect(summary.incomplete == [IncompleteTest(test: tests[1].name, target: "AppUITests", reason: "no audit")])
+        #expect(summary.counts == TestCounts(total: 3, passed: 1, failed: 1, skipped: 1, expectedFailures: 0))
         #expect(summary.failures.map(\.test) == [tests[2].name])
     }
 
@@ -66,8 +65,8 @@ struct HiddenUIPlanTests {
         #expect(throws: CommandLineError.self) { try HiddenUIPlan.summarize(results, selected: tests, screenshots: []) }
     }
 
-    @Test(arguments: [HiddenTestReport.Outcome.incomplete, .skipped])
-    func failsAnIncompleteOrSkippedReportOfAProcessThatFailed(outcome: HiddenTestReport.Outcome) {
+    @Test(arguments: [HiddenTestReport.Outcome.passed, .skipped])
+    func failsAPassedOrSkippedReportOfAProcessThatFailed(outcome: HiddenTestReport.Outcome) {
         let judged = HiddenUIPlan.judge(HiddenTestReport(outcome: outcome), exit: "exit 1", limitSeconds: 5)
 
         #expect(judged.outcome == .failed)

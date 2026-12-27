@@ -53,4 +53,17 @@ struct LayerRulesTests {
         #expect(HiddenCopy.reachesAppPastOpenBarMenu([.command, .shift]))
         #expect(!HiddenCopy.reachesAppPastOpenBarMenu([]))
     }
+
+    @Test func asksTheEngineForTheAuditTypesTheTestNames() {
+        #expect(XCUIAccessibilityAuditType([.contrast, .hitRegion]).engineNames == ["testTypeContrast", "testTypeHitRegion"])
+        #expect(XCUIAccessibilityAuditType.all.engineNames.count == 6)
+        #expect(XCUIAccessibilityAuditType(engineName: "testTypeAction") == .action)
+        #expect(XCUIAccessibilityAuditType(engineName: "testTypeFuture") == [])
+    }
+
+    @Test func matchesAnAuditFindingToAFrameThatRoundsDifferently() {
+        let tree = CGRect(x: 10, y: 20.5, width: 30, height: 40)
+        #expect(isSameFrame(tree, Frame(x: 10, y: 21, width: 30, height: 40)))
+        #expect(!isSameFrame(tree, Frame(x: 10, y: 23, width: 30, height: 40)))
+    }
 }
