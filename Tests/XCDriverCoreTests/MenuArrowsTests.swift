@@ -42,4 +42,10 @@ struct MenuArrowsTests {
         #expect(path(after: "right", from: [3, MenuArrows.noItem]) == [3, MenuArrows.noItem])
         #expect(path(after: "left", from: [3, MenuArrows.noItem]) == [3])
     }
+
+    @Test func aSectionHeaderIsNeverHighlighted() {
+        #expect(!MenuArrows.canHighlight(isEnabled: true, isHidden: false, isSeparator: false, isSectionHeader: true))
+        #expect(MenuArrows.canHighlight(isEnabled: true, isHidden: false, isSeparator: false, isSectionHeader: false))
+        #expect(!MenuArrows.canHighlight(isEnabled: false, isHidden: false, isSeparator: false, isSectionHeader: false))
+    }
 }

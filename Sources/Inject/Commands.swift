@@ -579,10 +579,7 @@ enum Commands {
         func choosableItems(after path: [Int]) -> [Int] {
             guard !path.contains(MenuArrows.noItem), let menu = submenu(after: path) else { return [] }
             server.refresh(menu)
-            return menu.items.indices.filter {
-                let item = menu.items[$0]
-                return item.isEnabled && !item.isHidden && !item.isSeparatorItem
-            }
+            return menu.items.indices.filter { menu.items[$0].canBeHighlighted }
         }
         let path = highlightedMenuPath.isEmpty ? startingPath(in: menu) : highlightedMenuPath
         switch key.name {

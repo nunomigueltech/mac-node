@@ -11,7 +11,7 @@ extension Commands {
         guard let path = capturedMenu.flatMap({ indexPath(to: item, in: $0) }) else {
             throw MacUIError.invalidInput("\(item.title.debugDescription) is not in an open menu")
         }
-        guard item.isEnabled, !item.isHidden else {
+        guard item.canBeHighlighted else {
             return highlightedMenuPath = path.dropLast() + [MenuArrows.noItem]
         }
         guard let submenu = item.submenu else { return highlightedMenuPath = path }
@@ -82,5 +82,12 @@ func tellDelegatesOfOpenMenus() {
         toldOpen = chain
         for menu in closed.reversed() { menu.delegate?.menuDidClose?(menu) }
         for menu in opened { menu.delegate?.menuWillOpen?(menu) }
+    }
+}
+
+extension NSMenuItem {
+    var canBeHighlighted: Bool {
+        MenuArrows.canHighlight(
+            isEnabled: isEnabled, isHidden: isHidden, isSeparator: isSeparatorItem, isSectionHeader: isSectionHeader)
     }
 }

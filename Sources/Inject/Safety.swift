@@ -28,6 +28,8 @@ public func harnessBoot() {
         blockTextExits()
         blockExits()
         interceptAllPopUps()
+        // Set where the menu proof failed: the harness then draws its own menus and touches none of their parts.
+        if environment["HARNESS_STAND_IN_MENUS"] == nil { RealMenu.install() }
         watchParentAndMemory()
         Server.shared.watchPopovers()
         Server.shared.watchActivationPoints()
@@ -363,15 +365,17 @@ let otherProcessActions = [
 nonisolated(unsafe) var capturedMenu: NSMenu? { didSet { highlightedMenuPath = [] } }
 /// The highlighted item of the open menu, after the items whose open submenus lead to it (see `MenuArrows`).
 nonisolated(unsafe) var highlightedMenuPath: [Int] = [] { didSet { tellDelegatesOfOpenMenus() } }
-/// Where the open menu was asked for, which the picture draws it at.
+/// Where the open menu was asked for, and how.
 nonisolated(unsafe) var openMenuAnchor: NSPoint?
+nonisolated(unsafe) var openMenuPlacement = MenuPlacement.atPointer
 
 /// Keeps the menu that was asked onto the screen at the pointer, as the open one.
 @MainActor
-private func capture(_ menu: NSMenu?) {
+private func capture(_ menu: NSMenu?, _ placement: MenuPlacement = .atPointer) {
     // AppKit lets the delegate fill the menu before it shows it.
     if let menu { Server.shared.refresh(menu) }
     openMenuAnchor = Commands.lastPoint
+    openMenuPlacement = placement
     capturedMenu = menu
 }
 
@@ -379,14 +383,14 @@ private func capture(_ menu: NSMenu?) {
 /// own methods, so the button's tracking is replaced too. Without that its menu's window is never ordered in.
 @MainActor
 private func interceptPopUpButtons() {
-    replace(NSPopUpButtonCell.self, "trackMouse:inRect:ofView:untilMouseUp:", { (cell: NSPopUpButtonCell, _: NSEvent, _: NSRect, view: NSView, _: Bool) -> Bool in
+    replace(NSPopUpButtonCell.self, "trackMouse:inRect:ofView:untilMouseUp:", { (cell: NSPopUpButtonCell, _: NSEvent, frame: NSRect, view: NSView, _: Bool) -> Bool in
         MainActor.assumeIsolated {
             // As AppKit does before it shows the menu: an app may fill it only then.
             NotificationCenter.default.post(name: NSPopUpButtonCell.willPopUpNotification, object: cell)
             if let button = view as? NSPopUpButton {
                 NotificationCenter.default.post(name: NSPopUpButton.willPopUpNotification, object: button)
             }
-            capture(cell.menu)
+            capture(cell.menu, .popUpButton(cell, frame: frame, in: view))
             if !cell.pullsDown, cell.indexOfSelectedItem >= 0 { highlightedMenuPath = [cell.indexOfSelectedItem] }
         }
         return true
@@ -404,20 +408,46 @@ func interceptAllPopUps() {
         for index in 0..<Int(count) {
             let name = NSStringFromSelector(method_getName(list[index]))
             guard name.hasPrefix("popUp") || name.hasPrefix("_popUp") else { continue }
-            // A class method gets the menu as its first argument; an instance method is the menu.
-            let block: @convention(block) (AnyObject, AnyObject?) -> Int = { me, first in
-                MainActor.assumeIsolated {
-                    capture((isClass ? first : me) as? NSMenu)
-                    // A menu asked to open with an item under the pointer starts highlighted there.
-                    if let item = first as? NSMenuItem, let index = capturedMenu?.items.firstIndex(of: item) {
-                        highlightedMenuPath = [index]
-                    }
-                }
-                return 0
-            }
-            method_setImplementation(list[index], imp_implementationWithBlock(block))
+            let ours = imp_implementationWithBlock(makePopUpBlock(name, isClass: isClass))
+            replacedPopUps.append((list[index], method_setImplementation(list[index], ours), ours))
         }
     }
+}
+
+/// What takes the place of one of NSMenu's ways onto the screen. The two ways that say where the menu lies keep that,
+/// for the picture.
+private func makePopUpBlock(_ name: String, isClass: Bool) -> Any {
+    switch name {
+    case relativeToRectSelector where !isClass:
+        return { (menu: NSMenu, rect: NSRect, view: NSView, width: CGFloat, flags: UInt, provider: AnyObject?) in
+            MainActor.assumeIsolated {
+                capture(menu, .relativeToRect(rect, in: view, width: width, flags: flags, selectedIndexProvider: provider))
+            }
+        } as @convention(block) (NSMenu, NSRect, NSView, CGFloat, UInt, AnyObject?) -> Void
+    case "popUpMenuPositioningItem:atLocation:inView:" where !isClass:
+        return { (menu: NSMenu, item: NSMenuItem?, location: NSPoint, view: NSView?) -> Bool in
+            MainActor.assumeIsolated {
+                capture(menu, .positioningItem(item, at: location, in: view))
+                highlightAtStart(item)
+            }
+            return false
+        } as @convention(block) (NSMenu, NSMenuItem?, NSPoint, NSView?) -> Bool
+    default:
+        // A class method gets the menu as its first argument; an instance method is the menu.
+        return { (me: AnyObject, first: AnyObject?) -> Int in
+            MainActor.assumeIsolated {
+                capture((isClass ? first : me) as? NSMenu)
+                highlightAtStart(first as? NSMenuItem)
+            }
+            return 0
+        } as @convention(block) (AnyObject, AnyObject?) -> Int
+    }
+}
+
+/// A menu asked to open with an item under the pointer starts highlighted there.
+@MainActor
+private func highlightAtStart(_ item: NSMenuItem?) {
+    if let item, let index = capturedMenu?.items.firstIndex(of: item) { highlightedMenuPath = [index] }
 }
 
 /// AppKit's window for an `NSAlert`, SwiftUI's alerts and confirmation dialogs among them.
@@ -440,6 +470,7 @@ nonisolated(unsafe) var realOrderWindow: IMP?
 
 @MainActor
 func mayShow(_ window: AnyObject) -> Bool {
+    if RealMenu.keep(window) { return false }
     let name = NSStringFromClass(type(of: window))
     let allowed = shownClasses.contains(name)
     if classesSeen.insert(name).inserted { say("window class=\(name) \(allowed ? "shown-transparent" : "NEVER ORDERED IN")") }

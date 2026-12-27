@@ -4,6 +4,11 @@ public enum MenuArrows {
     /// The last index of a path to an open submenu in which nothing is highlighted yet.
     public static let noItem = -1
 
+    /// Whether the highlight can rest on an item. A section's header is only a title.
+    public static func canHighlight(isEnabled: Bool, isHidden: Bool, isSeparator: Bool, isSectionHeader: Bool) -> Bool {
+        isEnabled && !isHidden && !isSeparator && !isSectionHeader
+    }
+
     /// `path` is the highlighted item's index, after those of the items whose submenus lead to it; empty while
     /// nothing is highlighted. `choosableItems` gives the indices that can be highlighted in the submenu that a path
     /// leads to, none where it leads to no submenu.
