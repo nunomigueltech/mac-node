@@ -247,7 +247,7 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
     { action: z.enum(["home", "lock", "siri"]) },
     ({ action }) => ({ action: "device", options: { action } }));
 
-  addTool("set_appearance", `Switches the simulator between light and dark appearance. ${iosOnly} A macOS app follows builder's system appearance, which mac-node does not change; to test dark mode there, have the app read a launch argument (app_launch arguments) and set its own appearance. ${screenshotNote} ${sessionRules}`,
+  addTool("set_appearance", `Switches between light and dark appearance, on iOS and in a live app (target live). On iOS it sets the simulator. In a live app it sets the look that this one copy sees as the system's, until the session ends, also across app_launch; a look the app sets itself still wins. A desktop session does not take it: a macOS app there follows builder's system appearance, which mac-node does not change. ${screenshotNote} ${sessionRules}`,
     { mode: z.enum(["light", "dark"]) },
     ({ mode }) => ({ action: "appearance", options: { mode } }));
 }

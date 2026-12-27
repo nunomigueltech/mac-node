@@ -49,10 +49,12 @@ public struct CopyLaunch: Sendable {
     let proof: String?
     /// The harness empties the copy's own preferences before the app reads them.
     let emptiesPreferences: Bool
+    /// The look the copy sees as the system's; nil leaves a copy as it starts, which is light.
+    let systemAppearance: AppearanceMode?
 
     public init(
         executable: URL, arguments: [String], harness: URL, limitSeconds: Int, proof: String? = nil,
-        emptiesPreferences: Bool = false
+        emptiesPreferences: Bool = false, systemAppearance: AppearanceMode? = nil
     ) {
         self.executable = executable
         self.arguments = arguments
@@ -60,6 +62,7 @@ public struct CopyLaunch: Sendable {
         self.limitSeconds = limitSeconds
         self.proof = proof
         self.emptiesPreferences = emptiesPreferences
+        self.systemAppearance = systemAppearance
     }
 
     // MARK: Arguments
@@ -171,6 +174,7 @@ public struct CopyLaunch: Sendable {
         // The app's `Logger` lines then reach its standard error, which `logs` reads, as on the desktop.
         environment.append("OS_ACTIVITY_DT_MODE=YES")
         if emptiesPreferences { environment.append("HARNESS_EMPTY_PREFERENCES=1") }
+        if let systemAppearance { environment.append("HARNESS_APPEARANCE=\(systemAppearance.rawValue)") }
         if let proof { environment.append("HARNESS_PROVE_VISIBLE=\(proof)") }
         do {
             let processID = try DetachedProcess.spawn(

@@ -68,6 +68,18 @@ struct LiveAppRequestTests {
         #expect(client.copies.launches.map(\.emptiesPreferences) == [true, false])
     }
 
+    @Test func givesEachStartAfterItTheSystemLookThatTheSessionSet() throws {
+        let client = try RequestingClient([.launch(arguments: []), .terminate, .launch(arguments: [])])
+        let files = client.environment.store.files(for: client.id)
+        client.copies.onLaunch = { number in
+            if number == 1 { try! files.writeSystemAppearance(.dark) }
+        }
+
+        client.runKeeper()
+
+        #expect(client.copies.launches.map(\.systemAppearance) == [nil, .dark, .dark])
+    }
+
     @Test func saysTheDataIsKeptAndLeavesTheFixtureOutWhenTheBuildKeepsItsStore() throws {
         let client = try RequestingClient([.launch(arguments: [])], fixture: "plan")
         let kept = "/copy/tmp/\(client.id.rawValue)/carrel.sqlite"

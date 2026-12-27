@@ -33,6 +33,17 @@ struct SessionStoreTests {
         return (SessionStore(paths: makeTestPaths(root: root)), root)
     }
 
+    @Test func readsNoSystemLookFromAMissingOrDamagedFile() throws {
+        let (store, root) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = store.files(for: try createSession(store))
+        #expect(files.readSystemAppearance() == nil)
+
+        try Data("sepia".utf8).write(to: files.systemAppearance)
+
+        #expect(files.readSystemAppearance() == nil)
+    }
+
     private func createSession(_ store: SessionStore, at now: Date = sessionTestStart) throws -> SessionID {
         let request = SessionRequest(
             target: .mac, appJobID: "20261214-093000-a1b2c3", device: nil, driver: .macui, client: .agent, submittedAt: now)
