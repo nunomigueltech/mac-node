@@ -25,7 +25,16 @@ on:
           Which UI tests to run. Empty runs the full UI suite on every event except the nightly schedule, which builds only.
           "all" runs the full UI suite on every event, also the schedule. Anything else is a comma-separated list of test
           selectors (Target, Target/Class or Target/Class/method), run on every event, also the schedule; each becomes one
-          --only on both platforms, and mac-run does not check that a selector matches a test.
+          --only on each platform leg that runs. A selector that matches no test is skipped with the kind ui, and ends the
+          job with an error with hidden-ui.
+        type: string
+      macos-ui-kind:
+        description: >-
+          How the macOS UI tests run. Empty or "ui": on the Mac's shared desktop. "hidden-ui": against hidden copies of the
+          app, without the desktop; only for com.carrelwriter. The iOS leg always runs ui.
+        type: string
+      platform:
+        description: Empty runs both platform legs. "macos" or "ios-sim" runs that leg only.
         type: string
 
 permissions:
@@ -45,7 +54,10 @@ jobs:
       # One failing platform must not cancel or hide the other.
       fail-fast: false
       matrix:
-        platform: [macos, ios-sim]
+        # Any other value of the platform input keeps both legs, which then fail on it in the helper script.
+        platform: >-
+          ${{ fromJSON(inputs.platform == 'macos' && '["macos"]' || inputs.platform == 'ios-sim' && '["ios-sim"]'
+          || '["macos","ios-sim"]') }}
     env:
       PLATFORM: ${{ matrix.platform }}
       PROJECT_SUBDIR: ${{ inputs.project-subdir }}
@@ -53,6 +65,8 @@ jobs:
       PACKAGE_SUBDIR: ${{ inputs.package-subdir }}
       WORKSPACE_FILE: ${{ inputs.workspace-file }}
       UI_TESTS: ${{ inputs.ui-tests }}
+      MACOS_UI_KIND: ${{ inputs.macos-ui-kind }}
+      PLATFORM_INPUT: ${{ inputs.platform }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -160,9 +174,40 @@ jobs:
             mac_run job "$job_id" --follow &
             wait "$!" || job_exit=$?
             mac_run results "$job_id" || true
+            if [[ " $* " == *' --kind hidden-ui '* ]]; then print_failed_tests "$job_id" || true; fi
             job_id=
             return "$job_exit"
           }
+
+          # Prints `FAILED <target>/<test>: <message>` for each entry of summary.failures in the results of job $1. The
+          # message is put on one line, so that no part of it can start a line of the log.
+          print_failed_tests() {
+            local results_json failure_count index target test_name message
+            results_json=$(mac_run results "$1") || return
+            failure_count=$(printf '%s' "$results_json" | /usr/bin/plutil -extract summary.failures raw -o - -) || return
+            for ((index = 0; index < failure_count; index++)); do
+              test_name=$(printf '%s' "$results_json" | /usr/bin/plutil -extract "summary.failures.$index.test" raw -o - -) \
+                || return
+              message=$(printf '%s' "$results_json" | /usr/bin/plutil -extract "summary.failures.$index.message" raw -o - -) \
+                || return
+              # A failure may have no target.
+              target=$(printf '%s' "$results_json" | /usr/bin/plutil -extract "summary.failures.$index.target" raw -o - -) \
+                || target=
+              message=${message//$'\r'/ }
+              printf 'FAILED %s%s: %s\n' "${target:+$target/}" "$test_name" "${message//$'\n'/ }"
+            done
+          }
+
+          case $PLATFORM_INPUT in
+            '' | macos | ios-sim) ;;
+            *) echo "The platform input must be empty, 'macos' or 'ios-sim', not '$PLATFORM_INPUT'" >&2; exit 64 ;;
+          esac
+          case $MACOS_UI_KIND in
+            '' | ui | hidden-ui) ;;
+            *) echo "The macos-ui-kind input must be empty, 'ui' or 'hidden-ui', not '$MACOS_UI_KIND'" >&2; exit 64 ;;
+          esac
+          ui_kind=ui
+          if [ "$PLATFORM" = macos ] && [ "$MACOS_UI_KIND" = hidden-ui ]; then ui_kind=hidden-ui; fi
 
           subdir_args=()
           if [ -n "$PROJECT_SUBDIR" ]; then subdir_args=(--subdir "$PROJECT_SUBDIR"); fi
@@ -208,6 +253,6 @@ jobs:
           set -euo pipefail
           source "$RUNNER_TEMP/mac-ci.sh"
           workspace_id=$WORKSPACE_ID
-          run_job --action test --kind ui --platform "$PLATFORM" --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"} \
+          run_job --action test --kind "$ui_kind" --platform "$PLATFORM" --scheme "$SCHEME" ${subdir_args[@]+"${subdir_args[@]}"} \
             ${workspace_file_args[@]+"${workspace_file_args[@]}"} \
             ${only_args[@]+"${only_args[@]}"}
