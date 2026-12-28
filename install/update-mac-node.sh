@@ -29,6 +29,9 @@ usage: sh update-mac-node.sh [--check | --force | --rollback | --help]
   --force      reinstall both machines, also when they are current
   --rollback   put back the installs that the last update replaced
 
+What is new is listed for each machine, one line for each merged pull request or direct commit that changes what
+the machine runs; the others are counted.
+
 After a run that did not finish, run it again: it repeats the machines of that run. A Mac update resumes the Mac
 when it ends, also if you had drained it by hand.
 
@@ -301,6 +304,26 @@ is_known_commit() {
     [ -n "$1" ] && on_vm "git -C \"$vm_dir\" cat-file -e $1^{commit} 2>/dev/null"
 }
 
+# The two rules say whether the machine may run what the path $1 holds. They fail only for a path that is known not
+# to be installed there.
+is_installed_on_mac() {
+    case "$1" in
+        Sources/* | HiddenUILayer/* | xcdriver/*) true ;;
+        "" | vm/* | docs/* | agent-skill/* | *.md | Tests/* | ci/* | .github/*) false ;;
+        install/vm.sh | install/update-mac-node.sh | install/update.conf.example | install/systemd/*) false ;;
+        *) true ;;
+    esac
+}
+
+is_installed_on_vm() {
+    case "$1" in
+        "" | vm/test/* | docs/* | agent-skill/* | *.md | ci/* | .github/* | fixtures/*) false ;;
+        Sources/* | HiddenUILayer/* | xcdriver/* | Tests/*) false ;;
+        install/mac.sh | install/update-mac-node.sh | install/update.conf.example) false ;;
+        *) true ;;
+    esac
+}
+
 # True unless every path changed since the Mac's commit is known not to be installed on the Mac.
 is_mac_affected() {
     is_known_commit "$mac_commit" || return 0
@@ -308,21 +331,84 @@ is_mac_affected() {
     # ( ), not { }: some shells run the last part of a pipeline in the script itself, where exit would end it.
     printf '%s\n' "$changed_paths" | (
         while read -r changed_path; do
-            case "$changed_path" in
-                Sources/* | HiddenUILayer/* | xcdriver/*) exit 0 ;;
-                "" | vm/* | docs/* | agent-skill/* | *.md | Tests/* | ci/* | .github/*) ;;
-                install/vm.sh | install/update-mac-node.sh | install/update.conf.example | install/systemd/*) ;;
-                *) exit 0 ;;
-            esac
+            is_installed_on_mac "$changed_path" && exit 0
         done
         exit 1
     )
 }
 
-show_commits() {
-    read_remote on_vm "git -C \"$vm_dir\" log --no-color --oneline $1" | strip_control_characters
+# Prints the first-parent commits of the range $1: for each a "commit: <hash> <subject>" line, its message body, a
+# "files:" line and the paths it changed. The body is indented, so that nothing in it reads as one of those lines.
+read_history() {
+    read_remote on_vm "git -C \"$vm_dir\" log --no-color --first-parent --diff-merges=first-parent --name-only --no-renames --format=\"commit: %h %s%n%w(0,4,4)%b%w(0,0,0)%nfiles:\" $1"
 }
 
+# Turns what read_history printed into one line for each commit: the number and title of a pull request that GitHub
+# merged, else the subject. With a rule in $1, commits without a path that passes it are only counted.
+list_history() (
+    is_installed=$1
+    short_hash=
+    listed_count=0
+    left_out_count=0
+
+    finish_commit() {
+        [ -n "$short_hash" ] || return 0
+        if ! "$is_listed"; then
+            left_out_count=$((left_out_count + 1))
+            return 0
+        fi
+        listed_count=$((listed_count + 1))
+        case "$subject" in
+            "Merge pull request #"[0-9]*" from "*)
+                number=${subject#Merge pull request }
+                subject="${number%% *} ${title:-$subject}"
+                ;;
+        esac
+        printf '%s %s\n' "$short_hash" "$subject"
+    }
+
+    while IFS= read -r line; do
+        case "$line" in
+            "commit: "*)
+                finish_commit
+                header=${line#commit: }
+                short_hash=${header%% *}
+                subject=${header#* }
+                title=
+                section=body
+                is_listed=false
+                [ -n "$is_installed" ] || is_listed=true
+                ;;
+            files:) section=files ;;
+            *)
+                if [ "$section" = body ]; then
+                    [ -n "$title" ] || title=${line#    }
+                elif [ -n "$is_installed" ] && "$is_installed" "$line"; then
+                    is_listed=true
+                fi
+                ;;
+        esac
+    done
+    finish_commit
+
+    if [ "$left_out_count" -eq 0 ]; then
+        return 0
+    elif [ "$listed_count" -eq 0 ]; then
+        echo "nothing here changes what this machine runs ($left_out_count left out)"
+    elif [ "$left_out_count" -eq 1 ]; then
+        echo "(1 more does not change this machine)"
+    else
+        echo "($left_out_count more do not change this machine)"
+    fi
+)
+
+# Lists the range $1 for the machine whose rule is $2; without a rule, every commit.
+show_commits() {
+    history=$(read_history "$1") || fail "cannot read the commits from the clone on the VM; nothing was changed"
+    printf '%s\n' "$history" | tr -d '\r' | list_history "${2:-}" | strip_control_characters
+}
+
+# $1 is the machine's name, $2 its installed commit, $3 its rule for installed paths.
 show_machine() {
     if ! is_known_commit "$2"; then
         say "$1: installed commit unknown; latest commits:"
@@ -331,13 +417,13 @@ show_machine() {
         say "$1: current ($(short "$target"))"
     else
         say "$1: installed $(short "$2"), new commits:"
-        show_commits "$2..$target"
+        show_commits "$2..$target" "$3"
     fi
 }
 
 plan_update() {
-    show_machine Mac "$mac_commit"
-    show_machine VM "$vm_commit"
+    show_machine Mac "$mac_commit" is_installed_on_mac
+    show_machine VM "$vm_commit" is_installed_on_vm
     if [ "$mode" = force ]; then
         should_install_mac=true
         should_install_vm=true
