@@ -12,6 +12,10 @@ LC_ALL=C
 export LC_ALL
 
 mac_test=/usr/local/bin/mac-test
+# What sudo asks on each machine; %p is the account whose password it wants. The sudo-rs of the VM shows the text as
+# "[sudo: <text>] Password:", the sudo of the Mac shows it as it is.
+vm_sudo_prompt="VM password for %p"
+mac_sudo_prompt="Mac: sudo password for %p: "
 # Both can be overridden only so that the tests can run against a temporary folder.
 vm_install_dir=${MAC_NODE_VM_INSTALL_DIR:-/usr/local/lib/mac-node}
 mac_install_dir=${MAC_NODE_MAC_INSTALL_DIR:-/usr/local/libexec/mac-node}
@@ -169,11 +173,12 @@ open_connections() {
     socket_root=${socket_root%/}
     [ "${#socket_root}" -le 60 ] || socket_root=/tmp
     control_dir=$(mktemp -d "$socket_root/mnu.XXXXXX")
-    open_connection "$vm_ssh" vm
-    open_connection "$mac_ssh" mac
+    open_connection "$vm_ssh" vm VM
+    open_connection "$mac_ssh" mac Mac
 }
 
 open_connection() {
+    say "connecting to the $3 ($1); a password asked now is that account's login password, or your SSH key's passphrase"
     ssh -f -N -a -o ControlMaster=yes -o ControlPersist=yes -o ControlPath="$control_dir/$2" \
         -o ServerAliveInterval=15 -o ServerAliveCountMax=8 "$1" ||
         fail "cannot log in to $1; nothing was changed"
@@ -429,13 +434,13 @@ record_unfinished_run() {
 # output passes a filter for control characters. Ctrl-C does not reach that session by itself, so root passes it on;
 # a drain that went on waiting would drain the Mac again after a resume.
 define_as_agent() {
-    printf '%s\n' "agent=$agent_user; mac_test=$mac_test"
+    printf '%s\n' "agent=$agent_user; mac_test=$mac_test; vm_sudo_prompt=\"$vm_sudo_prompt\""
     cat <<'AS_AGENT'
 as_agent() {
     trap "exit 130" INT
     exec 3>&1
     agent_status=$({ {
-        sudo sh -c "setsid --wait \"\$@\" 2>&1 &
+        sudo -p "$vm_sudo_prompt" sh -c "setsid --wait \"\$@\" 2>&1 &
             child=\$!
             trap \"kill -s TERM -- -\$child \$child 2>/dev/null; exit 130\" INT TERM HUP
             wait \$child" sh sudo -n -u "$agent" -H "$mac_test" "$@" < /dev/null 2>&1 3>&- 4>&-
@@ -448,7 +453,7 @@ AS_AGENT
 }
 
 drain_mac() {
-    say "draining the Mac (the VM may ask for your sudo password)"
+    say "draining the Mac"
     has_started_drain=true
     on_vm_terminal "$(define_as_agent)
         cd / && as_agent drain"
@@ -457,13 +462,13 @@ drain_mac() {
 roll_back_vm() {
     has_started_install=true
     say "VM: sudo sh install/vm.sh rollback"
-    on_vm_terminal "cd \"$vm_dir\" && sudo sh install/vm.sh rollback"
+    on_vm_terminal "cd \"$vm_dir\" && sudo -p \"$vm_sudo_prompt\" sh install/vm.sh rollback"
 }
 
 install_mac() {
     has_started_install=true
     say "Mac: sudo sh install/mac.sh $install_argument"
-    on_mac_terminal "cd \"$mac_dir\" && sudo sh install/mac.sh $install_argument"
+    on_mac_terminal "cd \"$mac_dir\" && sudo -p \"$mac_sudo_prompt\" sh install/mac.sh $install_argument"
 }
 
 # Installs on the VM (a rollback has done that already), checks with doctor and resumes, in one session so that sudo
@@ -473,7 +478,7 @@ finish_on_vm() {
     if "$should_install_vm" && [ "$mode" != rollback ]; then
         has_started_install=true
         say "VM: sudo sh install/vm.sh"
-        install_step="sudo sh install/vm.sh"
+        install_step="sudo -p \"$vm_sudo_prompt\" sh install/vm.sh"
     fi
     resume_step=:
     if "$should_resume"; then
