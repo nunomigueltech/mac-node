@@ -506,6 +506,13 @@ describe("wait-session", () => {
     assert.equal(out.at(-1), `Session ${sessionId} is active`);
   });
 
+  it("printsTheSessionsNote", async () => {
+    const { out } = await run(["wait-session", sessionId], {
+      session: () => sessionState("active", "Active", { note: "macOS changed." }),
+    });
+    assert.equal(out.at(-1), `Session ${sessionId} is active. macOS changed.`);
+  });
+
   it("asksForThirtySecondsAtATimeSoEveryCallKeepsThePlace", async () => {
     const asked: unknown[][] = [];
     await run(["wait-session", sessionId], {

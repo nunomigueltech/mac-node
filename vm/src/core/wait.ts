@@ -2,6 +2,7 @@ import { InvalidInputError, MacUnreachableError } from "./errors.ts";
 import { requireJobOrSessionId } from "./ids.ts";
 import { fetchResults, retryWhileMacUnreachable, type FetchedResults, type MacNode } from "./jobs.ts";
 import { isTerminalState, type JobResult, type SessionStateResult } from "./mac-run.ts";
+import { appendSessionNote } from "./sessions.ts";
 
 /** Clients whose tool calls are known to last more than 5 minutes; any other may time a call out after 60 s. */
 const longCallClients: readonly string[] = ["claude-code", "codex-mcp-client"];
@@ -54,9 +55,10 @@ function describeSession(session: SessionStateResult): WaitItem {
     kind: "session",
     done: isActive || session.state === "ended",
     state: session.state,
-    message: isActive
-      ? "The session is active: call screenshot with it now. It ends if it gets no call."
-      : session.message,
+    message: appendSessionNote(
+      isActive ? "The session is active: call screenshot with it now. It ends if it gets no call." : session.message,
+      session,
+    ),
     target: session.target,
     ends_at: session.ends_at,
     end_reason: session.end_reason,

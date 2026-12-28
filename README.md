@@ -299,6 +299,8 @@ The rules and the checks are listed in the `gc` and `doctor` sections of [`docs/
 
 Before restarting the Mac by hand: `mac-test drain` (`update.sh` does this itself). It stops new jobs and sessions (they fail with exit 75) and prints the running jobs and active sessions; repeat it until `safe_to_restart` is true. Afterwards: `mac-test drain --resume`. `doctor` warns while the Mac is draining. From your own terminal, start `mac-test` in the form shown under [Updating](#updating).
 
+After a macOS update, follow [A macOS upgrade](docs/private-macos-parts.md#a-macos-upgrade): hidden copies use private parts of macOS that any update can change.
+
 ### Updating
 
 The owner updates both machines with one command from their own computer (macOS or Linux):

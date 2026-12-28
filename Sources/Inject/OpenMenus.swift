@@ -11,7 +11,7 @@ extension Commands {
         guard let path = capturedMenu.flatMap({ indexPath(to: item, in: $0) }) else {
             throw MacUIError.invalidInput("\(item.title.debugDescription) is not in an open menu")
         }
-        guard item.isEnabled, !item.isHidden else {
+        guard item.canBeHighlighted else {
             return highlightedMenuPath = path.dropLast() + [MenuArrows.noItem]
         }
         guard let submenu = item.submenu else { return highlightedMenuPath = path }
@@ -57,6 +57,44 @@ extension Commands {
     }
 }
 
+/// What takes the place of one of NSMenu's ways onto the screen. The two ways that say where the menu lies keep that,
+/// for the picture.
+func makePopUpBlock(_ name: String, isClass: Bool) -> Any {
+    switch name {
+    case MenuParts.relativeToRect where !isClass:
+        return { (menu: NSMenu, rect: NSRect, view: NSView, width: CGFloat, flags: UInt, provider: AnyObject?) in
+            // The provider is a block, which may still be on the caller's stack: it is kept for every picture.
+            let kept = (provider as? NSObject)?.copy() as AnyObject?
+            MainActor.assumeIsolated {
+                capture(menu, .relativeToRect(rect, in: view, width: width, flags: flags, selectedIndexProvider: kept))
+            }
+        } as @convention(block) (NSMenu, NSRect, NSView, CGFloat, UInt, AnyObject?) -> Void
+    case "popUpMenuPositioningItem:atLocation:inView:" where !isClass:
+        return { (menu: NSMenu, item: NSMenuItem?, location: NSPoint, view: NSView?) -> Bool in
+            MainActor.assumeIsolated {
+                capture(menu, .positioningItem(item, at: location, in: view))
+                highlightAtStart(item)
+            }
+            return false
+        } as @convention(block) (NSMenu, NSMenuItem?, NSPoint, NSView?) -> Bool
+    default:
+        // A class method gets the menu as its first argument; an instance method is the menu.
+        return { (me: AnyObject, first: AnyObject?) -> Int in
+            MainActor.assumeIsolated {
+                capture((isClass ? first : me) as? NSMenu)
+                highlightAtStart(first as? NSMenuItem)
+            }
+            return 0
+        } as @convention(block) (AnyObject, AnyObject?) -> Int
+    }
+}
+
+/// A menu asked to open with an item under the pointer starts highlighted there.
+@MainActor
+private func highlightAtStart(_ item: NSMenuItem?) {
+    if let item, let index = capturedMenu?.items.firstIndex(of: item) { highlightedMenuPath = [index] }
+}
+
 /// The menus that are open, outermost first: the captured one and the submenus that the highlight has entered.
 @MainActor
 func openMenuChain() -> [NSMenu] {
@@ -82,5 +120,23 @@ func tellDelegatesOfOpenMenus() {
         toldOpen = chain
         for menu in closed.reversed() { menu.delegate?.menuDidClose?(menu) }
         for menu in opened { menu.delegate?.menuWillOpen?(menu) }
+    }
+}
+
+extension NSMenuItem {
+    var canBeHighlighted: Bool {
+        MenuArrows.canHighlight(
+            isEnabled: isEnabled, isHidden: isHidden, isSeparator: isSeparatorItem, isSectionHeader: isSectionHeader,
+            isFoldedAway: isFoldedAway)
+    }
+
+    /// Whether AppKit shows the item above in its place, until the modifier keys of this alternate are held.
+    var isFoldedAway: Bool {
+        guard isAlternate, let menu, let index = menu.items.firstIndex(of: self),
+            let above = menu.items[..<index].last(where: { !$0.isHidden })
+        else { return false }
+        return MenuArrows.foldsAway(
+            key: keyEquivalent, modifiers: keyEquivalentModifierMask.rawValue, above: above.keyEquivalent,
+            modifiers: above.keyEquivalentModifierMask.rawValue)
     }
 }
