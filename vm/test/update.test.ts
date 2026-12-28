@@ -35,7 +35,6 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -o) case "$2" in ControlPath=*) socket=\${2#ControlPath=} ;; esac; shift 2 ;;
     -O) exit 0 ;;
-    -f) echo "connect \${@##* }" >/dev/null; login=1; shift ;;
     -*) shift ;;
     *) break ;;
   esac
@@ -45,9 +44,15 @@ destination=$1
 [ $# -gt 1 ] || { echo "login $destination" >> "$EVENTS"; exit 0; }
 case "$destination" in "$VM_DESTINATION") HOST=vm ;; "$MAC_DESTINATION") HOST=mac ;; *) exit 255 ;; esac
 export HOST
-cd "$WORLD/$HOST" && HOME="$WORLD/$HOST" SHELL="$WORLD/bin/login-shell" exec sh -c "$2"
+cd "$WORLD/$HOST" && HOME="$WORLD/$HOST" SHELL="$WORLD/bin/login-shell" exec /bin/sh -c "$2"
 `,
-  "login-shell": `exec sh -c "$2"\n`,
+  "login-shell": `
+[ -z "\${NOISE:-}" ] || echo "Welcome 0123456789012345678901234567890123456789"
+/bin/sh -c "$2"
+status=$?
+[ -z "\${NOISE:-}" ] || echo "bye"
+exit $status
+`,
   id: `
 case "$1" in
   -un) echo owner ;;
@@ -61,14 +66,22 @@ echo "$HOST make dist" >> "$EVENTS"
 mkdir -p dist && git rev-parse HEAD > dist/VERSION
 `,
   sudo: `
-if [ "$1" = -u ]; then
-  shift 4
+if [ "$1 $2" = "sh -c" ]; then shift; exec /bin/sh "$@"; fi
+if [ "$1" = -n ]; then
+  # mac-test must be started in a session of its own, without stdin and without the descriptors of the terminal.
+  [ "$2 $3 $4 $5" = "-u paseo -H /usr/local/bin/mac-test" ] || { echo "unexpected sudo $*" >> "$EVENTS"; exit 1; }
+  [ "$(ps -o sid= -p $$ | tr -d ' ')" = $$ ] || echo "mac-test shares the session of the terminal" >> "$EVENTS"
+  [ "$(readlink /proc/$$/fd/0)" = /dev/null ] || echo "mac-test has a stdin" >> "$EVENTS"
+  for descriptor in 3 4; do [ ! -e /proc/$$/fd/$descriptor ] || echo "mac-test has descriptor $descriptor" >> "$EVENTS"; done
+  shift 5
   echo "agent $*" >> "$EVENTS"
+  [ -z "\${NOISE:-}" ] || printf 'bell\\007 and escape\\033[2J\\n'
   case "$*" in
-    doctor)
-      if [ -e "$WORLD/draining" ]; then echo "WARN drain: draining"; else echo "PASS drain: not draining"; fi
-      [ "\${FAIL:-}" != doctor ] || { [ ! -e "$WORLD/installed" ] || { echo "FAIL thing: broken"; exit 1; }; } ;;
-    drain) touch "$WORLD/draining"; [ "\${FAIL:-}" != drain-lost ] || exit 255; [ "\${FAIL:-}" != drain-interrupted ] || exit 130 ;;
+    doctor) [ "\${FAIL:-}" != doctor ] || { [ ! -e "$WORLD/installed" ] || { echo "FAIL thing: broken"; exit 1; }; } ;;
+    drain)
+      touch "$WORLD/draining"
+      [ "\${FAIL:-}" != drain-lost ] || exit 255
+      [ "\${FAIL:-}" != drain-interrupted ] || exit 130 ;;
     "drain --resume") rm -f "$WORLD/draining" ;;
   esac
   exit 0
@@ -76,6 +89,7 @@ fi
 shift
 echo "$HOST sudo $*" >> "$EVENTS"
 [ "\${FAIL:-}" != "$HOST-install" ] || exit 1
+[ "\${FAIL:-}" != rollback-interrupted ] || [ "$HOST \${2:-}" != "mac rollback" ] || exit 1
 touch "$WORLD/installed"
 installed="$WORLD/$HOST-installed/$([ "$HOST" = vm ] && echo lib/mac-node/vm || echo libexec/mac-node)"
 previous="$WORLD/$HOST-installed/$([ "$HOST" = vm ] && echo lib || echo libexec)/.mac-node-previous"
@@ -95,6 +109,7 @@ interface World {
   run: (args?: string[], options?: { answer?: string; env?: Record<string, string>; script?: string }) => ReturnType<typeof runScript>;
   events: () => string[];
   installed: (machine: "vm" | "mac") => string;
+  record: () => string;
   head: (machine: "vm" | "mac") => string;
 }
 
@@ -104,8 +119,8 @@ function runScript(script: string, args: string[], input: string, env: Record<st
 }
 
 /** A shared origin with an old and a new commit, a clone on each "machine" at the old one, and stubs on PATH. */
-function createWorld({ changedPath = "Sources/a.swift", vmClone = "mac-node", macClone = "mac-node", destinations = ["owner@vm.test", "admin@mac.test"], config }:
-  { changedPath?: string; vmClone?: string; macClone?: string; destinations?: string[]; config?: string } = {}): World {
+function createWorld({ changedPath = "Sources/a.swift", vmClone = "mac-node", macClone = "mac-node", destinations = ["owner@vm.test", "admin@mac.test"], config, subject = "new feature" }:
+  { subject?: string; changedPath?: string; vmClone?: string; macClone?: string; destinations?: string[]; config?: string } = {}): World {
   const folder = makeTemporaryFolder();
   const [vmDestination = "", macDestination = ""] = destinations;
   Object.entries(stubs).forEach(([name, text]) => writeExecutable(path.join(folder, "bin", name), text));
@@ -123,7 +138,7 @@ function createWorld({ changedPath = "Sources/a.swift", vmClone = "mac-node", ma
   fs.mkdirSync(path.dirname(path.join(origin, changedPath)), { recursive: true });
   fs.writeFileSync(path.join(origin, changedPath), "new\n");
   git(origin, "add", "-A");
-  git(origin, "commit", "--quiet", "-m", "new feature");
+  git(origin, "commit", "--quiet", "-m", subject);
 
   const installDirs = { vm: path.join(folder, "vm-installed/lib/mac-node"), mac: path.join(folder, "mac-installed/libexec/mac-node") };
   const versionFiles = { vm: path.join(installDirs.vm, "vm/VERSION"), mac: path.join(installDirs.mac, "VERSION") };
@@ -158,6 +173,7 @@ function createWorld({ changedPath = "Sources/a.swift", vmClone = "mac-node", ma
     events: () => (fs.existsSync(eventsFile) ? fs.readFileSync(eventsFile, "utf8").trim().split("\n") : []),
     installed: (machine) => fs.readFileSync(versionFiles[machine], "utf8").trim(),
     head: (machine) => git(clones[machine], "rev-parse", "HEAD"),
+    record: () => git(clones.vm, "config", "--default", "", "--get", "macnode.unfinishedRun"),
   };
 }
 
@@ -166,7 +182,6 @@ const normalRun = [
   ...logins,
   "mac make dist",
   "vm make dist",
-  "agent doctor",
   "agent drain",
   "mac sudo install/mac.sh",
   "vm sudo install/vm.sh",
@@ -184,9 +199,41 @@ describe("update.sh", () => {
     assert.equal(world.installed("vm"), world.newCommit);
     assert.match(output, /new feature/);
     assert.doesNotMatch(output, /this copy differs/);
-    if (process.env["UPDATE_DEMO_FILE"]) {
-      fs.writeFileSync(process.env["UPDATE_DEMO_FILE"], `$ sh update.sh\n${output}\n--- what the stubs were asked to do ---\n${world.events().join("\n")}\n`);
-    }
+    assert.equal(world.record(), "");
+  });
+
+  it("reads values past what a login shell prints, and strips control characters of mac-test", () => {
+    const world = createWorld();
+    const { exitCode, output } = world.run([], { env: { NOISE: "1" } });
+    assert.equal(exitCode, 0, output);
+    assert.deepEqual(world.events(), normalRun);
+    assert.ok(output.includes("bell? and escape?[2J"), output);
+    assert.doesNotMatch(output, /[\x00-\x08\x1b]/);
+  });
+
+  it("strips control characters from commit subjects", () => {
+    const world = createWorld({ subject: "evil\u001b]0;title\u0007 feature" });
+    const { output } = world.run(["--check"]);
+    assert.ok(output.includes("evil?]0;title? feature"), output);
+    assert.doesNotMatch(output, /[\x07\x1b]/);
+  });
+
+  it("starts mac-test without a terminal, and Ctrl-C ends it", () => {
+    const script = fs.readFileSync(updateScript, "utf8");
+    assert.match(script, /sudo sh -c "setsid --wait/);
+    assert.match(script, /sudo -n -u "\$agent" -H "\$mac_test" "\$@" < \/dev\/null 2>&1 3>&- 4>&-/);
+    assert.equal(script.match(/\$mac_test|mac-test (drain|doctor)/g)?.filter((use) => use === "$mac_test").length, 2);
+    assert.match(fs.readFileSync(path.join(installFolder, "vm.sh"), "utf8"), /setsid --wait \/usr\/bin\/sudo -n -u "\$agent_user" -H "\$@" 2>&1 3>&- 4>&-/);
+
+    const folder = makeTemporaryFolder();
+    writeExecutable(path.join(folder, "sudo"), `if [ "$1" = sh ]; then shift; exec /bin/sh "$@"; fi\nsleep 30 & echo $! > '${folder}/pid'; wait\n`);
+    const definition = script.slice(script.indexOf("\nas_agent() {"), script.indexOf("\nAS_AGENT\n"));
+    // Ctrl-C reaches the process group of the terminal, which the session of mac-test is not part of.
+    const interrupt = `${definition}\n(sleep 1; kill -s INT 0) &\nas_agent drain`;
+    const { status } = spawnSync("setsid", ["--wait", "/bin/sh", "-c", interrupt], { env: { PATH: `${folder}:${process.env["PATH"]}` }, timeout: 20_000 });
+    assert.notEqual(status, 0);
+    const macTestPid = fs.readFileSync(path.join(folder, "pid"), "utf8").trim();
+    assert.equal(spawnSync("kill", ["-0", macTestPid]).status, 1, "mac-test was left running");
   });
 
   it("changes nothing when the answer is no", () => {
@@ -236,13 +283,55 @@ describe("update.sh", () => {
     const failed = world.run([], { env: { FAIL: "doctor" } });
     assert.notEqual(failed.exitCode, 0);
     assert.ok(!world.events().includes("agent drain --resume"), failed.output);
+    assert.equal(world.record(), `update ${world.newCommit} mac vm`);
 
     const failedAgain = world.run([], { env: { FAIL: "doctor" } });
-    assert.match(failedAgain.output, /still draining from an earlier one/);
+    assert.match(failedAgain.output, /was not resumed/);
 
+    const earlierEvents = world.events().length;
     const rerun = world.run();
     assert.equal(rerun.exitCode, 0, rerun.output);
-    assert.equal(world.events().at(-1), "agent drain --resume");
+    assert.deepEqual(world.events().slice(earlierEvents), normalRun);
+    assert.equal(world.record(), "");
+  });
+
+  it("reinstalls both after a failed VM install, although the Mac shows the new version", () => {
+    const world = createWorld();
+    const failed = world.run([], { env: { FAIL: "vm-install" } });
+    assert.notEqual(failed.exitCode, 0);
+    assert.match(failed.output, /was not resumed.*\n.*then run: sh /);
+    assert.equal(world.installed("mac"), world.newCommit);
+
+    const earlierEvents = world.events().length;
+    const rerun = world.run();
+    assert.equal(rerun.exitCode, 0, rerun.output);
+    assert.deepEqual(world.events().slice(earlierEvents), normalRun);
+  });
+
+  it("reruns a failed VM-only update without draining", () => {
+    const world = createWorld({ changedPath: "vm/src/a.ts" });
+    assert.notEqual(world.run([], { env: { FAIL: "doctor" } }).exitCode, 0);
+    const earlierEvents = world.events().length;
+    const { exitCode, output } = world.run();
+    assert.equal(exitCode, 0, output);
+    assert.deepEqual(world.events().slice(earlierEvents), [...logins, "vm make dist", "vm sudo install/vm.sh", "agent doctor"]);
+    assert.equal(world.record(), "");
+  });
+
+  it("finishes an interrupted rollback without swapping the VM back", () => {
+    const world = createWorld();
+    world.run();
+    assert.notEqual(world.run(["--rollback"], { env: { FAIL: "rollback-interrupted" } }).exitCode, 0);
+    assert.equal(world.installed("vm"), world.oldCommit);
+    assert.equal(world.installed("mac"), world.newCommit);
+    const earlierEvents = world.events().length;
+    const { exitCode, output } = world.run(["--rollback"]);
+    assert.equal(exitCode, 0, output);
+    assert.deepEqual(world.events().slice(earlierEvents), [
+      ...logins, "agent drain", "mac sudo install/mac.sh rollback", "agent doctor", "agent drain --resume",
+    ]);
+    assert.equal(world.installed("vm"), world.oldCommit);
+    assert.equal(world.installed("mac"), world.oldCommit);
   });
 
   it("does not claim the Mac resumed when the connection is lost while draining", () => {
@@ -251,7 +340,7 @@ describe("update.sh", () => {
     assert.equal(exitCode, 255);
     assert.equal(world.events().at(-1), "agent drain");
     assert.match(output, /may still be draining/);
-    assert.match(output, /drain --resume/);
+    assert.match(output, /run: sh .*update\.sh \(it resumes the Mac\)/);
   });
 
   it("resumes when the drain is interrupted before anything is installed", () => {
@@ -260,28 +349,28 @@ describe("update.sh", () => {
     assert.equal(exitCode, 130);
     assert.equal(world.events().at(-1), "agent drain --resume");
     assert.match(output, /nothing was installed and the Mac accepts jobs again/);
+    assert.equal(world.record(), "");
   });
 
-  it("leaves a Mac that was already draining that way when it fails before installing", () => {
+  it("resumes a Mac that the owner had drained by hand", () => {
     const world = createWorld();
     fs.writeFileSync(path.join(world.folder, "draining"), "");
-    const { output } = world.run([], { env: { FAIL: "drain-interrupted" } });
-    assert.match(output, /already draining before this run/);
-    assert.ok(!world.events().includes("agent drain --resume"));
+    const { exitCode, output } = world.run();
+    assert.equal(exitCode, 0, output);
+    assert.ok(!fs.existsSync(path.join(world.folder, "draining")));
   });
 
-  it("rolls both back once", () => {
+  it("rolls both back once, the VM first", () => {
     const world = createWorld();
     world.run();
     const { exitCode, output } = world.run(["--rollback"]);
     assert.equal(exitCode, 0, output);
     assert.equal(world.installed("mac"), world.oldCommit);
     assert.equal(world.installed("vm"), world.oldCommit);
-    assert.deepEqual(world.events().slice(-6), [
-      "agent doctor",
+    assert.deepEqual(world.events().slice(-5), [
       "agent drain",
-      "mac sudo install/mac.sh rollback",
       "vm sudo install/vm.sh rollback",
+      "mac sudo install/mac.sh rollback",
       "agent doctor",
       "agent drain --resume",
     ]);
@@ -373,13 +462,29 @@ describe("the installers' kept install (common.sh)", () => {
   const folder = makeTemporaryFolder();
   const installDir = path.join(folder, "mac-node");
   const call = (command: string) =>
-    spawnSync("sh", ["-c", `set -eu; fail() { echo "$*" >&2; exit 1; }; install_dir='${installDir}'; . '${installFolder}/common.sh'; ${command}`], { encoding: "utf8" });
+    spawnSync("sh", ["-c", `set -eu; fail() { echo "$*" >&2; exit 1; }; install_dir='${installDir}'; version_path=VERSION; . '${installFolder}/common.sh'; ${command}`], { encoding: "utf8" });
   const stage = (version: string) => {
     fs.mkdirSync(path.join(folder, "stage"));
     fs.writeFileSync(path.join(folder, "stage/VERSION"), version);
     assert.equal(call(`replace_install_dir '${folder}/stage'`).status, 0);
   };
   const versionIn = (name: string) => fs.readFileSync(path.join(folder, name, "VERSION"), "utf8");
+
+  it("keeps the earlier version when the same one is installed again, and finishes an interrupted swap once", () => {
+    fs.rmSync(installDir, { recursive: true, force: true });
+    stage("1");
+    stage("2");
+    stage("2");
+    assert.deepEqual([versionIn("mac-node"), versionIn(".mac-node-previous")], ["2", "1"]);
+
+    // Interrupted after the kept install was put in place.
+    fs.renameSync(installDir, path.join(folder, ".mac-node-swap"));
+    fs.renameSync(path.join(folder, ".mac-node-previous"), installDir);
+    assert.equal(call("swap_with_previous_install").status, 0);
+    assert.deepEqual([versionIn("mac-node"), versionIn(".mac-node-previous")], ["1", "2"]);
+    fs.rmSync(installDir, { recursive: true });
+    fs.rmSync(path.join(folder, ".mac-node-previous"), { recursive: true });
+  });
 
   it("keeps one replaced install, swaps it back and repairs an interrupted run", () => {
     assert.notEqual(call("swap_with_previous_install").status, 0);

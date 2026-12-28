@@ -257,7 +257,7 @@ export function findFilePermissionProblems(name: string, entry: EntryInfo | unde
   return problems;
 }
 
-const ownerUpdateAdvice = "the owner updates mac-node with 'install/update.sh' from their own computer";
+const ownerUpdateAdvice = "the owner updates mac-node with 'sh update.sh' on their own computer (README \"Updating\")";
 
 /** `versionFile` is the commit that `make dist` wrote beside the installed code. */
 export function describeInstalledVersion(versionFile: string | undefined): CheckOutcome {

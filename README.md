@@ -297,7 +297,7 @@ The rules and the checks are listed in the `gc` and `doctor` sections of [`docs/
 
 ## Maintenance
 
-Before restarting or updating the Mac: `mac-test drain`. It stops new jobs and sessions (they fail with exit 75) and prints the running jobs and active sessions; repeat it until `safe_to_restart` is true. Afterwards: `mac-test drain --resume`. `doctor` warns while the Mac is draining.
+Before restarting the Mac by hand: `mac-test drain` (`update.sh` does this itself). It stops new jobs and sessions (they fail with exit 75) and prints the running jobs and active sessions; repeat it until `safe_to_restart` is true. Afterwards: `mac-test drain --resume`. `doctor` warns while the Mac is draining. From your own terminal, start `mac-test` in the form shown under [Updating](#updating).
 
 ### Updating
 
@@ -309,7 +309,7 @@ sh update.sh --check    # only shows what is new, and which configuration and co
 sh update.sh --rollback # puts back the installs that the last update replaced
 ```
 
-`--force` reinstalls both, and `--help` describes the options and the configuration. It asks for your `sudo` password on each machine (more than once on the VM). The Mac is built, drained and installed only when a file that is installed on it changed. When something fails before an install starts, the Mac accepts jobs again; after that it stays drained, and the script prints the next command. `--rollback` covers one update back, not the systemd units or MCP registrations. `update.sh` signs nothing: if you sign `macui` with `SIGN_IDENTITY`, update the Mac by hand.
+`--force` reinstalls both, and `--help` describes the options and the configuration. It asks for your `sudo` password on each machine (more than once on the VM). The Mac is built, drained and installed only when a file that is installed on it changed. When something fails before an install starts, the Mac accepts jobs again; after that it stays drained. Then fix the error and run `update.sh` again (or `--rollback`): it repeats the machines of the unfinished run, also those that already show the new version, and resumes the Mac. An interrupted `--rollback` is finished by running it again, which does not swap back a machine that is already rolled back. A Mac update also resumes a drain that you had started by hand. `--rollback` covers one update back, not the systemd units or MCP registrations. `update.sh` signs nothing: if you sign `macui` with `SIGN_IDENTITY`, update the Mac by hand.
 
 First time:
 
@@ -324,19 +324,17 @@ First time:
    chmod 600 ~/.config/mac-node/update.conf   # then edit it
    ```
 
-The configuration is `~/.config/mac-node/update.conf`, lines of `key = value`, not writable by group or others:
+The configuration is `~/.config/mac-node/update.conf`; [`install/update.conf.example`](install/update.conf.example) describes it. The rest of mac-node also needs `vm_host_address` in `install/mac.sh`, `expectedMacIP` and `unraidHostIP` in `Doctor.swift`, `macAddress` in `vm/src/core/maintenance.ts`, the `mac-builder` ssh alias and, for another agent account, `agent_user` in `install/vm.sh` changed when machines change.
 
-| Key | Value | Default |
-|---|---|---|
-| `vm_ssh` | SSH destination of your admin account on the VM (`user@host` or an alias) | required |
-| `mac_ssh` | SSH destination of the Mac's admin account | required |
-| `vm_clone` | your clone on the VM | `~/mac-node` |
-| `mac_clone` | the clone on the Mac | `~/mac-node` |
-| `agent_user` | the VM account the agents run as | `paseo` |
+By hand, as the admin user in each clone, Mac first: drain (on the VM; only when the Mac changes), `umask 022`, `git pull`, `make dist`, `sudo sh install/mac.sh` or `sudo sh install/vm.sh`, then doctor and resume. The `umask 022` comes first because the installers refuse a group-writable clone. `mac-test` runs as the agent account, which must not get your terminal (it could fake a password prompt there), so from your own terminal on the VM always start it like this:
 
-Ports and keys go in `~/.ssh/config`. To change machines, edit this file; the rest of mac-node also needs `vm_host_address` in `install/mac.sh`, `expectedMacIP` and `unraidHostIP` in `Doctor.swift`, `macAddress` in `vm/src/core/maintenance.ts`, the `mac-builder` ssh alias and, for another agent account, `agent_user` in `install/vm.sh` changed.
+```bash
+sudo setsid --wait sudo -n -u paseo -H mac-test drain < /dev/null 2>&1 | cat -v
+sudo setsid --wait sudo -n -u paseo -H mac-test doctor < /dev/null 2>&1 | cat -v
+sudo setsid --wait sudo -n -u paseo -H mac-test drain --resume < /dev/null 2>&1 | cat -v
+```
 
-By hand, as the admin user in each clone, Mac first: `mac-test drain` (on the VM, as `paseo`; only when the Mac changes), `umask 022`, `git pull`, `make dist`, `sudo sh install/mac.sh` or `sudo sh install/vm.sh`, then `mac-test doctor` and `mac-test drain --resume`. The `umask 022` comes first because the installers refuse a group-writable clone.
+Let the drain end by itself: Ctrl-C does not reach it in this form, and it drains the Mac again while it is still waiting.
 
 After a Mac install, only if you use `driver: macui` sessions, re-grant `macui` as in Install (remove its old Accessibility and Screen Recording entries, add `/usr/local/libexec/mac-node/macui` again, answer Allow at its first screen capture); without it those sessions end with `start_failed`, while the default XCTest driver needs nothing.
 

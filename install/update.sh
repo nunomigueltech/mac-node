@@ -3,8 +3,9 @@
 # Linux), which needs nothing but sh and ssh. This one file can be copied there; `--help` explains it.
 #
 # Each machine does its own work in its admin's clone, at the one commit the owner confirmed. The Mac is installed
-# first, because a new Mac with an old VM client is the safe order. What the next run must remember (the last commit
-# installed, a drain that is still to be resumed) is kept in the git config of the VM's clone.
+# first, because a new Mac with an old VM client is the safe order; a rollback does the VM first. What the next run must
+# remember is kept in the git config of the VM's clone: macnode.lastTarget, the last commit installed, and
+# macnode.unfinishedRun, "update <commit>" or "rollback" followed by the machines of a run that has not succeeded yet.
 set -eu
 umask 022
 LC_ALL=C
@@ -24,16 +25,11 @@ usage: sh update.sh [--check | --force | --rollback | --help]
   --force      reinstall both machines, also when they are current
   --rollback   put back the installs that the last update replaced
 
-Configuration: ~/.config/mac-node/update.conf on this computer, made from install/update.conf.example.
-It must be yours and not writable by group or others. Lines are "key = value"; # starts a comment.
+After a run that did not finish, run it again: it repeats the machines of that run. A Mac update resumes the Mac
+when it ends, also if you had drained it by hand.
 
-  vm_ssh      required. SSH destination of your admin account on the VM: user@host or an alias of ~/.ssh/config
-  mac_ssh     required. SSH destination of the admin account on the Mac
-  vm_clone    your mac-node clone on the VM (default ~/mac-node)
-  mac_clone   the admin's mac-node clone on the Mac (default ~/mac-node)
-  agent_user  the VM account the agents run as, which holds the Mac key (default paseo)
-
-Ports and keys belong in ~/.ssh/config. To change machines, edit this file.
+Configuration: ~/.config/mac-node/update.conf on this computer (keys vm_ssh and mac_ssh; optional vm_clone,
+mac_clone, agent_user). install/update.conf.example describes it; setup is in README "Updating".
 HELP
 }
 
@@ -150,8 +146,10 @@ read_config() {
     [ -n "$vm_ssh" ] || fail "$config_file: vm_ssh is not set"
     [ -n "$mac_ssh" ] || fail "$config_file: mac_ssh is not set"
     agent_user=${agent_user:-paseo}
-    vm_dir=$(as_remote_path "${vm_clone:-~/mac-node}")
-    mac_dir=$(as_remote_path "${mac_clone:-~/mac-node}")
+    # In a variable, because bash 3.2 expands a ~ written inside ${...:-...}.
+    default_clone='~/mac-node'
+    vm_dir=$(as_remote_path "${vm_clone:-$default_clone}")
+    mac_dir=$(as_remote_path "${mac_clone:-$default_clone}")
 }
 
 # A leading ~ is written as $HOME, which the remote shell expands inside double quotes.
@@ -211,12 +209,32 @@ on_mac_terminal() {
     run_remote "$mac_ssh" mac -t "$1"
 }
 
+# Prints what the script $2 printed on the machine $1, without what the login shell printed around it.
+read_remote() {
+    remote_output=$("$1" "echo mac-node-begin; $2
+        remote_status=\$?; echo mac-node-end; exit \$remote_status") || return
+    printf '%s\n' "$remote_output" | awk '/^mac-node-end$/ { inside = 0 } inside; /^mac-node-begin$/ { inside = 1 }'
+}
+
+# For text from elsewhere that is shown on this terminal.
+strip_control_characters() {
+    tr -c '\11\12\40-\176' '?'
+}
+
 read_commit() {
     grep -E '^[0-9a-f]{40}' | tail -n 1 | cut -c 1-40
 }
 
 read_vm_setting() {
-    on_vm "git -C \"$vm_dir\" config macnode.$1 || true" | tail -n 1
+    read_remote on_vm "git -C \"$vm_dir\" config macnode.$1 || true"
+}
+
+# Whether the run that did not finish affected the machine $1 (mac or vm).
+is_unfinished_on() {
+    case "$unfinished_run " in
+        *" $1 "*) true ;;
+        *) false ;;
+    esac
 }
 
 # --- Checks before anything changes --------------------------------------------------------------
@@ -239,7 +257,7 @@ check_machines() {
 
 # Prints the commit of origin/main as the clone in $2 on the machine $1 (on_vm or on_mac) sees it now.
 fetch_target() {
-    fetch_output=$("$1" "cd \"$2\" && git fetch --quiet origin && git merge-base --is-ancestor HEAD origin/main && git rev-parse origin/main") ||
+    fetch_output=$(read_remote "$1" "cd \"$2\" && git fetch --quiet origin && git merge-base --is-ancestor HEAD origin/main && git rev-parse origin/main") ||
         return 1
     printf '%s\n' "$fetch_output" | read_commit
 }
@@ -255,14 +273,14 @@ resolve_target() {
 }
 
 read_installed_commits() {
-    vm_output=$(on_vm "cat $vm_install_dir/vm/VERSION 2>/dev/null || true")
-    mac_output=$(on_mac "cat $mac_install_dir/VERSION 2>/dev/null || true")
+    vm_output=$(read_remote on_vm "cat $vm_install_dir/vm/VERSION 2>/dev/null || true")
+    mac_output=$(read_remote on_mac "cat $mac_install_dir/VERSION 2>/dev/null || true")
     vm_commit=$(printf '%s\n' "$vm_output" | read_commit || true)
     mac_commit=$(printf '%s\n' "$mac_output" | read_commit || true)
 }
 
 notice_outdated_copy() {
-    if ! on_vm "git -C \"$vm_dir\" show $target:install/update.sh" | cmp -s - "$0"; then
+    if ! read_remote on_vm "git -C \"$vm_dir\" show $target:install/update.sh" | cmp -s - "$0"; then
         say "note: this copy differs from install/update.sh at $(short "$target"). To refresh it after this run:"
         echo "  ssh $vm_ssh 'git -C \"$vm_dir\" show $target:install/update.sh' > '$0.new' && mv '$0.new' '$0'"
     fi
@@ -281,8 +299,9 @@ is_known_commit() {
 # True unless every path changed since the Mac's commit is known not to be installed on the Mac.
 is_mac_affected() {
     is_known_commit "$mac_commit" || return 0
-    changed_paths=$(on_vm "git -C \"$vm_dir\" diff --name-only --no-renames $mac_commit $target") || return 0
-    printf '%s\n' "$changed_paths" | {
+    changed_paths=$(read_remote on_vm "git -C \"$vm_dir\" diff --name-only --no-renames $mac_commit $target") || return 0
+    # ( ), not { }: some shells run the last part of a pipeline in the script itself, where exit would end it.
+    printf '%s\n' "$changed_paths" | (
         while read -r changed_path; do
             case "$changed_path" in
                 Sources/* | HiddenUILayer/* | xcdriver/*) exit 0 ;;
@@ -292,18 +311,22 @@ is_mac_affected() {
             esac
         done
         exit 1
-    }
+    )
+}
+
+show_commits() {
+    read_remote on_vm "git -C \"$vm_dir\" log --no-color --oneline $1" | strip_control_characters
 }
 
 show_machine() {
     if ! is_known_commit "$2"; then
         say "$1: installed commit unknown; latest commits:"
-        on_vm "git -C \"$vm_dir\" log --oneline -n 10 $target"
+        show_commits "-n 10 $target"
     elif [ "$2" = "$target" ]; then
         say "$1: current ($(short "$target"))"
     else
         say "$1: installed $(short "$2"), new commits:"
-        on_vm "git -C \"$vm_dir\" log --oneline $2..$target"
+        show_commits "$2..$target"
     fi
 }
 
@@ -315,9 +338,14 @@ plan_update() {
         should_install_vm=true
         return 0
     fi
-    [ "$vm_commit" = "$target" ] || should_install_vm=true
-    [ "$mac_commit" != "$target" ] || return 0
-    if is_mac_affected; then
+    if [ "$vm_commit" != "$target" ] || is_unfinished_on vm; then
+        should_install_vm=true
+    fi
+    if is_unfinished_on mac; then
+        should_install_mac=true
+    elif [ "$mac_commit" = "$target" ]; then
+        return 0
+    elif is_mac_affected; then
         should_install_mac=true
     else
         say "Mac: nothing that is installed on it changed, so it is not built, drained or installed"
@@ -325,17 +353,27 @@ plan_update() {
 }
 
 # A machine is rolled back only when what it runs is what the last update installed and an earlier install is kept.
+# The installers' rollback is a swap, so a machine that an interrupted rollback already put back is not swapped again.
+# It can be swapped when that rollback left no readable install, which the installer repairs first.
+can_roll_back() {
+    [ "$1" = "$target" ] && return 0
+    case "$unfinished_run" in
+        "rollback "*) [ -z "$1" ] ;;
+        *) false ;;
+    esac
+}
+
 plan_rollback() {
     target=$(read_vm_setting lastTarget | read_commit || true)
     [ -n "$target" ] || fail "there is no record of an update to roll back"
-    if [ "$mac_commit" != "$target" ]; then
+    if ! can_roll_back "$mac_commit"; then
         say "Mac: the last update did not replace what it runs; left as it is"
     elif on_mac "test -d $(dirname "$mac_install_dir")/.mac-node-previous"; then
         should_install_mac=true
     else
         say "Mac: no earlier install is kept"
     fi
-    if [ "$vm_commit" != "$target" ]; then
+    if ! can_roll_back "$vm_commit"; then
         say "VM: the last update did not replace what it runs; left as it is"
     elif on_vm "test -d $(dirname "$vm_install_dir")/.mac-node-previous"; then
         should_install_vm=true
@@ -358,35 +396,67 @@ confirm() {
 
 # --- Doing it ------------------------------------------------------------------------------------
 
-# Both clones move to the confirmed commit and build there, before anything is drained.
+# Both clones move to the confirmed commit and build there, before anything is drained. The builds run on a terminal,
+# so that Ctrl-C or a lost connection stops them instead of leaving one that a rerun would overlap.
 build_both() {
     on_vm "cd \"$vm_dir\" && umask 022 && git merge --quiet --ff-only $target && [ \"\$(git rev-parse HEAD)\" = $target ]" ||
         fail "the VM clone did not move to $target"
     if "$should_install_mac"; then
         say "building on the Mac"
-        on_mac "cd \"$mac_dir\" && umask 022 && git merge --quiet --ff-only $target && [ \"\$(git rev-parse HEAD)\" = $target ] && make dist"
+        on_mac_terminal "cd \"$mac_dir\" && umask 022 && git merge --quiet --ff-only $target && [ \"\$(git rev-parse HEAD)\" = $target ] && make dist"
     fi
     if "$should_install_vm"; then
         say "building on the VM"
-        on_vm "cd \"$vm_dir\" && umask 022 && make dist"
+        on_vm_terminal "cd \"$vm_dir\" && umask 022 && make dist"
     fi
 }
 
-# Unless doctor says the Mac was not draining, a failure of this run does not resume it.
+record_unfinished_run() {
+    record=rollback
+    [ "$mode" = rollback ] || record="update $target"
+    if "$should_resume"; then
+        record="$record mac"
+    fi
+    if "$should_install_vm" || is_unfinished_on vm; then
+        record="$record vm"
+    fi
+    on_vm "git -C \"$vm_dir\" config macnode.unfinishedRun \"$record\""
+}
+
+# Shell text that defines as_agent on the VM, which runs mac-test as the agent account. That account must get no
+# terminal, on which it could fake a password prompt: root starts it in a session of its own, without stdin, and its
+# output passes a filter for control characters. Ctrl-C does not reach that session by itself, so root passes it on;
+# a drain that went on waiting would drain the Mac again after a resume.
+define_as_agent() {
+    printf '%s\n' "agent=$agent_user; mac_test=$mac_test"
+    cat <<'AS_AGENT'
+as_agent() {
+    trap "exit 130" INT
+    exec 3>&1
+    agent_status=$({ {
+        sudo sh -c "setsid --wait \"\$@\" 2>&1 &
+            child=\$!
+            trap \"kill -s TERM -- -\$child \$child 2>/dev/null; exit 130\" INT TERM HUP
+            wait \$child" sh sudo -n -u "$agent" -H "$mac_test" "$@" < /dev/null 2>&1 3>&- 4>&-
+        echo $? >&4
+    } | tr -c "\11\12\40-\176" "?" >&3; } 4>&1)
+    exec 3>&-
+    return "${agent_status:-130}"
+}
+AS_AGENT
+}
+
 drain_mac() {
     say "draining the Mac (the VM may ask for your sudo password)"
     has_started_drain=true
-    on_vm_terminal "trap \"exit 130\" INT
-        cd \"$vm_dir\" || exit 1
-        clone=\$(pwd)
-        git config macnode.wasDraining true || exit 1
-        cd /
-        doctor=\$(sudo -u $agent_user -H $mac_test doctor 2>&1)
-        if printf \"%s\\n\" \"\$doctor\" | grep -q \"^PASS drain:\"; then was=false; else was=true; fi
-        git -C \"\$clone\" config macnode.wasDraining \$was
-        if printf \"%s\\n\" \"\$doctor\" | grep -q \"^WARN drain:\" && [ \"\$(git -C \"\$clone\" config macnode.drainedByUpdate)\" != true ]; then echo \"update: note: the Mac was already draining before this run\"; fi
-        [ \$was = true ] || git -C \"\$clone\" config macnode.drainedByUpdate true
-        sudo -u $agent_user -H $mac_test drain"
+    on_vm_terminal "$(define_as_agent)
+        cd / && as_agent drain"
+}
+
+roll_back_vm() {
+    has_started_install=true
+    say "VM: sudo sh install/vm.sh rollback"
+    on_vm_terminal "cd \"$vm_dir\" && sudo sh install/vm.sh rollback"
 }
 
 install_mac() {
@@ -395,27 +465,29 @@ install_mac() {
     on_mac_terminal "cd \"$mac_dir\" && sudo sh install/mac.sh $install_argument"
 }
 
-# Installs on the VM, checks with doctor and resumes, in one session so that sudo asks once.
+# Installs on the VM (a rollback has done that already), checks with doctor and resumes, in one session so that sudo
+# asks as rarely as it can. The record of an unfinished run goes only when all of that succeeded.
 finish_on_vm() {
     install_step=:
-    if "$should_install_vm"; then
+    if "$should_install_vm" && [ "$mode" != rollback ]; then
         has_started_install=true
-        say "VM: sudo sh install/vm.sh $install_argument"
-        install_step="sudo sh install/vm.sh $install_argument"
+        say "VM: sudo sh install/vm.sh"
+        install_step="sudo sh install/vm.sh"
     fi
     resume_step=:
     if "$should_resume"; then
-        resume_step="sudo -u $agent_user -H $mac_test drain --resume || exit 23
-        git -C \"\$clone\" config --unset-all macnode.drainedByUpdate"
+        resume_step="as_agent drain --resume || exit 23"
     fi
     say "checking with mac-test doctor"
     finish_status=0
-    on_vm_terminal "cd \"$vm_dir\" || exit 21
+    on_vm_terminal "$(define_as_agent)
+        cd \"$vm_dir\" || exit 21
         clone=\$(pwd)
         $install_step || exit 21
         cd /
-        sudo -u $agent_user -H $mac_test doctor || exit 22
+        as_agent doctor || exit 22
         $resume_step
+        git -C \"\$clone\" config --unset-all macnode.unfinishedRun
         exit 0" || finish_status=$?
     case "$finish_status" in
         0) return 0 ;;
@@ -426,8 +498,13 @@ finish_on_vm() {
     exit "$finish_status"
 }
 
+resume_after_failed_drain() {
+    on_vm_terminal "$(define_as_agent)
+        cd \"$vm_dir\" && clone=\$(pwd) && cd / && as_agent drain --resume &&
+        git -C \"\$clone\" config --unset-all macnode.unfinishedRun"
+}
+
 report_failure() {
-    resume_command="ssh -t $vm_ssh 'cd / && sudo -u $agent_user -H mac-test drain --resume'"
     again="sh $0"
     [ "$mode" != rollback ] || again="sh $0 --rollback"
     [ "$1" -ne 255 ] || say "the connection was lost, or the remote command was killed." >&2
@@ -439,22 +516,13 @@ report_failure() {
         fi
         say "fix the error above, then run: $again" >&2
         [ "$mode" = rollback ] || say "or go back with: sh $0 --rollback" >&2
-    elif ! "$has_started_drain" && [ "$is_resume_owed" = true ]; then
-        say "nothing was installed by this run, and the Mac is still draining from an earlier one." >&2
-        say "fix the error above, then run: $again" >&2
-    elif ! "$has_started_drain"; then
-        say "nothing was installed or drained. Fix the error above, then run: $again" >&2
-    elif [ "$1" -eq 255 ]; then
-        say "nothing was installed. The Mac may still be draining. To accept jobs: $resume_command" >&2
-        say "then run: $again" >&2
-    elif [ "$(read_vm_setting wasDraining)" != false ]; then
-        say "nothing was installed. The Mac was draining before this run, or that could not be told; it was not resumed." >&2
-        say "to accept jobs: $resume_command" >&2
-    elif on_vm_terminal "cd \"$vm_dir\" && clone=\$(pwd) && cd / && sudo -u $agent_user -H $mac_test drain --resume &&
-        git -C \"\$clone\" config --unset-all macnode.drainedByUpdate"; then
-        say "nothing was installed and the Mac accepts jobs again. Then run: $again" >&2
+    elif "$has_started_drain" && [ -z "$unfinished_run" ] && [ "$1" -ne 255 ] && resume_after_failed_drain; then
+        say "nothing was installed and the Mac accepts jobs again. Fix the error above, then run: $again" >&2
+    elif "$has_started_drain" || is_unfinished_on mac; then
+        say "nothing was installed by this run, but the Mac may still be draining." >&2
+        say "fix the error above, then run: $again (it resumes the Mac)" >&2
     else
-        say "nothing was installed, but the Mac may still be draining. Run: $resume_command" >&2
+        say "nothing was installed or drained. Fix the error above, then run: $again" >&2
     fi
 }
 
@@ -477,7 +545,7 @@ main() {
     should_install_mac=false
     should_install_vm=false
     should_resume=false
-    is_resume_owed=
+    unfinished_run=
     install_argument=
     trap on_exit EXIT
     trap 'exit 130' INT
@@ -488,6 +556,8 @@ main() {
     check_machines
     [ "$mode" = rollback ] || resolve_target
     read_installed_commits
+    unfinished_run=$(read_vm_setting unfinishedRun)
+    [ -z "$unfinished_run" ] || say "an earlier run did not finish: $unfinished_run"
     if [ "$mode" = rollback ]; then
         install_argument=rollback
         plan_rollback
@@ -497,18 +567,20 @@ main() {
     fi
     [ "$mode" != check ] || exit 0
 
-    # A run that failed after draining leaves this behind: check, then resume.
-    is_resume_owed=$(read_vm_setting drainedByUpdate)
-    if ! "$should_install_mac" && ! "$should_install_vm" && [ "$is_resume_owed" != true ]; then
+    has_installs=false
+    if "$should_install_mac" || "$should_install_vm"; then
+        has_installs=true
+    fi
+    if "$should_install_mac" || is_unfinished_on mac; then
+        should_resume=true
+    fi
+    if ! "$has_installs" && [ -z "$unfinished_run" ]; then
         say "nothing to do"
         exit 0
     fi
-    if "$should_install_mac" || [ "$is_resume_owed" = true ]; then
-        should_resume=true
-    fi
     machines="Mac: $(yes_no "$should_install_mac"), VM: $(yes_no "$should_install_vm")"
-    if ! "$should_install_mac" && ! "$should_install_vm"; then
-        confirm "an earlier run left the Mac draining; check it and resume?"
+    if ! "$has_installs"; then
+        confirm "check what the earlier run left (resume the Mac: $(yes_no "$should_resume"))?"
     elif [ "$mode" = rollback ]; then
         confirm "roll back ($machines)?"
     else
@@ -516,17 +588,19 @@ main() {
     fi
 
     is_changing=true
-    if [ "$mode" != rollback ] && { "$should_install_mac" || "$should_install_vm"; }; then
-        build_both
-    fi
-    if "$should_install_mac"; then
-        drain_mac
-    fi
-    if [ "$mode" != rollback ] && { "$should_install_mac" || "$should_install_vm"; }; then
-        on_vm "git -C \"$vm_dir\" config macnode.lastTarget $target"
-    fi
-    if "$should_install_mac"; then
-        install_mac
+    if "$has_installs"; then
+        [ "$mode" = rollback ] || build_both
+        record_unfinished_run
+        if "$should_resume"; then
+            drain_mac
+        fi
+        [ "$mode" = rollback ] || on_vm "git -C \"$vm_dir\" config macnode.lastTarget $target"
+        if [ "$mode" = rollback ] && "$should_install_vm"; then
+            roll_back_vm
+        fi
+        if "$should_install_mac"; then
+            install_mac
+        fi
     fi
     finish_on_vm
     say "done. Running agents keep the old MCP server code until they are restarted."

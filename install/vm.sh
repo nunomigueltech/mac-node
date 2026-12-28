@@ -31,6 +31,7 @@ fail() {
 script_dir=$(cd "$(/usr/bin/dirname "$0")" && pwd -P)
 realpath_tool=/usr/bin/realpath
 install_dir=/usr/local/lib/mac-node
+version_path=vm/VERSION
 
 # Root sources common.sh only after it, install/ and every folder above them are real, owned by root or the admin and
 # closed to group and others, so nobody else can have edited it. The sticky bit is not accepted: a clone under /tmp
@@ -92,8 +93,20 @@ install_units() {
 
 # --- MCP registration for paseo ------------------------------------------------------------------
 
+# The agent account must get no terminal, on which it could fake a password prompt: the command runs in a session of
+# its own, its output passes a filter for control characters, and its stdin is kept only when that is a pipe.
 run_as_agent() {
-    (cd / && /usr/bin/sudo -u "$agent_user" -H "$@")
+    (
+        cd / || exit 1
+        [ ! -t 0 ] || exec < /dev/null
+        exec 3>&1
+        agent_status=$({ {
+            command_status=0
+            /usr/bin/setsid --wait /usr/bin/sudo -n -u "$agent_user" -H "$@" 2>&1 3>&- 4>&- || command_status=$?
+            echo "$command_status" >&4
+        } | /usr/bin/tr -c '\11\12\40-\176' '?' >&3; } 4>&1)
+        exit "$agent_status"
+    )
 }
 
 register_claude_mcp_server() {
@@ -120,6 +133,7 @@ require_admin_account "$agent_user"
 case "$*" in
     "") ;;
     rollback)
+        refuse_unless_root_only /usr/local
         refuse_unless_root_only /usr/local/lib
         swap_with_previous_install
         echo "rolled back $install_dir to the previous install"
@@ -155,4 +169,5 @@ register_claude_mcp_server
 register_codex_mcp_server
 
 echo
-echo "Next step: as $agent_user, run: mac-test doctor"
+echo "Next step, to run mac-test as $agent_user without giving it your terminal:"
+echo "  sudo setsid --wait sudo -n -u $agent_user -H mac-test doctor < /dev/null 2>&1 | cat -v"

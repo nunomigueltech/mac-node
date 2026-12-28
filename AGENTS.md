@@ -31,12 +31,13 @@ sh update.sh              # update
 sh update.sh --rollback   # put back what the last update replaced
 ```
 
-- Connections are in the owner's `~/.config/mac-node/update.conf` (keys `vm_ssh`, `mac_ssh`, `vm_clone`, `mac_clone`, `agent_user`; see [`install/update.conf.example`](install/update.conf.example)). You cannot read or edit it: tell the owner which key to change.
+- Connections are in the owner's `~/.config/mac-node/update.conf`, described in [`install/update.conf.example`](install/update.conf.example). You cannot read or edit it: tell the owner which key to change.
 - Only a change to the Mac's files drains the Mac; a change to the VM's alone does not.
+- After a failed run the advice is to run `update.sh` again, not to resume the Mac by hand.
 - Re-granting `macui` matters only for `driver: macui` sessions ([Install](README.md#install)).
 - Running agents' MCP servers keep the old code until they are restarted.
 - `update.sh` does not install the skill: a change to `agent-skill/mac-node/SKILL.md` needs the owner's own approval.
-- If `update.sh` cannot be used, the owner runs, in their clone on each machine, Mac first: `mac-test drain` (on the VM, as `paseo`; only for a Mac change), then `umask 022`, `git pull`, `make dist` and `sudo sh install/mac.sh` (Mac) or `sudo sh install/vm.sh` (VM), then `mac-test doctor` and `mac-test drain --resume`.
+- Setup, and the steps by hand when `update.sh` cannot be used: README [Updating](README.md#updating).
 
 ## Rules that must not be broken
 

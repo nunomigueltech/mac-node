@@ -1,5 +1,7 @@
 # Configuration of install/update.sh. Copy it to ~/.config/mac-node/update.conf on the computer you run the
-# update from, and keep it writable by you only (chmod 600). `sh update.sh --help` describes the keys.
+# update from. It must be yours and not writable by group or others (chmod 600).
+# Lines are "key = value"; # starts a comment. vm_ssh and mac_ssh are required, the other keys have the default shown.
+# Ports and keys belong in ~/.ssh/config. To change machines, edit the copy.
 
 # SSH destination of your admin account on the VM (not the agent account): user@host or an alias of ~/.ssh/config.
 vm_ssh = you@vm.example

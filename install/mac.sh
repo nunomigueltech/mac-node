@@ -38,6 +38,7 @@ fail() {
 script_dir=$(cd "$(/usr/bin/dirname "$0")" && pwd -P)
 realpath_tool=/bin/realpath
 install_dir=/usr/local/libexec/mac-node
+version_path=VERSION
 
 # Root sources common.sh only after it, install/ and every folder above them are real, owned by root or the admin and
 # closed to group and others, so nobody else can have edited it. The sticky bit is not accepted: a clone under /tmp
@@ -117,6 +118,7 @@ install_build() {
 }
 
 rollback_install() {
+    refuse_unless_root_only /usr/local
     refuse_unless_root_only /usr/local/libexec
     swap_with_previous_install
     echo "rolled back $install_dir to the previous install"

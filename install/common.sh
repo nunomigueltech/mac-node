@@ -1,6 +1,6 @@
 #!/bin/sh
 # Sourced by mac.sh and vm.sh, never run. The sourcing script defines fail and, before sourcing, realpath_tool,
-# install_dir and SUDO_USER; before calling require_admin_account it defines is_admin_account.
+# install_dir, version_path (the VERSION file inside an install) and SUDO_USER; before calling require_admin_account it defines is_admin_account.
 
 # --- The caller must be an admin ---------------------------------------------------------------------
 
@@ -100,19 +100,28 @@ recover_install_dir() {
     fi
 }
 
-# Puts the staged install in place and keeps the one it replaces, instead of the one kept before.
+# Puts the staged install in place and keeps the one it replaces, instead of the one kept before. Installing the same
+# version again keeps what was kept, so that a rollback still leads to the version before.
 replace_install_dir() {
     stage_dir=$1
     recover_install_dir
-    if is_present "$install_dir"; then
+    if /usr/bin/cmp -s "$install_dir/$version_path" "$stage_dir/$version_path"; then
+        /bin/rm -rf "$install_dir"
+    elif is_present "$install_dir"; then
         /bin/rm -rf "$previous_dir"
         /bin/mv "$install_dir" "$previous_dir"
     fi
     /bin/mv "$stage_dir" "$install_dir"
 }
 
-# Exchanges the install with the kept one.
+# Exchanges the install with the kept one. A swap that was interrupted after the kept one was put in place is only
+# finished: swapping again would undo it.
 swap_with_previous_install() {
+    set_kept_install_paths
+    if is_present "$install_dir" && is_present "$swap_dir"; then
+        recover_install_dir
+        return 0
+    fi
     recover_install_dir
     is_present "$previous_dir" || fail "there is no earlier install in $previous_dir to roll back to"
     /bin/mv "$install_dir" "$swap_dir"
