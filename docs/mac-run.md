@@ -792,6 +792,8 @@ A picture of a hidden copy, in a live session and in a `hidden-ui` test (`screen
 - It takes private AppKit methods (among them `-[NSWindow _setCursorForMouseLocation:]` and `_NSTrackingAreaAKManager`). Where a macOS lacks one, or has it with other types, pictures show no cursor, there is no `cursor` field and the copy's log says `cursor off` with what is missing; the app's requests are still not passed on to macOS. A macOS update can also change what the methods do while they still exist, which shows as a wrong shape. `swift test` on the Mac (`InjectTests`, `Tests/InjectTests/CursorTests.swift`) is the check to run after an update.
 - SwiftUI's `Link`, and a link in SwiftUI `Text`, show the arrow in a hidden copy.
 - What another process would draw, such as the cursor of a system drag and drop, is not shown.
+- After content scrolls under a resting pointer, a cursor that SwiftUI asked for (a `pointerStyle`, for example) can stay until the pointer moves away: SwiftUI does not say that it no longer asks for it.
+- SwiftUI at times does not call a hover handler (`onHover`) for the copy's pointer, for several entries in a row, and then does again. The picture then shows the cursor without what the handler would have asked for. This comes with how a hidden copy is told of the pointer, with or without the cursor in pictures.
 
 ### Hidden copy slots
 
