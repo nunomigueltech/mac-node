@@ -207,8 +207,11 @@ public enum LockAcquisition {
             at: lock.fileURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        let descriptor = open(lock.fileURL.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o644)
-        guard descriptor >= 0 else { throw posixError(opening: lock) }
+        let descriptor = try RefusedFileAccess.retrying(lock.fileURL) {
+            let descriptor = open(lock.fileURL.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o644)
+            guard descriptor >= 0 else { throw posixError(opening: lock) }
+            return descriptor
+        }
 
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
             let failureCode = errno

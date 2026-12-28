@@ -212,9 +212,9 @@ struct SessionStore: Sendable {
     }
 
     private func read<Value: Decodable>(_ type: Value.Type, from file: URL, of id: SessionID) throws -> Value {
-        guard FileManager.default.fileExists(atPath: file.path) else {
+        guard let value = try ContractJSON.readIfPresent(type, from: file) else {
             throw SessionStoreError.notFound(id)
         }
-        return try ContractJSON.read(type, from: file)
+        return value
     }
 }
