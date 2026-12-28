@@ -119,9 +119,13 @@ public struct GarbageCollector: Sendable {
         }
 
         let freeBytesBefore = try readFreeBytes(paths.root)
+        let records = RecordReader()
         let snapshot = try readSnapshot(
             schedule: schedule, freeBytes: freeBytesBefore, goneWorkspaceIDs: goneWorkspaces.map(\.rawValue),
-            deletion: deletion, stageDeletion: stageDeletion)
+            deletion: deletion, stageDeletion: stageDeletion, records: records)
+        for refusal in records.refusals.sorted() {
+            try LogFile.appendLine("\(timestamp()) unknown, kept this time: \(refusal)", to: paths.gcLogFile)
+        }
         let plan = GarbageCollectionPlanner.plan(snapshot)
         let reports = try schedule == .weekly ? readLibraryReports() : []
 
@@ -147,20 +151,26 @@ public struct GarbageCollector: Sendable {
 
     private func readSnapshot(
         schedule: GarbageCollectionSchedule, freeBytes: Int, goneWorkspaceIDs: [String], deletion: ConfinedDeletion,
-        stageDeletion: ConfinedDeletion?
+        stageDeletion: ConfinedDeletion?, records: RecordReader
     ) throws -> GarbageCollectionSnapshot {
         let sessions = SessionStore(paths: paths)
         return GarbageCollectionSnapshot(
             now: now(), schedule: schedule, freeBytes: freeBytes, goneWorkspaceIDs: goneWorkspaceIDs,
-            workspaces: try readWorkspaces(deletion: deletion, liveSessionAppPaths: readLiveSessionAppPaths(sessions)),
+            workspaces: try readWorkspaces(
+                deletion: deletion, liveSessionAppPaths: readLiveSessionAppPaths(sessions, records: records),
+                records: records),
             packageFolders: try schedule == .weekly ? readPackageFolders(deletion: deletion) : [],
             isPackageCacheInUse: packageCacheLocks().contains(where: LockAcquisition.isHeldWithoutCreatingFile),
-            records: try readJobRecords(deletion: deletion) + readSessionRecords(sessions, deletion: deletion),
+            records: try readJobRecords(deletion: deletion, records: records)
+                + readSessionRecords(sessions, deletion: deletion, records: records),
             stages: try StageFolders.read(paths: paths),
-            sessionStages: try readSessionStages(sessions, stageDeletion: stageDeletion))
+            sessionStages: try readSessionStages(sessions, stageDeletion: stageDeletion, records: records))
     }
 
-    private func readWorkspaces(deletion: ConfinedDeletion, liveSessionAppPaths: [String]) throws -> [WorkspaceSnapshot] {
+    /// With `liveSessionAppPaths` unknown (nil), every workspace counts as one that a live session uses.
+    private func readWorkspaces(
+        deletion: ConfinedDeletion, liveSessionAppPaths: [String]?, records: RecordReader
+    ) throws -> [WorkspaceSnapshot] {
         let store = WorkspaceStore(paths: paths)
         let locks = LockTable(paths: paths)
         return try store.listWorkspaceIDs().map { id in
@@ -174,19 +184,21 @@ public struct GarbageCollector: Sendable {
                 lastUsedAt: meta?.lastUsedAt,
                 totalBytes: try deletion.allocatedSize(of: "workspaces/\(id)"),
                 derivedDataBytes: try hasDerivedData ? deletion.allocatedSize(of: "workspaces/\(id)/DerivedData") : nil,
-                results: try readResultsFolders(of: id, layout: layout, deletion: deletion),
+                results: try readResultsFolders(of: id, layout: layout, deletion: deletion, records: records),
                 isJobLockHeld: LockAcquisition.isHeldWithoutCreatingFile(locks.workspaceLock(workspaceID: id.rawValue)),
-                hasLiveSession: liveSessionAppPaths.contains { $0.hasPrefix(directoryPrefix) })
+                hasLiveSession: liveSessionAppPaths?.contains { $0.hasPrefix(directoryPrefix) } ?? true)
         }
     }
 
+    /// Leaves out a folder whose result.json cannot be opened, so that no rule deletes it.
     private func readResultsFolders(
-        of id: WorkspaceID, layout: WorkspaceLayout, deletion: ConfinedDeletion
+        of id: WorkspaceID, layout: WorkspaceLayout, deletion: ConfinedDeletion, records: RecordReader
     ) throws -> [ResultsFolderSnapshot] {
         let jobs = JobStore(paths: paths)
         let folderNames = (try? FileManager.default.contentsOfDirectory(atPath: layout.resultsDirectory.path)) ?? []
-        return try folderNames.compactMap { JobID(validating: $0) }.map { jobID in
-            let result = (try? jobs.readResult(jobID)) ?? nil
+        return try folderNames.compactMap { JobID(validating: $0) }.compactMap { jobID in
+            let (result, isRefused) = records.read { try jobs.readResult(jobID) }
+            if isRefused { return nil }
             return ResultsFolderSnapshot(
                 jobID: jobID.rawValue,
                 bytes: try deletion.allocatedSize(of: "workspaces/\(id)/results/\(jobID)"),
@@ -201,10 +213,10 @@ public struct GarbageCollector: Sendable {
         }
     }
 
-    private func readJobRecords(deletion: ConfinedDeletion) throws -> [RecordSnapshot] {
+    private func readJobRecords(deletion: ConfinedDeletion, records: RecordReader) throws -> [RecordSnapshot] {
         let jobs = JobStore(paths: paths)
         return try jobs.listJobIDs().map { id in
-            let status = try? jobs.readStoredStatus(id)
+            let status = records.read { try jobs.readStoredStatus(id) }.value
             let isEnded = status?.state.isTerminal == true && !LockAcquisition.isHeldWithoutCreatingFile(jobs.runnerLock(for: id))
             return RecordSnapshot(
                 path: "jobs/\(id)", bytes: try deletion.allocatedSize(of: "jobs/\(id)"),
@@ -212,9 +224,9 @@ public struct GarbageCollector: Sendable {
         }
     }
 
-    private func readSessionRecords(_ sessions: SessionStore, deletion: ConfinedDeletion) throws -> [RecordSnapshot] {
+    private func readSessionRecords(_ sessions: SessionStore, deletion: ConfinedDeletion, records: RecordReader) throws -> [RecordSnapshot] {
         try sessions.listSessionIDs().map { id in
-            let status = try? sessions.readStoredStatus(id)
+            let status = records.read { try sessions.readStoredStatus(id) }.value
             let isEnded = status?.state == .ended && !LockAcquisition.isHeldWithoutCreatingFile(sessions.sessionLock(for: id))
             return RecordSnapshot(
                 path: "sessions/\(id)", bytes: try deletion.allocatedSize(of: "sessions/\(id)"),
@@ -224,13 +236,15 @@ public struct GarbageCollector: Sendable {
 
     /// The folders under `sessions/` of the stage root. A folder whose session has no readable state counts as ended.
     /// Like `readLiveSessionAppPaths`, it asks the lock without creating its file.
-    private func readSessionStages(_ sessions: SessionStore, stageDeletion: ConfinedDeletion?) throws -> [SessionStageSnapshot] {
+    private func readSessionStages(
+        _ sessions: SessionStore, stageDeletion: ConfinedDeletion?, records: RecordReader
+    ) throws -> [SessionStageSnapshot] {
         let sessionStagesDirectory = paths.stageRoot.appending(path: MacTestPaths.sessionStagesFolderName)
         let folderNames = (try? FileManager.default.contentsOfDirectory(atPath: sessionStagesDirectory.path)) ?? []
         return try folderNames.compactMap { SessionID(validating: $0) }.map { id in
-            let status = try? sessions.readStoredStatus(id)
+            let (status, isRefused) = records.read { try sessions.readStoredStatus(id) }
             let isSessionLive =
-                LockAcquisition.isHeldWithoutCreatingFile(sessions.sessionLock(for: id))
+                isRefused || LockAcquisition.isHeldWithoutCreatingFile(sessions.sessionLock(for: id))
                 || (status != nil && status?.state != .ended)
             let path = MacTestPaths.sessionStageRelativePath(id: id.rawValue)
             return SessionStageSnapshot(
@@ -240,14 +254,20 @@ public struct GarbageCollector: Sendable {
 
     /// The app paths of sessions that are not ended: their keeper runs, or it is still starting.
     /// Reads the stored status and asks `LockAcquisition.isHeldWithoutCreatingFile` instead of `SessionStore.readStatus`, which creates lock files.
-    private func readLiveSessionAppPaths(_ sessions: SessionStore) throws -> [String] {
-        try sessions.listSessionIDs().compactMap { id in
-            guard let status = try? sessions.readStoredStatus(id), status.state != .ended else { return nil }
+    /// Nil when the state of a session whose keeper runs cannot be opened: its app may be in any workspace.
+    private func readLiveSessionAppPaths(_ sessions: SessionStore, records: RecordReader) throws -> [String]? {
+        var appPaths: [String] = []
+        for id in try sessions.listSessionIDs() {
+            let (status, isRefused) = records.read { try sessions.readStoredStatus(id) }
+            let isKeeperRunning = { LockAcquisition.isHeldWithoutCreatingFile(sessions.sessionLock(for: id)) }
+            if isRefused && isKeeperRunning() { return nil }
+            guard let status, status.state != .ended else { continue }
             let isStartingKeeper =
                 status.state == .starting
                 && now().timeIntervalSince(status.updatedAt) < SessionStore.keeperStartGraceSeconds
-            return isStartingKeeper || LockAcquisition.isHeldWithoutCreatingFile(sessions.sessionLock(for: id)) ? status.app.path : nil
+            if isStartingKeeper || isKeeperRunning() { appPaths.append(status.app.path) }
         }
+        return appPaths
     }
 
     private func readLibraryReports() throws -> [DirectoryReport] {
@@ -352,5 +372,22 @@ public struct GarbageCollector: Sendable {
 
     private func timestamp() -> String {
         now().formatted(.iso8601)
+    }
+}
+
+/// Reads the records that gc decides from. A missing or damaged one reads as nil. One that macOS refuses to open is
+/// also remembered, because what it decides about is unknown and must be kept.
+private final class RecordReader {
+    private(set) var refusals: Set<String> = []
+
+    func read<Value>(_ read: () throws -> Value?) -> (value: Value?, isRefused: Bool) {
+        do {
+            return (try read(), false)
+        } catch let refusal as RefusedFileAccess.LastingRefusal {
+            refusals.insert(refusal.description)
+            return (nil, true)
+        } catch {
+            return (nil, false)
+        }
     }
 }

@@ -382,6 +382,45 @@ private func skippedPaths(_ report: GarbageCollectionReport) -> [String] {
         #expect(fixture.entries(in: "workspaces/\(workspace)/results").count == 6)
     }
 
+    @Test func keepsWhatAFileThatStaysUnreadableDecidesAbout() throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        let workspace = try fixture.addWorkspace("/src/app")
+        for jobNumber in 1...7 {
+            try fixture.addResultsFolder(of: workspace, jobNumber: jobNumber)
+        }
+        let result = fixture.jobs.files(for: makeJobID(1)).result
+        let session = try fixture.addSessionStage(state: .ended)
+        let state = fixture.sessions.files(for: session).state
+        for file in [result, state] {
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        }
+
+        _ = try fixture.makeCollector().run(schedule: .nightly, isDryRun: false, goneWorkspaces: [])
+
+        #expect(fixture.exists("workspaces/\(workspace)/results/\(makeJobID(1))"))
+        #expect(!fixture.exists("workspaces/\(workspace)/results/\(makeJobID(2))"))
+        #expect(fixture.sessionStageExists(session))
+        for file in [result, state] {
+            #expect(fixture.logLines.filter { $0.contains("kept this time") && $0.contains(file.path) }.count == 1)
+        }
+    }
+
+    @Test func deletesNoWorkspaceWhileARunningSessionsStateStaysUnreadable() throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        let workspace = try fixture.addWorkspace("/src/app", lastUsedDaysAgo: 30)
+        let session = try fixture.addSession(state: .active, stateChangedDaysAgo: 1)
+        let keeperLock = try fixture.hold(fixture.sessions.sessionLock(for: session))
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0], ofItemAtPath: fixture.sessions.files(for: session).state.path)
+
+        _ = try fixture.makeCollector().run(schedule: .nightly, isDryRun: false, goneWorkspaces: [])
+
+        #expect(fixture.exists("workspaces/\(workspace)"))
+        keeperLock.release()
+    }
+
     @Test func deletesEndedRecordsOlderThanFourteenDaysAndKeepsTheRest() throws {
         let fixture = try CollectorFixture()
         defer { fixture.remove() }

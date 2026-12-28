@@ -528,7 +528,7 @@ The regular rules run on every schedule, in this order:
 
 1. `gone-workspace`: delete each workspace named by `--gone-workspace`. It is re-checked first: the id must be an existing folder directly under `workspaces/` (not a link) and its client must not be `ci`; otherwise the action is a `skip` with the reason.
 2. `stale-workspace`: delete workspaces whose `last_used_at` is more than 7 days old. A workspace without a readable `meta.json` is never judged stale.
-3. `old-results`: in each remaining workspace keep the newest 5 `results/<job-id>` folders (job ids sort by time) and delete older ones, except a folder whose job did not end with outcome `passed` and finished less than 14 days ago, which is kept. A folder without a readable `result.json` counts as not a recent failure and is deleted when it is older than the newest 5.
+3. `old-results`: in each remaining workspace keep the newest 5 `results/<job-id>` folders (job ids sort by time) and delete older ones, except a folder whose job did not end with outcome `passed` and finished less than 14 days ago, which is kept. A folder without a readable `result.json` counts as not a recent failure and is deleted when it is older than the newest 5, except one that macOS refuses to open, which is kept (see below).
 
 `--nightly` then adds `ci-derived-data`: delete `DerivedData` of every remaining workspace whose client is `ci`. `--weekly` adds `packages-wipe`: delete the contents (not the folder) of `packages/xcode` and `packages/swiftpm`; the action is a `skip` while the `build` lock or a package slot is held, and all three are held during the deletion. Then, on every schedule:
 
@@ -593,6 +593,8 @@ The stage root has its own instance of the routine with the same walk, rename an
 The other places outside `/Volumes/Build` where `mac-run` deletes, also approved by the owner, are the four temp folders of its own tools and the folders of old test files, those of the hidden copies included (see [Temporary files](#temporary-files) for both). There the routine is confined to the one folder being cleaned: its trash is a `.trash` inside that folder, which stays, empty. It is never rooted at the home folder, whose `.trash` would be the user's own `~/.Trash`.
 
 The weekly reports measure sizes with the same no-follow walk, from builder's home.
+
+A `result.json`, `status.json` or `state.json` that stays [refused](#on-disk-layout) is not a damaged one: what it decides about is unknown, so this run keeps it. That is the job's results folder, the job's or session's record and the session's stage folder. While the keeper of a session with a refused `state.json` runs, no workspace counts as free of a live session. `gc.log` gets one line for each refused file: `<time> unknown, kept this time: macOS refused to open <path> ...`. A file that opens and does not parse counts as damaged.
 
 #### gc.log
 
@@ -929,7 +931,7 @@ An open of a file on the build volume can fail with a permission error although 
 - Reading a `.json` file or a log fails with `macOS refused to open <path> 5 times: errno <n>, <text>`. A refused file never counts as a missing one.
 - A lock that is only asked about counts as held, so that nothing it guards is deleted or stopped: the job or session is reported as last written, `gc` and the stage rules keep what the lock covers, its simulator copy stays, and a slot counts as busy.
 - `cancel` and `session-end` do not signal a runner or keeper whose lock they cannot open; they fail with the message above.
-- Readers that ignore errors go on without the content: `status` shows a held lock without its holder, a live session whose `request.json` cannot be read still counts as live, and `gc` treats a `.json` file it cannot open like a damaged one.
+- Readers that ignore errors go on without the content: `status` shows a held lock without its holder, and a live session whose `request.json` cannot be read still counts as live. For what `gc` does, see [gc](#gc---dry-run---nightly----weekly---gone-workspace-id).
 
 - `request.json`, `status.json`, `log.txt` are created by submit; `result.json` when the job ends (by the runner, or by `cancel` when no runner is left); `runner.pid` (the runner's process id) by submit; `runner.lock` is held (flock) by the live runner; `cancel-requested` is an empty marker.
 - `sessions/<id>/` files (`gc` deletes the directory of a session that ended more than 14 days ago, and the folder of a job likewise: see `gc`):
