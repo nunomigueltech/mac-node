@@ -421,6 +421,28 @@ private func skippedPaths(_ report: GarbageCollectionReport) -> [String] {
         keeperLock.release()
     }
 
+    @Test func skipsAWorkspaceWhoseJobLockOrMetaFileStaysUnreadableAndSaysWhy() throws {
+        let fixture = try CollectorFixture()
+        defer { fixture.remove() }
+        let locked = try fixture.addWorkspace("/src/locked", lastUsedDaysAgo: 30)
+        let jobLock = fixture.locks.workspaceLock(workspaceID: locked.rawValue).fileURL
+        try Data().write(to: jobLock)
+        let ci = try fixture.addWorkspace("/src/ci", client: .ci)
+        let meta = fixture.workspaces.layout(for: ci).metaFile
+        for file in [jobLock, meta] {
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        }
+
+        let report = try fixture.makeCollector().run(schedule: .nightly, isDryRun: false, goneWorkspaces: [ci])
+
+        #expect(fixture.exists("workspaces/\(locked)") && fixture.exists("workspaces/\(ci)/DerivedData"))
+        #expect(deletedPaths(report).isEmpty)
+        #expect(Set(report.actions.map(\.reason)) == ["the workspace lock cannot be opened", "its meta.json cannot be opened"])
+        for file in [jobLock, meta] {
+            #expect(fixture.logLines.filter { $0.contains("kept this time") && $0.contains(file.path) }.count == 1)
+        }
+    }
+
     @Test func deletesEndedRecordsOlderThanFourteenDaysAndKeepsTheRest() throws {
         let fixture = try CollectorFixture()
         defer { fixture.remove() }
@@ -533,12 +555,12 @@ private func skippedPaths(_ report: GarbageCollectionReport) -> [String] {
         let cacheLocks = ([Resource.build] + Resource.packageSlots).map { fixture.locks.lock(for: $0) }
         let observedHeld = ObservedValues<Bool>()
         var collector = fixture.makeCollector()
-        collector.beforeDeletion = { _ in observedHeld.record(cacheLocks.allSatisfy(LockAcquisition.isHeld)) }
+        collector.beforeDeletion = { _ in observedHeld.record(cacheLocks.allSatisfy { LockAcquisition.isHeld($0) }) }
 
         _ = try collector.run(schedule: .weekly, isDryRun: false, goneWorkspaces: [])
 
         #expect(observedHeld.values == [true, true])
-        #expect(!cacheLocks.contains(where: LockAcquisition.isHeld))
+        #expect(!cacheLocks.contains { LockAcquisition.isHeld($0) })
     }
 
     @Test func refusesToRunWhileAnotherGcHoldsTheGcLock() throws {

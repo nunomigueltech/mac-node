@@ -28,7 +28,11 @@ public struct JobLauncher: Sendable {
     /// pid that was reused after the runner exited is never hit.
     @discardableResult
     public func stop(_ id: JobID, signal: Int32 = SIGTERM) throws -> Bool {
-        guard let runnerProcessID = DetachedProcess.readProcessID(from: store.files(for: id).runnerPID),
+        let pidFile = store.files(for: id).runnerPID
+        let recordedProcessID = try RefusedFileAccess.retrying(pidFile) {
+            try DetachedProcess.readProcessID(from: pidFile)
+        }
+        guard let runnerProcessID = recordedProcessID,
             try LockAcquisition.tryAcquire(store.runnerLock(for: id), holder: nil) == nil
         else { return false }
         return try DetachedProcess.signalGroup(of: runnerProcessID, signal: signal)

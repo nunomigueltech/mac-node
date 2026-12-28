@@ -92,11 +92,16 @@ public enum DetachedProcess {
         return processID
     }
 
-    /// The pid a launcher recorded in `file`; nil when the file is missing, unreadable or holds a pid that
-    /// could be the kernel or init.
-    public static func readProcessID(from file: URL) -> pid_t? {
-        guard let text = try? String(contentsOf: file, encoding: .utf8),
-            let processID = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+    /// The pid a launcher recorded in `file`; nil when the file is missing or holds no pid, or one that could be
+    /// the kernel or init. Throws when the file is there and cannot be read.
+    public static func readProcessID(from file: URL) throws -> pid_t? {
+        let text: String
+        do {
+            text = try String(contentsOf: file, encoding: .utf8)
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        }
+        guard let processID = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)),
             processID > 1
         else { return nil }
         return processID

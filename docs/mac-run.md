@@ -576,7 +576,7 @@ Exit 75 when another `gc` holds `locks/gc.lock`: `mac-run: Another gc is running
 
 #### Dry run
 
-`--dry-run` changes nothing under the root except `gc.log` and the lock file `locks/gc.lock`: nothing is moved or deleted, the trash is not emptied, and the locks on workspaces, `build` and the package slots are only read, without taking them. A dry run therefore reports every action as it plans it and cannot show a `skip` that would only happen because a lock is taken meanwhile. It appends its summary line to `gc.log` with `dry_run=true`. The trash is not counted as free space, so a dry run after `--clean` jobs can overstate the low-disk deletions.
+`--dry-run` changes nothing under the root except `gc.log` and the lock file `locks/gc.lock`: nothing is moved or deleted, the trash is not emptied, and the locks on workspaces, `build` and the package slots are only read, without taking them. A dry run therefore reports every action as it plans it and cannot show a `skip` that would only happen because a lock is taken meanwhile. It appends its summary line to `gc.log` with `dry_run=true`, after one line for each [refused](#on-disk-layout) file. The trash is not counted as free space, so a dry run after `--clean` jobs can overstate the low-disk deletions.
 
 #### The confined delete routine
 
@@ -594,7 +594,7 @@ The other places outside `/Volumes/Build` where `mac-run` deletes, also approved
 
 The weekly reports measure sizes with the same no-follow walk, from builder's home.
 
-A `result.json`, `status.json` or `state.json` that stays [refused](#on-disk-layout) is not a damaged one: what it decides about is unknown, so this run keeps it. That is the job's results folder, the job's or session's record and the session's stage folder. While the keeper of a session with a refused `state.json` runs, no workspace counts as free of a live session. `gc.log` gets one line for each refused file: `<time> unknown, kept this time: macOS refused to open <path> ...`. A file that opens and does not parse counts as damaged.
+A `result.json`, `status.json` or `state.json` that stays [refused](#on-disk-layout) is not a damaged one: what it decides about is unknown, so this run keeps it. That is the job's results folder, the job's or session's record and the session's stage folder. While the keeper of a session with a refused `state.json` runs, no workspace counts as free of a live session. A workspace whose `meta.json` or `.job.lock` is refused is skipped by every rule, with that as the reason. A refused lock of a job, a session or a package cache counts as held. `gc.log` gets one line for each refused file: `<time> unknown, kept this time: macOS refused to open <path> ...`. A file that opens and does not parse counts as damaged.
 
 #### gc.log
 
@@ -607,7 +607,7 @@ A `result.json`, `status.json` or `state.json` that stays [refused](#on-disk-lay
 2026-01-31T03:00:03Z gc finished schedule=nightly dry_run=false deleted=1 skipped=1 freed_bytes=12000000000
 ```
 
-Stage actions are logged with the path `stage/<workspace-id>`. A dry run writes only the summary line. `freed_bytes` is the sum of the `delete` actions. `doctor`'s `last-cleanup` check looks for a `schedule=nightly dry_run=false` line.
+Stage actions are logged with the path `stage/<workspace-id>`. A dry run writes the summary line and the lines for refused files, and no line for its actions. `freed_bytes` is the sum of the `delete` actions. `doctor`'s `last-cleanup` check looks for a `schedule=nightly dry_run=false` line.
 
 #### Locking
 
@@ -929,8 +929,8 @@ All `.json` files are written atomically as JSON with sorted keys and ISO 8601 d
 An open of a file on the build volume can fail with a permission error although the user owns the file. It has been seen once; the likely cause, not proven, is macOS privacy protection. `mac-run` therefore tries a refused open (`EPERM` or `EACCES`) of a `.json` file, a job's `log.txt` or a lock file again after 0.1, 0.4, 1 and 2 seconds, and no other error. When a later attempt succeeds it writes `mac-run: macOS refused to open <path> (errno <n>); attempt <m> opened it` to standard error. When all five attempts are refused:
 
 - Reading a `.json` file or a log fails with `macOS refused to open <path> 5 times: errno <n>, <text>`. A refused file never counts as a missing one.
-- A lock that is only asked about counts as held, so that nothing it guards is deleted or stopped: the job or session is reported as last written, `gc` and the stage rules keep what the lock covers, its simulator copy stays, and a slot counts as busy.
-- `cancel` and `session-end` do not signal a runner or keeper whose lock they cannot open; they fail with the message above.
+- A lock that is only asked about counts as held, and standard error (in `gc`, `gc.log`) says so, so that nothing it guards is deleted or stopped: the job or session is reported as last written, `gc` and the stage rules keep what the lock covers, its simulator copy stays, and a slot counts as busy.
+- `cancel` and `session-end` do not signal a runner or keeper whose lock or pid file (`runner.pid`, `keeper.pid`) they cannot open; they fail with the message above. They have written `cancel-requested` or `end-requested` by then, so the job still ends as cancelled at its next check (between two steps, or while it waits for a lock), and the session still ends.
 - Readers that ignore errors go on without the content: `status` shows a held lock without its holder, and a live session whose `request.json` cannot be read still counts as live. For what `gc` does, see [gc](#gc---dry-run---nightly----weekly---gone-workspace-id).
 
 - `request.json`, `status.json`, `log.txt` are created by submit; `result.json` when the job ends (by the runner, or by `cancel` when no runner is left); `runner.pid` (the runner's process id) by submit; `runner.lock` is held (flock) by the live runner; `cancel-requested` is an empty marker.

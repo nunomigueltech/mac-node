@@ -26,7 +26,11 @@ struct SessionLauncher: Sendable {
     /// exited is never hit.
     @discardableResult
     func stop(_ id: SessionID, signal: Int32 = SIGTERM) throws -> Bool {
-        guard let keeperProcessID = DetachedProcess.readProcessID(from: store.files(for: id).keeperPID),
+        let pidFile = store.files(for: id).keeperPID
+        let recordedProcessID = try RefusedFileAccess.retrying(pidFile) {
+            try DetachedProcess.readProcessID(from: pidFile)
+        }
+        guard let keeperProcessID = recordedProcessID,
             try LockAcquisition.tryAcquire(store.sessionLock(for: id), holder: nil) == nil
         else { return false }
         return try DetachedProcess.signalGroup(of: keeperProcessID, signal: signal)

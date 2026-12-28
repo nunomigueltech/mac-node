@@ -192,14 +192,14 @@ public struct LockTable: Sendable {
 /// Lock files are never deleted: flock state lives in the kernel, the file only carries the holder JSON.
 public enum LockAcquisition {
     /// Like `isHeld`, but asks the kernel without creating the lock file, so that a dry run leaves no trace.
-    public static func isHeldWithoutCreatingFile(_ lock: NamedLock) -> Bool {
+    public static func isHeldWithoutCreatingFile(_ lock: NamedLock, report: ((String) -> Void)? = nil) -> Bool {
         do {
             let descriptor = try openFile(of: lock, flags: O_RDONLY)
             defer { close(descriptor) }
             guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { return errno == EWOULDBLOCK }
             return false
         } catch {
-            return isLastingRefusal(error)
+            return countsAsHeld(error, report: report)
         }
     }
 
@@ -275,16 +275,24 @@ public enum LockAcquisition {
 
     /// Also true for a lock that macOS keeps refusing to open, so that nothing it guards is deleted or stopped on a
     /// guess. Before signalling the holder, ask `tryAcquire`, which throws in that case.
-    public static func isHeld(_ lock: NamedLock) -> Bool {
+    public static func isHeld(_ lock: NamedLock, report: ((String) -> Void)? = nil) -> Bool {
         do {
             return try tryAcquire(lock, holder: nil) == nil
         } catch {
-            return isLastingRefusal(error)
+            return countsAsHeld(error, report: report)
         }
     }
 
-    private static func isLastingRefusal(_ error: any Error) -> Bool {
-        error is RefusedFileAccess.LastingRefusal
+    /// Whether `error` is a lasting refusal, which makes the lock count as held. It is reported, to standard error
+    /// unless the caller takes it.
+    private static func countsAsHeld(_ error: any Error, report: ((String) -> Void)?) -> Bool {
+        guard let refusal = error as? RefusedFileAccess.LastingRefusal else { return false }
+        if let report {
+            report(refusal.description)
+        } else {
+            reportOnStandardError("mac-run: \(refusal)")
+        }
+        return true
     }
 
     private static func openFile(of lock: NamedLock, flags: Int32) throws -> Int32 {

@@ -105,6 +105,16 @@ private func makeUnreadableLock() throws -> NamedLock {
         #expect(LockAcquisition.isHeldWithoutCreatingFile(lock))
     }
 
+    @Test func reportsTheLockThatCountsAsHeld() throws {
+        let lock = try makeUnreadableLock()
+        var reports: [String] = []
+
+        _ = LockAcquisition.isHeld(lock) { reports.append($0) }
+        _ = LockAcquisition.isHeldWithoutCreatingFile(lock) { reports.append($0) }
+
+        #expect(reports.count == 2 && reports.allSatisfy { $0.contains(lock.fileURL.path) })
+    }
+
     @Test func takingAnUnreadableLockFails() throws {
         let lock = try makeUnreadableLock()
 
@@ -141,6 +151,28 @@ private func makeUnreadableLock() throws -> NamedLock {
         try refuseEveryOpen(of: files.runnerLock)
 
         #expect(throws: RefusedFileAccess.LastingRefusal.self) { try JobLauncher(store: store).stop(id) }
+    }
+
+    @Test func stoppingAJobWhoseProcessIDStaysUnreadableFails() throws {
+        let store = JobStore(paths: makeTestPaths(root: try makeTemporaryDirectory()))
+        let id = JobID.generate(now: Date())
+        let files = store.files(for: id)
+        try FileManager.default.createDirectory(at: files.directory, withIntermediateDirectories: true)
+        try Data("999999".utf8).write(to: files.runnerPID)
+        try refuseEveryOpen(of: files.runnerPID)
+
+        #expect(throws: RefusedFileAccess.LastingRefusal.self) { try JobLauncher(store: store).stop(id) }
+    }
+
+    @Test func stoppingASessionWhoseProcessIDStaysUnreadableFails() throws {
+        let store = SessionStore(paths: makeTestPaths(root: try makeTemporaryDirectory()))
+        let id = SessionID.generate(now: Date())
+        let files = store.files(for: id)
+        try FileManager.default.createDirectory(at: files.directory, withIntermediateDirectories: true)
+        try Data("999999".utf8).write(to: files.keeperPID)
+        try refuseEveryOpen(of: files.keeperPID)
+
+        #expect(throws: RefusedFileAccess.LastingRefusal.self) { try SessionLauncher(store: store).stop(id) }
     }
 
     @Test func aRunningSessionWithAnUnreadableRequestStillCountsAsLive() throws {

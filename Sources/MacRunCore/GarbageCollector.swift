@@ -42,7 +42,8 @@ public struct GarbageCollectionReport: Encodable, Sendable, Equatable {
 }
 
 /// Reads what is on disk, plans with `GarbageCollectionPlanner`, and carries the plan out through
-/// `ConfinedDeletion`. A dry run reads and appends one line to gc.log; it changes nothing else.
+/// `ConfinedDeletion`. A dry run reads, and appends to gc.log the summary line and one line for each
+/// file that macOS refused to open; it changes nothing else.
 public struct GarbageCollector: Sendable {
     private static let libraryReports: [(name: String, relativePath: String)] = [
         ("diagnostic-reports", "Library/Logs/DiagnosticReports"),
@@ -160,10 +161,10 @@ public struct GarbageCollector: Sendable {
                 deletion: deletion, liveSessionAppPaths: readLiveSessionAppPaths(sessions, records: records),
                 records: records),
             packageFolders: try schedule == .weekly ? readPackageFolders(deletion: deletion) : [],
-            isPackageCacheInUse: packageCacheLocks().contains(where: LockAcquisition.isHeldWithoutCreatingFile),
+            isPackageCacheInUse: packageCacheLocks().contains { records.isHeld($0).isHeld },
             records: try readJobRecords(deletion: deletion, records: records)
                 + readSessionRecords(sessions, deletion: deletion, records: records),
-            stages: try StageFolders.read(paths: paths),
+            stages: try StageFolders.read(paths: paths, askLock: records.isHeld),
             sessionStages: try readSessionStages(sessions, stageDeletion: stageDeletion, records: records))
     }
 
@@ -175,7 +176,8 @@ public struct GarbageCollector: Sendable {
         let locks = LockTable(paths: paths)
         return try store.listWorkspaceIDs().map { id in
             let layout = store.layout(for: id)
-            let meta = try? store.readMeta(id)
+            let (meta, isMetaRefused) = records.read { try store.readMeta(id) }
+            let jobLock = records.isHeld(locks.workspaceLock(workspaceID: id.rawValue))
             let hasDerivedData = FileManager.default.fileExists(atPath: layout.derivedDataDirectory.path)
             let directoryPrefix = layout.directory.path + "/"
             return WorkspaceSnapshot(
@@ -185,8 +187,10 @@ public struct GarbageCollector: Sendable {
                 totalBytes: try deletion.allocatedSize(of: "workspaces/\(id)"),
                 derivedDataBytes: try hasDerivedData ? deletion.allocatedSize(of: "workspaces/\(id)/DerivedData") : nil,
                 results: try readResultsFolders(of: id, layout: layout, deletion: deletion, records: records),
-                isJobLockHeld: LockAcquisition.isHeldWithoutCreatingFile(locks.workspaceLock(workspaceID: id.rawValue)),
-                hasLiveSession: liveSessionAppPaths?.contains { $0.hasPrefix(directoryPrefix) } ?? true)
+                isJobLockHeld: jobLock.isHeld,
+                hasLiveSession: liveSessionAppPaths?.contains { $0.hasPrefix(directoryPrefix) } ?? true,
+                unopenedFileReason: isMetaRefused
+                    ? "its meta.json cannot be opened" : jobLock.isRefused ? StageFolders.unopenedLockReason : nil)
         }
     }
 
@@ -217,7 +221,7 @@ public struct GarbageCollector: Sendable {
         let jobs = JobStore(paths: paths)
         return try jobs.listJobIDs().map { id in
             let status = records.read { try jobs.readStoredStatus(id) }.value
-            let isEnded = status?.state.isTerminal == true && !LockAcquisition.isHeldWithoutCreatingFile(jobs.runnerLock(for: id))
+            let isEnded = status?.state.isTerminal == true && !records.isHeld(jobs.runnerLock(for: id)).isHeld
             return RecordSnapshot(
                 path: "jobs/\(id)", bytes: try deletion.allocatedSize(of: "jobs/\(id)"),
                 endedAt: isEnded ? status?.updatedAt : nil)
@@ -227,7 +231,7 @@ public struct GarbageCollector: Sendable {
     private func readSessionRecords(_ sessions: SessionStore, deletion: ConfinedDeletion, records: RecordReader) throws -> [RecordSnapshot] {
         try sessions.listSessionIDs().map { id in
             let status = records.read { try sessions.readStoredStatus(id) }.value
-            let isEnded = status?.state == .ended && !LockAcquisition.isHeldWithoutCreatingFile(sessions.sessionLock(for: id))
+            let isEnded = status?.state == .ended && !records.isHeld(sessions.sessionLock(for: id)).isHeld
             return RecordSnapshot(
                 path: "sessions/\(id)", bytes: try deletion.allocatedSize(of: "sessions/\(id)"),
                 endedAt: isEnded ? status?.updatedAt : nil)
@@ -244,7 +248,7 @@ public struct GarbageCollector: Sendable {
         return try folderNames.compactMap { SessionID(validating: $0) }.map { id in
             let (status, isRefused) = records.read { try sessions.readStoredStatus(id) }
             let isSessionLive =
-                isRefused || LockAcquisition.isHeldWithoutCreatingFile(sessions.sessionLock(for: id))
+                isRefused || records.isHeld(sessions.sessionLock(for: id)).isHeld
                 || (status != nil && status?.state != .ended)
             let path = MacTestPaths.sessionStageRelativePath(id: id.rawValue)
             return SessionStageSnapshot(
@@ -259,7 +263,7 @@ public struct GarbageCollector: Sendable {
         var appPaths: [String] = []
         for id in try sessions.listSessionIDs() {
             let (status, isRefused) = records.read { try sessions.readStoredStatus(id) }
-            let isKeeperRunning = { LockAcquisition.isHeldWithoutCreatingFile(sessions.sessionLock(for: id)) }
+            let isKeeperRunning = { records.isHeld(sessions.sessionLock(for: id)).isHeld }
             if isRefused && isKeeperRunning() { return nil }
             guard let status, status.state != .ended else { continue }
             let isStartingKeeper =
@@ -375,10 +379,19 @@ public struct GarbageCollector: Sendable {
     }
 }
 
-/// Reads the records that gc decides from. A missing or damaged one reads as nil. One that macOS refuses to open is
+/// Reads the records and asks the locks that gc decides from. A missing or damaged one reads as nil. One that macOS refuses to open is
 /// also remembered, because what it decides about is unknown and must be kept.
 private final class RecordReader {
     private(set) var refusals: Set<String> = []
+
+    func isHeld(_ lock: NamedLock) -> (isHeld: Bool, isRefused: Bool) {
+        var isRefused = false
+        let isHeld = LockAcquisition.isHeldWithoutCreatingFile(lock) { refusal in
+            self.refusals.insert(refusal)
+            isRefused = true
+        }
+        return (isHeld, isRefused)
+    }
 
     func read<Value>(_ read: () throws -> Value?) -> (value: Value?, isRefused: Bool) {
         do {
