@@ -92,12 +92,13 @@ The **small red square** that may flash at the bottom left of the Mac's screen i
 | Ivar `_auxiliaryStorage`, `cgsWindow`, `contentContext`, its key `layer` | Lend the window's layer tree to Core Animation's renderer and give it back | `renderer threw ...`, a blank or missing window | `cacheDisplay` draws the views, without materials |
 | `CARenderer` (public, but composing a window's own tree is not documented) | Draws windows, menus and popovers | As above | As above |
 
-### Input and elements (`Pointing.swift`, `RowMenus.swift`, `VirtualMouse.swift`, `Server.swift`)
+### Input and elements (`Pointing.swift`, `RealMouse.swift`, `RowMenus.swift`, `VirtualMouse.swift`, `Server.swift`)
 
 | Part | What it does | If it breaks | Fallback |
 |---|---|---|---|
 | Class names containing `HostingView`, starting `CellHostingView` | SwiftUI hover, and a right-click on a row that cannot be selected | No hover effect; the row's menu does not open | None |
 | `NSEvent` `trackingArea` (public), replaced | Hover events of the virtual pointer | `missing ...`; no hover | None |
+| Every pointer event of the desktop's mouse passes `-[NSApplication sendEvent:]` (public, replaced), also those AppKit makes itself; the window server sends them although the window takes no clicks | Only the virtual pointer's moves, enters, exits and cursor updates reach the app | Hover in a copy follows the Mac's real cursor | None |
 | `ToolTip`, `Popover` in window class names | Leave tooltips out of the picture; draw what lies under a popover | A tooltip in the picture; a popover without its backdrop | None |
 
 ### The accessibility audit (`AuditEngine.swift`, `AccessibilityAudit.swift`)

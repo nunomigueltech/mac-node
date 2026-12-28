@@ -25,6 +25,7 @@ enum VirtualMouse {
     static func installPointerState() {
         guard !installed else { return }
         installed = true
+        RealMouse.block()
         let meta: AnyClass = object_getClass(NSEvent.self)!
         swap(meta, "mouseLocation", { (_: AnyObject) -> NSPoint in Pointer.shared.location }
             as @convention(block) (AnyObject) -> NSPoint)
@@ -67,11 +68,13 @@ enum VirtualMouse {
     static func event(
         _ type: NSEvent.EventType, _ screen: NSPoint, _ window: NSWindow, clicks: Int = 1, pressure: Float? = nil
     ) -> NSEvent {
-        NSEvent.mouseEvent(
+        let event = NSEvent.mouseEvent(
             with: type, location: window.convertPoint(fromScreen: screen), modifierFlags: modifiers,
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
             eventNumber: eventNumber, clickCount: clicks,
             pressure: pressure ?? (type == .leftMouseUp || type == .mouseMoved ? 0 : 1))!
+        RealMouse.markAsVirtual(event)
+        return event
     }
 
     /// A wheel event in points, so that the content has moved when `scrollWheel` returns.
@@ -133,7 +136,8 @@ enum VirtualMouse {
 
     private static func views(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(views) }
 
-    private static var updated: [ObjectIdentifier: NSRect] = [:]
+    /// Held weakly: a new view at the address of one that is gone has not had its areas built.
+    private static let updated = NSMapTable<NSView, NSValue>.weakToStrongObjects()
 
     /// An area that AppKit or SwiftUI replaced is still the same place: same owner, view, rectangle and options.
     private static func key(_ area: NSTrackingArea, _ view: NSView) -> String {
@@ -145,8 +149,8 @@ enum VirtualMouse {
     /// Areas are rebuilt once, after layout, and again only when the view's frame changes.
     private static func refreshAreas(of view: NSView) {
         let frame = view.convert(view.bounds, to: nil)
-        if updated[ObjectIdentifier(view)] == frame { return }
-        updated[ObjectIdentifier(view)] = frame
+        if updated.object(forKey: view)?.rectValue == frame { return }
+        updated.setObject(NSValue(rect: frame), forKey: view)
         view.updateTrackingAreas()
     }
 
