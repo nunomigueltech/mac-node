@@ -135,7 +135,7 @@ final class CursorTests: XCTestCase {
 
         try withWindow(view) { window in
             try move(to: over, in: window)
-            try skipUnlessHeard(isHeard)
+            XCTAssertTrue(isHeard)
             XCTAssertEqual(Cursor.shapeName, "crosshair")
 
             try move(to: beside, in: window)
@@ -155,11 +155,40 @@ final class CursorTests: XCTestCase {
 
         try withWindow(view) { window in
             try move(to: NSPoint(x: 250, y: 100), in: window)
-            try skipUnlessHeard(isHeard)
+            XCTAssertTrue(isHeard)
             XCTAssertEqual(Cursor.shapeName, "crosshair")
 
             try move(to: NSPoint(x: 350, y: 100), in: window)
             XCTAssertEqual(Cursor.shapeName, "openHand")
+        }
+    }
+
+    func testHearsHoverWhileTheDesktopsCursorIsHidden() throws {
+        var isHeard = false
+
+        try withDesktopCursorHidden {
+            try withWindow(host(Color.green.onHover { if $0 { isHeard = true } })) { window in
+                try move(to: over, in: window)
+
+                XCTAssertTrue(isHeard)
+            }
+        }
+    }
+
+    func testHearsNoHoverWhileTheAppItselfHidesItsCursor() throws {
+        var entryCount = 0
+
+        try withWindow(host(Color.green.onHover { if $0 { entryCount += 1 } })) { window in
+            NSCursor.hide()
+            try move(to: over, in: window)
+            NSCursor.unhide()
+            XCTAssertEqual(entryCount, 0)
+
+            try move(to: beside, in: window)
+            // The move that brings the pointer in shows the cursor again, before the view hears of it.
+            NSCursor.setHiddenUntilMouseMoves(true)
+            try move(to: over, in: window)
+            XCTAssertEqual(entryCount, 1)
         }
     }
 
@@ -498,6 +527,20 @@ final class CursorTests: XCTestCase {
         XCTAssertFalse(Cursor.hasMethod(NSWindow.self, "_noSuchMethod", types: "B@:"))
     }
 
+    // MARK: the desktop
+
+    /// Stands in for the window server's answer that the Mac's cursor is hidden, with the harness's replacement laid
+    /// over it as at a copy's start. The real cursor is not touched.
+    private func withDesktopCursorHidden(_ body: () throws -> Void) throws {
+        let method = try XCTUnwrap(class_getClassMethod(NSCursor.self, NSSelectorFromString("_isHidden")))
+        let harness = method_getImplementation(method)
+        let hidden: @convention(block) (AnyObject) -> Bool = { _ in true }
+        method_setImplementation(method, imp_implementationWithBlock(hidden))
+        defer { method_setImplementation(method, harness) }
+        Cursor.interceptHiddenQuery()
+        try body()
+    }
+
     // MARK: capture
 
     /// The reply to a capture request, and whether it came while a dialog's loop still ran. A dialog is ended after
@@ -612,12 +655,6 @@ final class CursorTests: XCTestCase {
     }
 
     // MARK: looking
-
-    /// SwiftUI at times calls no hover handler for a pointer of the harness's, with or without the cursor work: what
-    /// cursor the handler's request gives cannot be judged then.
-    private func skipUnlessHeard(_ isHeard: Bool) throws {
-        try XCTSkipUnless(isHeard, "SwiftUI did not call the hover handler")
-    }
 
     private func standardCursor(_ name: String) -> NSCursor? {
         let selector = name == "iBeamVertical" ? "IBeamCursorForVerticalLayout" : "\(name == "iBeam" ? "IBeam" : name)Cursor"

@@ -104,7 +104,23 @@ enum Cursor {
                 onMain { isHiddenUntilMove = isHidden }
             } as @convention(block) (AnyObject, Bool) -> Void),
         ])
+        interceptHiddenQuery()
         isAvailable = isKeptFromMacOS && interceptResolution()
+    }
+
+    /// SwiftUI calls no hover handler for a pointer that comes into a view while `+[NSCursor _isHidden]` is true,
+    /// and AppKit's own answer is the window server's, for the whole Mac: typing anywhere hides the real cursor. So
+    /// the copy answers for its own cursor alone. Without the method, hover goes unheard at those times and the rest
+    /// of the cursor work is not affected.
+    static func interceptHiddenQuery() {
+        let meta: AnyClass = object_getClass(NSCursor.self)!
+        let name = "_isHidden"
+        let answer: @convention(block) (AnyObject) -> Bool = { _ in
+            Thread.isMainThread && MainActor.assumeIsolated { isHiddenByApp }
+        }
+        if !hasMethod(meta, name, types: "B@:") || !replaceAndProve(meta, name, answer) {
+            say("hover may go unheard: NSCursor.\(name) is missing, has other types or was not replaced")
+        }
     }
 
     /// Replaces what AppKit itself does with cursors, and says whether all of it is as this code knows it.
@@ -229,6 +245,8 @@ enum Cursor {
 
     // MARK: what a picture shows
 
+    private static var isHiddenByApp: Bool { hideCount > 0 || isHiddenUntilChange || isHiddenUntilMove }
+
     /// What a picture shows: nil where no cursor is known, which is before the first pointer move, with the pointer
     /// outside every window, where this macOS lacks a method and for an image that cannot be drawn; else the cursor,
     /// or no cursor at all while it is hidden.
@@ -238,7 +256,7 @@ enum Cursor {
         }
         // While a menu is open, macOS shows the arrow wherever the pointer is.
         if capturedMenu != nil { return (.arrow, "arrow") }
-        guard hideCount == 0, !isHiddenUntilChange, !isHiddenUntilMove else { return (nil, "hidden") }
+        guard !isHiddenByApp else { return (nil, "hidden") }
         let shown = appKitOverride ?? current
         guard isDrawable(shown.image.size) else { return nil }
         return (shown, name(of: shown))

@@ -85,6 +85,13 @@ The **small red square** that may flash at the bottom left of the Mac's screen i
 | `associatedImpl`, `highlightItemAtIndex:`, `openSubmenuFromHighlightedItem`, `unhighlightItemIfNeeded` | Highlight and open submenus as the harness's state says | `missing <name>` | Stand-in |
 | `NSMenuItemView` `menuItem` | Finds the highlighted row, so that a menu taller than the picture keeps it in view | The picture of a tall menu shows its first rows | First rows |
 
+### The cursor and hover (`Cursor.swift`)
+
+| Part | What it does | If it breaks | Fallback |
+|---|---|---|---|
+| `+[NSCursor _isHidden]` | SwiftUI calls no hover handler for a pointer coming into a view while it is true, and macOS answers for the whole Mac; the copy answers for its own cursor | `hover may go unheard` in the log; `onHover` is not called while any process hides the Mac's cursor | None; the rest works |
+| `NSWindow` `_setCursorForMouseLocation:`, `_shouldShowCursorRects`, `_shouldResetCursorRects`; `+[NSCursor _setOverrideCursor:type:]`, `+[NSCursor _clearOverrideCursorAndSetArrow]`; `_NSTrackingAreaAKManager` `cursorUpdate:`, `routeEnterExitEvent:` | Which cursor the app asks for under its pointer | `cursor off` in the log; pictures show no cursor | None; the rest works |
+
 ### Drawing the picture (`Renderer.swift`)
 
 | Part | What it does | If it breaks | Fallback |
