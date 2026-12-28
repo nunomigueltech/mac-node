@@ -182,6 +182,9 @@ final class CursorTests: XCTestCase {
         var entryCount = 0
         let view = host(Color.green.onHover { if $0 { entryCount += 1 } })
 
+        // A new window's areas are made from this place, so it is the copy's own before the pointer first moves.
+        XCTAssertEqual(NSEvent.mouseLocation, VirtualMouse.nowhere)
+
         try withWindow(view) { window in
             let area = try XCTUnwrap(view.trackingAreas.first)
             NSApp.postEvent(try XCTUnwrap(NSEvent.enterExitEvent(

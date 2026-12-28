@@ -50,10 +50,12 @@ enum VirtualMouse {
     /// The window server tells the app where the Mac's real pointer is, also for a hidden window: a window that opens
     /// under it gets an enter event, SwiftUI takes its own pointer to be inside and calls no hover handler for the
     /// virtual one. AppKit routes to tracking areas only what it received, never what is sent here to an area's owner,
-    /// so only events that carry the harness's mark pass.
+    /// so only events that carry the harness's mark pass. The pointer's place is replaced from the start too, not at the
+    /// first move: AppKit reads it when it makes a new window's areas.
     static func keepOutRealPointer() {
         guard !isRealPointerKeptOut else { return }
         isRealPointerKeptOut = true
+        installPointerState()
         swizzleTrackingArea()
         let name = "_routeEnterExitEvent:"
         let selector = NSSelectorFromString(name)
