@@ -9,7 +9,8 @@ enum AccessibilityAudit {
     private static let limitSeconds: TimeInterval = 60
     /// A fade can look the same twice in a row at its slow end, so a picture is at rest only after this long.
     private static let restSeconds: TimeInterval = 0.3
-    private static let restLimitSeconds: TimeInterval = 3
+    private static let restLimitSeconds: TimeInterval = 2
+    private static let contrastType = "testTypeContrast"
     /// The listener and auditer of an audit that never completed: the engine still runs, and still calls them.
     private static var abandoned: [AnyObject] = []
 
@@ -28,6 +29,8 @@ enum AccessibilityAudit {
     }
 
     static func run(types: [String], _ done: @escaping (Result<Outcome, Error>) -> Void) {
+        // Only contrast is judged from the picture.
+        guard types.contains(contrastType) else { return start(types: types, isPictureStillChanging: false, done) }
         waitForPictureToRest(until: Date(timeIntervalSinceNow: restLimitSeconds)) { isStillChanging in
             start(types: types, isPictureStillChanging: isStillChanging, done)
         }
@@ -54,7 +57,7 @@ enum AccessibilityAudit {
             let engine = try AuditEngine.load()
             guard let picture = Picture.image() else { throw makeAuditError("the app has no window to look at") }
             let asked = Asked(
-                isContrastChecked: types.contains("testTypeContrast"), windowFrames: Picture.windowFrames,
+                isContrastChecked: types.contains(contrastType), windowFrames: Picture.windowFrames,
                 isTextShown: isTextShown(), isPictureStillChanging: isPictureStillChanging)
             AuditCapture.start(with: picture, frame: Picture.canvas)
             AuditEngine.hasAskedForTarget = false
