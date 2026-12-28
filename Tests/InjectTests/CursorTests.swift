@@ -416,6 +416,28 @@ final class CursorTests: XCTestCase {
         }
     }
 
+    func testFollowsSwiftUIContentThatScrollsUnderARestingPointer() throws {
+        let blocks = ScrollView {
+            VStack(spacing: 0) {
+                Color.green.frame(height: 300).pointerStyle(.link)
+                Color.blue.frame(height: 300).pointerStyle(.zoomIn)
+                Color.gray.frame(height: 300)
+            }
+        }
+
+        try withWindow(host(blocks)) { window in
+            try move(to: over, in: window)
+            XCTAssertEqual(Cursor.shapeName, "pointingHand")
+
+            for name in ["zoomIn", "arrow"] {
+                try scroll(byY: -300, at: over, in: window)
+                updateUnderRestingPointer()
+
+                XCTAssertEqual(Cursor.shapeName, name)
+            }
+        }
+    }
+
     func testAResizedWindowLeavesNoStaleCursor() throws {
         let target = RectView(cursor: .openHand)
 
@@ -566,6 +588,12 @@ final class CursorTests: XCTestCase {
 
     private func move(to point: NSPoint, in window: NSWindow) throws {
         try VirtualMouse.move(to: window.convertPoint(toScreen: point))
+    }
+
+    private func scroll(byY deltaY: Double, at point: NSPoint, in window: NSWindow) throws {
+        let event = try VirtualMouse.scrollEvent(deltaX: 0, deltaY: deltaY, window.convertPoint(toScreen: point), window)
+        try XCTUnwrap(window.contentView?.hitTest(point)).scrollWheel(with: event)
+        settle()
     }
 
     /// As a capture does: the run loop's next turns are for what SwiftUI then asks.

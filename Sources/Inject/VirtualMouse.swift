@@ -102,7 +102,6 @@ enum VirtualMouse {
     // MARK: tracking areas
 
     private static var inside: [(NSTrackingArea, NSView, String)] = []
-    private static var windowNumberUnderPointer: Int?
     static var areaKey: UInt8 = 0
     static var trackingSwizzled = false
 
@@ -164,34 +163,27 @@ enum VirtualMouse {
     /// What the window server does for one step of the pointer.
     static func deliverMove(at screen: NSPoint) {
         Cursor.pointerMoved()
-        deliver(at: screen, isMove: true)
+        deliver(at: screen)
     }
 
-    /// What changed under a pointer that rests, after a scroll, a new size or a closed window: the exits, the cursor
-    /// and the enters that a real mouse then gets, and no move while the same window lies under it. SwiftUI asks for
-    /// some of its cursors on the run loop's next turns, which the caller gives it.
+    /// What changed under a pointer that rests, after a scroll, a new size or a closed window. SwiftUI looks again only
+    /// once the pointer is elsewhere than it was, so it moves a point aside and back. SwiftUI asks for some of its
+    /// cursors on the run loop's next turns, which the caller gives it.
     static func updateUnderRestingPointer() {
         // While a menu is open, no window under it hears of the pointer.
         guard hasMoved, capturedMenu == nil else { return }
-        if topWindow(at: location)?.windowNumber == windowNumberUnderPointer {
-            deliver(at: location, isMove: false)
-        } else {
-            // SwiftUI looks again in a window that came under the pointer only once the pointer is elsewhere than it
-            // was: a point aside and back.
-            let rest = location
-            for place in [NSPoint(x: rest.x + 1, y: rest.y), rest] {
-                location = place
-                deliver(at: place, isMove: true)
-            }
+        let rest = location
+        for place in [NSPoint(x: rest.x + 1, y: rest.y), rest] {
+            location = place
+            deliver(at: place)
         }
     }
 
     /// Exits from the tracking areas the pointer is no longer in, the move event, the cursor that belongs there, then
     /// enter, cursor update and move, by geometry.
-    private static func deliver(at screen: NSPoint, isMove: Bool) {
+    private static func deliver(at screen: NSPoint) {
         swizzleTrackingArea()
         let top = topWindow(at: screen)
-        windowNumberUnderPointer = top?.windowNumber
         var now: [(NSTrackingArea, NSView, String)] = []
         if let window = top, let root = window.contentView?.superview ?? window.contentView {
             let point = window.convertPoint(fromScreen: screen)
@@ -215,10 +207,9 @@ enum VirtualMouse {
                 send("mouseExited:", to: area, enterExit(.mouseExited, screen, window, area))
             }
         }
-        if isMove, let window = top { NSApp.sendEvent(event(.mouseMoved, screen, window)) }
+        if let window = top { NSApp.sendEvent(event(.mouseMoved, screen, window)) }
         Cursor.applyWindowAnswer(in: top, at: screen)
         // Before the areas' own handlers, so that SwiftUI's default does not undo what a view inside it asks for.
-        // Also for a resting pointer: SwiftUI learns in no other way that other content is under it.
         if let window = top { tellHostingView(of: window, at: screen) }
         if let window = top {
             for (area, _, this) in now {
@@ -230,7 +221,7 @@ enum VirtualMouse {
                 if entered && area.options.contains(.cursorUpdate) {
                     send("cursorUpdate:", to: area, enterExit(.cursorUpdate, screen, window, area))
                 }
-                if isMove && area.options.contains(.mouseMoved) {
+                if area.options.contains(.mouseMoved) {
                     send("mouseMoved:", to: area, event(.mouseMoved, screen, window))
                 }
             }
