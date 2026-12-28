@@ -66,6 +66,7 @@ echo "$HOST make dist" >> "$EVENTS"
 mkdir -p dist && git rev-parse HEAD > dist/VERSION
 `,
   sudo: `
+if [ "$1" = -p ]; then echo "$HOST: $2" >> "$WORLD/prompts"; shift 2; elif [ "$1" != -n ]; then echo "$HOST: no prompt" >> "$WORLD/prompts"; fi
 if [ "$1 $2" = "sh -c" ]; then shift; exec /bin/sh "$@"; fi
 if [ "$1" = -n ]; then
   # mac-test must be started in a session of its own, without stdin and without the descriptors of the terminal.
@@ -107,6 +108,7 @@ interface World {
   configFile: string;
   run: (args?: string[], options?: { answer?: string; env?: Record<string, string>; script?: string }) => ReturnType<typeof runScript>;
   events: () => string[];
+  sudoPrompts: () => string[];
   installed: (machine: "vm" | "mac") => string;
   removeVersionFiles: () => void;
   record: () => string;
@@ -171,6 +173,7 @@ function createWorld({ changedPath = "Sources/a.swift", vmClone = "mac-node", ma
     configFile,
     run: (args = [], { answer = "y", env: extra = {}, script = updateScript } = {}) => runScript(script, args, `${answer}\n`, { ...env, ...extra }),
     events: () => (fs.existsSync(eventsFile) ? fs.readFileSync(eventsFile, "utf8").trim().split("\n") : []),
+    sudoPrompts: () => fs.readFileSync(path.join(folder, "prompts"), "utf8").trim().split("\n"),
     installed: (machine) => (fs.existsSync(versionFiles[machine]) ? fs.readFileSync(versionFiles[machine], "utf8").trim() : ""),
     removeVersionFiles: () => Object.values(versionFiles).forEach((file) => fs.rmSync(file)),
     head: (machine) => git(clones[machine], "rev-parse", "HEAD"),
@@ -203,6 +206,18 @@ describe("update-mac-node.sh", () => {
     assert.equal(world.record(), "");
   });
 
+  it("names the machine and the account in every password prompt", () => {
+    const world = createWorld();
+    const { output } = world.run();
+    world.run(["--rollback"]);
+    const vm = "vm: VM password for %p";
+    const mac = "mac: Mac: sudo password for %p: ";
+    assert.deepEqual(world.sudoPrompts(), [vm, mac, vm, vm, vm, vm, vm, mac, vm, vm]);
+    const hint = "a password asked now is that account's login password, or your SSH key's passphrase";
+    assert.ok(output.includes(`connecting to the VM (owner@vm.test); ${hint}`), output);
+    assert.ok(output.includes(`connecting to the Mac (admin@mac.test); ${hint}`), output);
+  });
+
   it("reads values past what a login shell prints, and strips control characters of mac-test", () => {
     const world = createWorld();
     const { exitCode, output } = world.run([], { env: { NOISE: "1" } });
@@ -221,13 +236,13 @@ describe("update-mac-node.sh", () => {
 
   it("starts mac-test without a terminal, and Ctrl-C ends it", () => {
     const script = fs.readFileSync(updateScript, "utf8");
-    assert.match(script, /sudo sh -c "setsid --wait/);
+    assert.match(script, /sudo -p "\$vm_sudo_prompt" sh -c "setsid --wait/);
     assert.match(script, /sudo -n -u "\$agent" -H "\$mac_test" "\$@" < \/dev\/null 2>&1 3>&- 4>&-/);
     assert.equal(script.match(/\$mac_test|mac-test (drain|doctor)/g)?.filter((use) => use === "$mac_test").length, 2);
     assert.match(fs.readFileSync(path.join(installFolder, "vm.sh"), "utf8"), /setsid --wait \/usr\/bin\/sudo -n -u "\$agent_user" -H "\$@" 2>&1 3>&- 4>&-/);
 
     const folder = makeTemporaryFolder();
-    writeExecutable(path.join(folder, "sudo"), `if [ "$1" = sh ]; then shift; exec /bin/sh "$@"; fi\nsleep 30 & echo $! > '${folder}/pid'; wait\n`);
+    writeExecutable(path.join(folder, "sudo"), `if [ "$1" = -p ]; then shift 2; fi\nif [ "$1" = sh ]; then shift; exec /bin/sh "$@"; fi\nsleep 30 & echo $! > '${folder}/pid'; wait\n`);
     const definition = script.slice(script.indexOf("\nas_agent() {"), script.indexOf("\nAS_AGENT\n"));
     // Ctrl-C reaches the process group of the terminal, which the session of mac-test is not part of.
     const interrupt = `${definition}\n(sleep 1; kill -s INT 0) &\nas_agent drain`;
