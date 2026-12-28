@@ -129,8 +129,9 @@ export async function startSession(node: MacNode, request: StartSessionRequest):
   requireJobId(request.appJobId);
   const deadlineMs = node.now() + startBudgetMs;
   const started = await startOnce(node, request);
+  let session: SessionStateResult | undefined;
   try {
-    const session = await waitUntilActiveOrEnded(node, started.session_id, deadlineMs);
+    session = await waitUntilActiveOrEnded(node, started.session_id, deadlineMs);
     if (session.state !== "active") {
       return describeStart(session);
     }
@@ -138,11 +139,13 @@ export async function startSession(node: MacNode, request: StartSessionRequest):
     return { ...describeStart(session), screenshot: screenshot.screenshot };
   } catch (error) {
     if (!(error instanceof MacNodeError)) throw error;
+    const message = `${error.message}. Session ${started.session_id} was started and may be running: call screenshot with it shortly, or ui_session_end to release it. ${idleReleaseAdvice}`;
     return {
       session_id: started.session_id,
       state: "starting",
       target: started.target,
-      message: `${error.message}. Session ${started.session_id} was started and may be running: call screenshot with it shortly, or ui_session_end to release it. ${idleReleaseAdvice}`,
+      // The note is told once: a first screenshot that fails must not lose it.
+      message: session === undefined ? message : appendSessionNote(message, session),
     };
   }
 }
@@ -199,7 +202,8 @@ function describeStart(session: SessionStateResult): StartedSession {
 function describeStartMessage(session: SessionStateResult): string {
   switch (session.state) {
     case "starting":
-      return `${session.message}. Call screenshot shortly to see the app.`;
+      // mac_wait carries the session's note, which a screenshot does not.
+      return `${session.message}. To see the app, call mac_wait with this session_id until the result has no next; then call screenshot.`;
     case "waiting":
       return `Session ${session.session_id} is waiting in line: ${session.message} To stay in line, call mac_wait with this session_id, and again while the result has next; then call screenshot. A session loses its place 120 s after the last poll.`;
     default:

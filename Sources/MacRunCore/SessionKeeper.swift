@@ -171,11 +171,15 @@ struct SessionKeeper {
     }
 
     private func startLiveCopy(of session: RunningSession) throws {
-        session.status.note = try liveCopies.prove(
+        let proofs = try liveCopies.prove(
             session.status.app, files: store.files(for: session.id), fixture: session.request.fixture,
-            log: { log($0, session) }
-        ).note
+            log: { log($0, session) })
+        session.drawsMenuStandIns = proofs.drawsMenuStandIns
+        session.status.note = proofs.note
+        // A start that answers before the app is up carries the note too.
+        try record(session, state: .starting, message: "Launching \(session.status.app.bundleID)")
         try launchLiveCopy(of: session, extraArguments: [], isFirstStart: true)
+        attempt("record the macOS of the proofs", session) { try liveCopies.recordPassedRelease() }
     }
 
     /// Starts a copy of the proven app and records what it opened. Returns whether it has the data of the copy
@@ -192,6 +196,7 @@ struct SessionKeeper {
             arguments: CopyLaunch.arguments(
                 fixture: isInKeptStore ? nil : session.request.fixture, keptStore: keptStore, extra: extraArguments),
             emptiesPreferences: isFirstStart, log: { log($0, session) },
+            drawsMenuStandIns: session.drawsMenuStandIns,
             isAbandoned: { !isFirstStart && isEndAsked(of: session) })
         let data: LiveData = !copy.openDatabases.isEmpty && copy.openDatabases == session.openDatabases ? .kept : .new
         session.liveCopy = copy
@@ -480,6 +485,8 @@ private final class RunningSession {
     var simulator: PooledSimulator?
     var xcTestDriver: XCTestDriverRun?
     var liveCopy: (any LiveCopyProcess)?
+    /// What the proofs of a live app covered.
+    var drawsMenuStandIns = false
     /// Of the last start of a live app that succeeded.
     var openDatabases: [String] = []
     var answeredRequestID: String?

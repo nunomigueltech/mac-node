@@ -1,5 +1,6 @@
 import AppKit
 import ObjectiveC
+import XCDriverCore
 
 // The system's own menu for the picture: AppKit presents the captured menu with its tracking session made inert and
 // its windows never ordered in, Core Animation's renderer draws them, and the menu is cancelled again. Nothing stays
@@ -21,22 +22,9 @@ enum MenuPlacement {
 /// What `interceptAllPopUps` replaced, to put AppKit's own methods back while a menu is presented.
 nonisolated(unsafe) var replacedPopUps: [(method: Method, original: IMP, ours: IMP)] = []
 
-let relativeToRectSelector = "_popUpMenuRelativeToRect:inView:width:flags:selectedItemIndexProvider:"
-
 @MainActor
 enum RealMenu {
-    private static let popupClass = "NSPopupMenuWindow"
     private static let glassClassSuffix = "_NSGlassEffectWindow"
-
-    /// The tracking session's methods that would start an event loop, event monitors or take the key focus, by class.
-    private static let trackingMethods = [
-        "NSMenuTrackingSession": [
-            "startRunningMenuEventLoop:", "startMonitoringEvents:", "startGestureRecognizersAndEventMonitors:",
-            "_setupMenuTracking", "sendBeginTrackingNotifications", "sendEndTrackingNotifications",
-            "_startGestureRecognizers:",
-        ],
-        "NSContextMenuTrackingSession": ["startMonitoringEvents:"],
-    ]
 
     /// The private parts that this macOS lacks; nil until `install` ran, which it does not in a copy that draws
     /// stand-ins.
@@ -47,7 +35,7 @@ enum RealMenu {
 
     static func install() {
         var missing: [String] = []
-        for (name, selectors) in trackingMethods {
+        for (name, selectors) in MenuParts.trackingMethods {
             for selector in selectors {
                 // The argument, where there is one, is ignored: the block takes the receiver only.
                 let block: @convention(block) (AnyObject) -> Void = { _ in }
@@ -56,29 +44,44 @@ enum RealMenu {
                 }
             }
         }
+        missing += findOverrides().map { "NSMenuTrackingSession.\($0)" }
         // AppKit reaches the window server by the public ordering methods, which `mayShow` refuses, and by this one.
-        let order = NSSelectorFromString("_reallyDoOrderWindow:")
-        if let method = class_getInstanceMethod(NSWindow.self, order) {
+        let isWrapped = wrapReached(NSWindow.self, MenuParts.orderWindow) { imp, selector in
             typealias Fn = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
-            let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
-            let block: @convention(block) (AnyObject, AnyObject?) -> Void = { window, options in
-                if !MainActor.assumeIsolated({ keep(window) }) { original(window, order, options) }
-            }
-            method_setImplementation(method, imp_implementationWithBlock(block))
-        } else {
-            missing.append("NSWindow._reallyDoOrderWindow:")
+            let original = unsafeBitCast(imp, to: Fn.self)
+            return { window, options in
+                if !MainActor.assumeIsolated({ keep(window) }) { original(window, selector, options) }
+            } as @convention(block) (AnyObject, AnyObject?) -> Void
         }
+        if !isWrapped { missing.append("NSWindow.\(MenuParts.orderWindow)") }
         #if DEBUG
-            if environment["MACNODE_DEV_MENU_FAULT"] == "missing" { missing.append("NSMenuTrackingSession.madeUpPart:") }
+            if environment["MACNODE_DEV_MENU_FAULT"] == "missing" { missing.append("NSMenuTrackingSession.startMonitoringEvents:") }
         #endif
         missingParts = missing
         if !missing.isEmpty { say("menus are drawn by the harness, missing \(missing)") }
     }
 
+    /// The inert methods that a subclass of the tracking session implements again, so that its menus would still run
+    /// them.
+    private static func findOverrides() -> [String] {
+        guard let session = NSClassFromString("NSMenuTrackingSession") else { return [] }
+        let inert = Set(MenuParts.trackingMethods["NSMenuTrackingSession"] ?? [])
+        var overrides: [String] = []
+        for cls in listClasses(inheritingFrom: session) where cls != session {
+            var count: UInt32 = 0
+            guard let list = class_copyMethodList(cls, &count) else { continue }
+            defer { free(list) }
+            let replaced = MenuParts.trackingMethods[NSStringFromClass(cls)] ?? []
+            overrides += (0..<Int(count)).map { NSStringFromSelector(method_getName(list[$0])) }
+                .filter { inert.contains($0) && !replaced.contains($0) }
+        }
+        return overrides
+    }
+
     /// Whether this is a menu's window, which is never ordered in, and is remembered while a menu is presented.
     static func keep(_ window: AnyObject) -> Bool {
         let name = NSStringFromClass(Swift.type(of: window))
-        guard name == popupClass || name.hasSuffix(glassClassSuffix), let window = window as? NSWindow else {
+        guard name == MenuParts.windowClass || name.hasSuffix(glassClassSuffix), let window = window as? NSWindow else {
             return false
         }
         if isPresenting, !askedWindows.contains(window) { askedWindows.append(window) }
@@ -89,7 +92,7 @@ enum RealMenu {
     /// menu again. Returns nil when that went well, else why the menus are not drawn by AppKit.
     static func present(
         _ chain: [NSMenu], path: [Int], placement: MenuPlacement, pointer: NSPoint, appearance: NSAppearance,
-        draw: @escaping (_ windows: [NSWindow], _ popups: [NSWindow]) -> Void
+        draw: @escaping (_ windows: [NSWindow], _ popups: [NSWindow], _ highlightedRow: NSRect?) -> Void
     ) -> String? {
         guard let missingParts else { return "the check of the menus failed on this macOS" }
         guard missingParts.isEmpty else { return "missing \(missingParts.joined(separator: ", "))" }
@@ -108,20 +111,24 @@ enum RealMenu {
         let exception = caught {
             open(root, placement, pointer: pointer)
             var popups = askedPopups()
+            var highlighted: (item: NSMenuItem, level: Int)?
             for (level, menu) in chain.enumerated() {
-                guard popups.count == level + 1, let impl = Call.object(popups[level], "associatedImpl") else {
+                guard popups.count == level + 1, let impl = Call.object(popups[level], MenuParts.implementation) else {
                     problem = "no window for menu level \(level): \(popups.count) popup windows"
                     return
                 }
                 let index = path.indices.contains(level) && menu.items.indices.contains(path[level]) ? path[level] : nil
-                if let index { problem = highlight(index, impl) }
+                if let index {
+                    problem = highlight(index, impl)
+                    highlighted = (menu.items[index], level)
+                }
                 guard problem == nil else { return }
                 guard level + 1 < chain.count else {
                     // AppKit highlights the first item of a submenu that it opens.
-                    if index == nil, level > 0 { problem = send("unhighlightItemIfNeeded", impl) }
+                    if index == nil, level > 0 { problem = send(MenuParts.unhighlightItem, impl) }
                     break
                 }
-                problem = send("openSubmenuFromHighlightedItem", impl)
+                problem = send(MenuParts.openSubmenu, impl)
                 guard problem == nil else { return }
                 popups = askedPopups()
             }
@@ -135,7 +142,7 @@ enum RealMenu {
             let glasses = askedWindows.filter { !popups.contains($0) }
             draw(popups.flatMap { popup in
                 glasses.filter { abs($0.frame.midX - popup.frame.midX) < 2 && abs($0.frame.midY - popup.frame.midY) < 2 } + [popup]
-            }, popups)
+            }, popups, highlighted.flatMap { findRow(of: $0.item, in: popups[$0.level]) })
         }
         let closingException = caught { root.cancelTrackingWithoutAnimation() }
         isPresenting = false
@@ -147,7 +154,7 @@ enum RealMenu {
     }
 
     private static func askedPopups() -> [NSWindow] {
-        askedWindows.filter { NSStringFromClass(Swift.type(of: $0)) == popupClass }
+        askedWindows.filter { NSStringFromClass(Swift.type(of: $0)) == MenuParts.windowClass }
     }
 
     /// Asks AppKit for the menu as the app did. A view that left its window since then is no longer asked.
@@ -157,7 +164,7 @@ enum RealMenu {
             menu.popUp(positioning: item, at: location, in: view)
         case .relativeToRect(let rect, let view, let width, let flags, let provider) where view.window != nil:
             typealias Fn = @convention(c) (AnyObject, Selector, NSRect, NSView, CGFloat, UInt, AnyObject?) -> Void
-            let selector = NSSelectorFromString(relativeToRectSelector)
+            let selector = NSSelectorFromString(MenuParts.relativeToRect)
             unsafeBitCast(menu.method(for: selector), to: Fn.self)(menu, selector, rect, view, width, flags, provider)
         case .popUpButton(let cell, let frame, let view) where view.window != nil:
             // A pop-up button's menu lies with its selected item over the button, a pull-down button's below it.
@@ -172,8 +179,8 @@ enum RealMenu {
     }
 
     private static func highlight(_ index: Int, _ impl: NSObject) -> String? {
-        let selector = NSSelectorFromString("highlightItemAtIndex:")
-        guard impl.responds(to: selector) else { return "missing highlightItemAtIndex:" }
+        let selector = NSSelectorFromString(MenuParts.highlightItem)
+        guard impl.responds(to: selector) else { return "missing \(MenuParts.highlightItem)" }
         typealias Fn = @convention(c) (AnyObject, Selector, Int) -> Void
         unsafeBitCast(impl.method(for: selector), to: Fn.self)(impl, selector, index)
         return nil
@@ -187,11 +194,37 @@ enum RealMenu {
         return nil
     }
 
+    /// Where on the screen the row of an item lies, in the window of its menu.
+    private static func findRow(of item: NSMenuItem, in popup: NSWindow) -> NSRect? {
+        var views = [popup.contentView].compactMap { $0 }
+        while let view = views.popLast() {
+            if view.responds(to: NSSelectorFromString("menuItem")), Call.object(view, "menuItem") === item {
+                return popup.convertToScreen(view.convert(view.bounds, to: nil))
+            }
+            views += view.subviews
+        }
+        return nil
+    }
+
     // MARK: the proof
 
-    /// Why the menus of this macOS cannot be drawn, or nil when a test menu with a submenu is drawn with none of its
-    /// windows on screen.
-    static func findProofProblem(over window: NSWindow) -> String? {
+    /// The menu proof; ends the process with what it found. Without the app's window it proves nothing and says so.
+    static func prove(over window: NSWindow?) -> Never {
+        if let window {
+            say("PROVE menu presenting")
+            let problem = findProofProblem(over: window)
+            say(problem.map { "PROVE menu failed: \($0)" } ?? "PROVE menu passed")
+            proofFinished = true
+            _exit(problem == nil ? 0 : 93)
+        }
+        say("PROVE menu skipped: the app had no window")
+        proofFinished = true
+        _exit(93)
+    }
+
+    /// Why the menus of this macOS cannot be drawn, or nil when a test menu with a submenu is drawn, in each way of
+    /// placing it, with none of its windows on screen.
+    private static func findProofProblem(over window: NSWindow) -> String? {
         #if DEBUG
             if environment["MACNODE_DEV_MENU_FAULT"] == "hang" { while true { sleep(1) } }
         #endif
@@ -206,21 +239,32 @@ enum RealMenu {
         submenu.addItem(withTitle: "Inside", action: nil, keyEquivalent: "")
         opener.submenu = submenu
 
+        guard let view = window.contentView else { return "the app's window has no view" }
+        let spot = NSRect(x: view.bounds.midX, y: view.bounds.midY, width: 80, height: 20)
+        let placements: [MenuPlacement] = [
+            .atPointer,
+            .positioningItem(nil, at: spot.origin, in: view),
+            .relativeToRect(spot, in: view, width: spot.width, flags: 0, selectedIndexProvider: nil),
+        ]
         let onScreenBefore = countOwnWindowsOnScreen()
-        var drawnCount = 0
-        var didShowWindow = false
-        let problem = present(
-            [menu, submenu], path: [menu.index(of: opener), 0], placement: .atPointer,
-            pointer: NSPoint(x: window.frame.midX, y: window.frame.midY), appearance: NSApp.effectiveAppearance
-        ) { _, popups in
-            didShowWindow = countOwnWindowsOnScreen() > onScreenBefore
-            drawnCount = popups.count { Renderer.picture(of: $0, scale: 2).map(isDrawn) == true }
+        for placement in placements {
+            var drawnCount = 0
+            var didShowWindow = false
+            let problem = present(
+                [menu, submenu], path: [menu.index(of: opener), 0], placement: placement,
+                pointer: NSPoint(x: window.frame.midX, y: window.frame.midY), appearance: NSApp.effectiveAppearance
+            ) { _, popups, _ in
+                didShowWindow = countOwnWindowsOnScreen() > onScreenBefore
+                drawnCount = popups.count { Renderer.picture(of: $0, scale: 2).map(isDrawn) == true }
+            }
+            if let problem { return problem }
+            if didShowWindow || countOwnWindowsOnScreen() > onScreenBefore {
+                return "a window of the test menu came on screen"
+            }
+            if drawnCount != 2 { return "\(drawnCount) of 2 test menu windows were rendered" }
         }
-        if let problem { return problem }
-        if didShowWindow || countOwnWindowsOnScreen() > onScreenBefore { return "a window of the test menu came on screen" }
-        return drawnCount == 2 ? nil : "\(drawnCount) of 2 test menu windows were rendered"
+        return nil
     }
-
     private static func countOwnWindowsOnScreen() -> Int {
         let all = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
         return all.count { ($0[kCGWindowOwnerPID as String] as? pid_t) == getpid() }

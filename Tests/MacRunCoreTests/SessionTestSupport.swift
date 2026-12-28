@@ -594,6 +594,11 @@ final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
 
     /// What the proofs find.
     var proofOutcome = ProofOutcome()
+    var recordedPasses = 0
+
+    func recordPassedRelease() throws {
+        recordedPasses += 1
+    }
 
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> ProofOutcome {
         proofOutcome
@@ -601,7 +606,7 @@ final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
 
     func launch(
         _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void,
-        isAbandoned: () -> Bool
+        drawsMenuStandIns: Bool, isAbandoned: () -> Bool
     ) throws -> any LiveCopyProcess {
         launches.append(Launch(arguments: arguments, emptiesPreferences: emptiesPreferences))
         let number = launches.count

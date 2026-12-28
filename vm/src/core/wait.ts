@@ -55,9 +55,10 @@ function describeSession(session: SessionStateResult): WaitItem {
     kind: "session",
     done: isActive || session.state === "ended",
     state: session.state,
-    message: isActive
-      ? appendSessionNote("The session is active: call screenshot with it now. It ends if it gets no call.", session)
-      : session.message,
+    message: appendSessionNote(
+      isActive ? "The session is active: call screenshot with it now. It ends if it gets no call." : session.message,
+      session,
+    ),
     target: session.target,
     ends_at: session.ends_at,
     end_reason: session.end_reason,

@@ -82,11 +82,15 @@ enum Picture {
         return RealMenu.present(
             openMenuChain(), path: highlightedMenuPath, placement: openMenuPlacement, pointer: pointer,
             appearance: menuAppearance
-        ) { windows, popups in
+        ) { windows, popups, highlightedRow in
             let box = popups.dropFirst().reduce(popups.first?.frame ?? .zero) { $0.union($1.frame) }
             let dx = max(canvas.minX, min(box.minX, canvas.maxX - box.width)) - box.minX
-            // A menu taller than the picture shows its first rows.
-            let dy = min(canvas.maxY - box.height, max(box.minY, canvas.minY)) - box.minY
+            // A menu taller than the picture shows its first rows, or as far down as it takes to show the highlighted one.
+            var dy = min(canvas.maxY - box.height, max(box.minY, canvas.minY)) - box.minY
+            if let row = highlightedRow {
+                dy += max(0, canvas.minY - (row.minY + dy))
+                dy -= max(0, row.maxY + dy - canvas.maxY)
+            }
             for window in windows {
                 let frame = window.frame.offsetBy(dx: dx - canvas.minX, dy: dy - canvas.minY)
                 // Glass shows what lies behind it: the picture so far.
@@ -157,7 +161,8 @@ enum Picture {
     }
 
     private static func makeRows(of menu: NSMenu, isOutermost: Bool) -> [MenuRow] {
-        let shown = MenuSeparators.tidy(menu.items.filter { !$0.isHidden }, isSeparator: \.isSeparatorItem)
+        let shown = MenuSeparators.tidy(
+            menu.items.filter { !$0.isHidden && !$0.isFoldedAway }, isSeparator: \.isSeparatorItem)
         let rows = shown.map { $0.isSeparatorItem ? MenuRow.separator : .item($0) }
         return (isOutermost ? [.harnessNote] : []) + rows
     }

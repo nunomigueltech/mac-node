@@ -62,7 +62,12 @@ struct ProofRecords {
         (try? String(contentsOf: menuProofFile, encoding: .utf8)).map { $0.isEmpty ? .passed : .failed($0) }
     }
 
+    /// Only `.passed` draws real menus: without a record, or with one that cannot be read, they are stand-ins.
+    var drawsMenuStandIns: Bool { menuProof != .passed }
+
+    /// A failure never replaces a pass of the same harness and macOS build.
     func recordMenuProof(problem: String?) throws {
+        if problem != nil, menuProof == .passed { return }
         try write(problem ?? "", to: menuProofFile)
     }
 
@@ -83,22 +88,35 @@ struct ProofRecords {
         releaseBeforeChange.map { " macOS changed from \($0) to \(macOS) since the proofs last passed." } ?? ""
     }
 
-    /// For proofs after which copies may start: records a full pass, and says what the client has to hear. A macOS
-    /// change is told once; failed menus at every start.
-    func conclude() throws -> ProofOutcome {
-        if case .failed(let problem) = menuProof {
-            let note = "Menus in hidden copies are drawn stand-ins: the check of the private macOS parts that real "
-                + "menus need failed on macOS \(macOS) (\(problem)). Tell the owner. See \(Self.partsDocument)."
-            return ProofOutcome(note: note + changeSinceLastPass, drawsMenuStandIns: true)
+    /// What the client has to hear after proofs that let copies start: a macOS change once, menus that are
+    /// stand-ins at every start. `unfinished` says why the menu proof of this start found nothing out.
+    func conclude(unfinished: String? = nil) -> ProofOutcome {
+        let problem: String
+        switch menuProof {
+        case .passed:
+            return ProofOutcome(
+                note: releaseBeforeChange.map {
+                    "macOS changed from \($0) to \(macOS). The checks of the hidden copy passed. A small red square "
+                        + "may have flashed at the bottom left of the Mac's screen; that is expected. Look at one "
+                        + "picture of an open menu."
+                })
+        case .failed(let failure):
+            problem = "the check of the private macOS parts that real menus need failed on macOS \(macOS) "
+                + "(\(failure)). Tell the owner."
+        case nil:
+            problem = "the check of real menus did not finish on macOS \(macOS) "
+                + "(\(unfinished ?? "no result was recorded")). The next start tries again; tell the owner if this "
+                + "keeps happening."
         }
-        let previous = releaseBeforeChange
+        let note = "Menus in hidden copies are drawn stand-ins: \(problem) See \(Self.partsDocument)."
+        return ProofOutcome(note: note + changeSinceLastPass, drawsMenuStandIns: true)
+    }
+
+    /// Called once a copy or a job got as far as handing its note on, so that a macOS change is not forgotten by a
+    /// start that fails.
+    func recordPassedRelease() throws {
+        guard menuProof == .passed else { return }
         try write(macOS.description, to: Self.lastPassedFile(in: directory))
-        return ProofOutcome(
-            note: previous.map {
-                "macOS changed from \($0) to \(macOS). The checks of the hidden copy passed. A small red square may "
-                    + "have flashed at the bottom left of the Mac's screen; that is expected. Look at one picture of "
-                    + "an open menu."
-            })
     }
 
     private func write(_ text: String, to file: URL) throws {

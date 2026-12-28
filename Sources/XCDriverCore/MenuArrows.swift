@@ -5,8 +5,16 @@ public enum MenuArrows {
     public static let noItem = -1
 
     /// Whether the highlight can rest on an item. A section's header is only a title.
-    public static func canHighlight(isEnabled: Bool, isHidden: Bool, isSeparator: Bool, isSectionHeader: Bool) -> Bool {
-        isEnabled && !isHidden && !isSeparator && !isSectionHeader
+    public static func canHighlight(
+        isEnabled: Bool, isHidden: Bool, isSeparator: Bool, isSectionHeader: Bool, isFoldedAway: Bool
+    ) -> Bool {
+        isEnabled && !isHidden && !isSeparator && !isSectionHeader && !isFoldedAway
+    }
+
+    /// Whether AppKit folds an alternate item into the one above it: their key equivalent is the same, their
+    /// modifier keys differ.
+    public static func foldsAway(key: String, modifiers: UInt, above: String, modifiers aboveModifiers: UInt) -> Bool {
+        key == above && modifiers != aboveModifiers
     }
 
     /// `path` is the highlighted item's index, after those of the items whose submenus lead to it; empty while

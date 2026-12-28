@@ -823,20 +823,23 @@ enum DoctorEvaluation {
     static func evaluateMacOSProofs(
         current: String, lastPassed: String?, menuProof: ProofRecords.MenuProof?
     ) -> [DoctorProblem] {
-        var problems: [DoctorProblem] = []
-        if let lastPassed, lastPassed != current {
-            problems.append(
-                .warn(
-                    "macOS is \(current), and the checks of hidden copies last passed on \(lastPassed)",
-                    fix: "Start a live session, which runs them again."))
-        }
+        let changed = lastPassed.flatMap { $0 == current ? nil : $0 }
+        // A failed check is stored for this harness and macOS build, so no later start of them runs it again.
         if case .failed(let problem) = menuProof {
-            problems.append(
+            let since = changed.map { "; the checks last passed on \($0)" } ?? ""
+            return [
                 .warn(
-                    "menus in hidden copies are drawn stand-ins on macOS \(current): \(problem)",
-                    fix: "See \(ProofRecords.partsDocument)."))
+                    "menus in hidden copies are drawn stand-ins on macOS \(current): \(problem)\(since)",
+                    fix: "See \(ProofRecords.partsDocument)."),
+            ]
         }
-        return problems
+        return changed.map {
+            [
+                .warn(
+                    "macOS is \(current), and the checks of hidden copies last passed on \($0)",
+                    fix: "Start a live session, which runs them again."),
+            ]
+        } ?? []
     }
 
     static func evaluateDrain(isDraining: Bool) -> [DoctorProblem] {

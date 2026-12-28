@@ -40,7 +40,7 @@ mac-node lets agents on a Linux VM build, test and drive native macOS and iOS ap
 
 ## Private macOS parts
 
-Live sessions use undocumented parts of macOS that any update can change. When hidden copies, menus or pictures fail, first compare the Mac's macOS version with the last one that passed (`mac-test doctor`). If it changed, read [`docs/private-macos-parts.md`](docs/private-macos-parts.md) before you debug anything else. Never weaken a safety check to make a new version pass. When you use a new private part, add a row there.
+Live sessions and `hidden-ui` tests use undocumented parts of macOS that any update can change. When hidden copies, menus, pictures, drags, panels or audits fail and no change in mac-node explains it, compare the Mac's macOS version (`mac-test doctor`) with the one at the top of [`docs/private-macos-parts.md`](docs/private-macos-parts.md), and read that document before you debug anything else. Do not rely on `doctor` reporting a change: one good start records the new version, and drags, hover, panels and the audit have no proof. Never weaken a safety check to make a new version pass. When you use a new private part, add a row there.
 
 ## macOS privacy rules that shape the design
 

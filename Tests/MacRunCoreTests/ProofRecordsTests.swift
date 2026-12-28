@@ -19,7 +19,9 @@ import Testing
 
     private func pass(_ macOS: MacOSRelease) throws -> ProofOutcome {
         try records(macOS).recordMenuProof(problem: nil)
-        return try records(macOS).conclude()
+        let outcome = try records(macOS).conclude()
+        try records(macOS).recordPassedRelease()
+        return outcome
     }
 
     @Test func markersAreForOneHarnessBuildAndOneMacOSBuild() throws {
@@ -56,12 +58,38 @@ import Testing
 
         for _ in 1...2 {
             let outcome = try records(new).conclude()
+            try records(new).recordPassedRelease()
             #expect(outcome.drawsMenuStandIns)
             #expect(outcome.note?.contains("(missing NSMenuTrackingSession.startMonitoringEvents:). Tell the owner.") == true)
             #expect(outcome.note?.contains("docs/private-macos-parts.md") == true)
             #expect(outcome.note?.contains("macOS changed from 27.2.1") == true)
         }
         #expect(ProofRecords.findLastPassedRelease(in: directory) == "27.2.1 (26B131)")
+    }
+
+    @Test func aMacOSChangeIsToldUntilAStartHandedItOn() throws {
+        _ = try pass(old)
+        try records(new).recordMenuProof(problem: nil)
+
+        #expect(try records(new).conclude().note != nil)
+        #expect(try records(new).conclude().note != nil)
+    }
+
+    @Test func withoutAReadableRecordMenusAreStandIns() throws {
+        #expect(try records(old).drawsMenuStandIns)
+        let outcome = try records(old).conclude(unfinished: "the app had no window")
+        #expect(outcome.drawsMenuStandIns)
+        #expect(outcome.note?.contains("did not finish on macOS 27.2.1 (26B131) (the app had no window)") == true)
+        try records(old).recordPassedRelease()
+        #expect(ProofRecords.findLastPassedRelease(in: directory) == nil)
+    }
+
+    @Test func aFailureDoesNotReplaceAPass() throws {
+        try records(old).recordMenuProof(problem: nil)
+        try records(old).recordMenuProof(problem: "the check hung")
+
+        #expect(try records(old).menuProof == .passed)
+        #expect(try !records(old).drawsMenuStandIns)
     }
 
     @Test func aFailedProofNamesAMacOSChange() throws {

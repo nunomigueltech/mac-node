@@ -101,6 +101,7 @@ extension JobExecution {
             drawsMenuStandIns: proofs.drawsMenuStandIns)
         var verdict = try makeHiddenUIVerdict(results, selected: tests)
         verdict.summary.warnings = proofs.note.map { [$0] }
+        attempt("record the macOS of the proofs") { try host.recordPassedRelease() }
         return verdict
     }
 

@@ -371,7 +371,7 @@ nonisolated(unsafe) var openMenuPlacement = MenuPlacement.atPointer
 
 /// Keeps the menu that was asked onto the screen at the pointer, as the open one.
 @MainActor
-private func capture(_ menu: NSMenu?, _ placement: MenuPlacement = .atPointer) {
+func capture(_ menu: NSMenu?, _ placement: MenuPlacement = .atPointer) {
     // AppKit lets the delegate fill the menu before it shows it.
     if let menu { Server.shared.refresh(menu) }
     openMenuAnchor = Commands.lastPoint
@@ -412,42 +412,6 @@ func interceptAllPopUps() {
             replacedPopUps.append((list[index], method_setImplementation(list[index], ours), ours))
         }
     }
-}
-
-/// What takes the place of one of NSMenu's ways onto the screen. The two ways that say where the menu lies keep that,
-/// for the picture.
-private func makePopUpBlock(_ name: String, isClass: Bool) -> Any {
-    switch name {
-    case relativeToRectSelector where !isClass:
-        return { (menu: NSMenu, rect: NSRect, view: NSView, width: CGFloat, flags: UInt, provider: AnyObject?) in
-            MainActor.assumeIsolated {
-                capture(menu, .relativeToRect(rect, in: view, width: width, flags: flags, selectedIndexProvider: provider))
-            }
-        } as @convention(block) (NSMenu, NSRect, NSView, CGFloat, UInt, AnyObject?) -> Void
-    case "popUpMenuPositioningItem:atLocation:inView:" where !isClass:
-        return { (menu: NSMenu, item: NSMenuItem?, location: NSPoint, view: NSView?) -> Bool in
-            MainActor.assumeIsolated {
-                capture(menu, .positioningItem(item, at: location, in: view))
-                highlightAtStart(item)
-            }
-            return false
-        } as @convention(block) (NSMenu, NSMenuItem?, NSPoint, NSView?) -> Bool
-    default:
-        // A class method gets the menu as its first argument; an instance method is the menu.
-        return { (me: AnyObject, first: AnyObject?) -> Int in
-            MainActor.assumeIsolated {
-                capture((isClass ? first : me) as? NSMenu)
-                highlightAtStart(first as? NSMenuItem)
-            }
-            return 0
-        } as @convention(block) (AnyObject, AnyObject?) -> Int
-    }
-}
-
-/// A menu asked to open with an item under the pointer starts highlighted there.
-@MainActor
-private func highlightAtStart(_ item: NSMenuItem?) {
-    if let item, let index = capturedMenu?.items.firstIndex(of: item) { highlightedMenuPath = [index] }
 }
 
 /// AppKit's window for an `NSAlert`, SwiftUI's alerts and confirmation dialogs among them.
@@ -505,24 +469,30 @@ func wrapReached(_ cls: AnyClass, _ name: String, _ make: (IMP, Selector) -> Any
 
 nonisolated(unsafe) var wrappedOnce = Set<Method>()
 
-@MainActor
-func blockOrderingAtTheSource() {
+/// Every loaded class that is `base` or inherits from it.
+func listClasses(inheritingFrom base: AnyClass) -> [AnyClass] {
     var count: UInt32 = 0
     guard let all = objc_copyClassList(&count) else { say("FATAL no class list"); _exit(94) }
     var classes: [AnyClass] = []
     // Raw pointers: reading the list as objects sends `retain` to every class, and one system class traps on it.
     let raw = UnsafeRawPointer(OpaquePointer(all)).assumingMemoryBound(to: UnsafeRawPointer.self)
-    let window = unsafeBitCast(NSWindow.self as AnyClass, to: UnsafeRawPointer.self)
+    let wanted = unsafeBitCast(base, to: UnsafeRawPointer.self)
     for index in 0..<Int(count) {
         var current: AnyClass? = unsafeBitCast(raw[index], to: AnyClass.self)
         while let cls = current {
-            if unsafeBitCast(cls, to: UnsafeRawPointer.self) == window {
+            if unsafeBitCast(cls, to: UnsafeRawPointer.self) == wanted {
                 classes.append(unsafeBitCast(raw[index], to: AnyClass.self))
                 break
             }
             current = class_getSuperclass(cls)
         }
     }
+    return classes
+}
+
+@MainActor
+func blockOrderingAtTheSource() {
+    var classes = listClasses(inheritingFrom: NSWindow.self)
     // The scan has been seen to yield no NSWindow, which left its own ordering methods unwrapped. Add the
     // base classes by name, whatever the scan says.
     for base: AnyClass in [NSWindow.self, NSPanel.self] + shownClasses.compactMap({ NSClassFromString($0) }) where !classes.contains(where: { $0 == base }) {
@@ -589,16 +559,6 @@ final class UnknownProofWindow: NSWindow {}
 
 nonisolated(unsafe) var proofFinished = false
 
-/// The menu proof; ends the process with what it found.
-@MainActor
-private func proveMenus(over window: NSWindow?) -> Never {
-    say("PROVE menu presenting")
-    let problem = if let window { RealMenu.findProofProblem(over: window) } else { "the app had no window" as String? }
-    say(problem.map { "PROVE menu failed: \($0)" } ?? "PROVE menu passed")
-    proofFinished = true
-    _exit(problem == nil ? 0 : 93)
-}
-
 /// Two deliberate proofs, each with red 40-point squares in a corner. `block`: a panel and a window of classes of our
 /// own are shown every public way with alpha 1, one of them as a child of the app's window; the block must refuse both
 /// by name and keep them out of the window server. `guard`: the block is stepped around with AppKit's own saved
@@ -632,7 +592,7 @@ func proveGuard(_ mode: String) {
             }
             let own = NSApp.windows.first { $0.isVisible && listed($0) } ?? NSApp.windows.first { $0.isVisible }
             say("PROVE \(mode) showing at utc=\(Date().ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true)))")
-            if mode == "menu" { proveMenus(over: own) }
+            if mode == "menu" { RealMenu.prove(over: own.flatMap { listed($0) ? $0 : nil }) }
             var proofs: [NSWindow] = []
             if mode == "block" {
                 let panel = make(UnknownProofPanel.self), child = make(UnknownProofWindow.self)

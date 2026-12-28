@@ -11,11 +11,13 @@ protocol LiveCopyHosting: Sendable {
     /// Failed menus do not throw: copies then draw stand-ins.
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> ProofOutcome
     /// Starts a copy of a proven app with these arguments and returns once it has a window. Once `isAbandoned`
-    /// answers yes, the start fails.
+    /// answers yes, the start fails. `drawsMenuStandIns` is what the proofs covered.
     func launch(
         _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void,
-        isAbandoned: () -> Bool
+        drawsMenuStandIns: Bool, isAbandoned: () -> Bool
     ) throws -> any LiveCopyProcess
+    /// Records the macOS that the proofs passed on, once a copy that started or a job's verdict carries their note.
+    func recordPassedRelease() throws
 }
 
 extension SessionFiles {
@@ -111,18 +113,37 @@ struct LiveCopy {
         exitStatus == "exit 97" && log.contains("FIRED visible-window")
     }
 
-    /// Why the log of the menu proof does not show that menus can be drawn, or nil when it does.
-    static func findMenuProofProblem(log: String, exitStatus: String) -> String? {
+    /// What the log of the menu proof shows. Its words end up in messages to agents, and the app writes to the same
+    /// log, so a failure is a fixed kind and names of `MenuParts` only. A failure is a proof that began to present
+    /// the test menu and did not pass; any other end says nothing about the menus.
+    static func readMenuProof(log: String, exitStatus: String) -> MenuProofResult {
         let lines = log.split(separator: "\n")
         let prefix = "HARNESS PROVE menu "
-        let failure = prefix + "failed: "
-        if let failed = lines.last(where: { $0.hasPrefix(failure) }) { return String(failed.dropFirst(failure.count)) }
-        if exitStatus == proofPassedExit, lines.contains(Substring(prefix + "passed")) { return nil }
-        if log.contains("FIRED visible-window") { return "a window of the test menu reached the screen" }
-        let stage = lines.contains(Substring(prefix + "presenting")) ? "while" : "before"
-        return "the check did not finish (\(exitStatus)) \(stage) it presented the test menu"
+        if exitStatus == proofPassedExit, lines.contains(Substring(prefix + "passed")) { return .passed }
+        if exitStatus == proofOutOfMemoryExit { return .unfinished("the copy ran out of memory") }
+        if !lines.contains(Substring(prefix + "presenting")) {
+            return .unfinished(
+                lines.contains { $0.hasPrefix(prefix + "skipped") }
+                    ? "the app had no window" : "the copy ended with \(exitStatus) before it presented a menu")
+        }
+        let failed = lines.last { $0.hasPrefix(prefix + "failed: ") } ?? ""
+        let parts = MenuParts.names.filter { failed.contains($0) }
+        if !parts.isEmpty { return .failed("missing or failing: \(parts.joined(separator: ", "))") }
+        if log.contains("FIRED visible-window") || failed.contains("came on screen") {
+            return .failed("a window of the test menu reached the screen")
+        }
+        if exitStatus == proofNoExit { return .failed("the check hung while it presented the test menu") }
+        return .failed("presenting the test menu failed")
     }
 
+    enum MenuProofResult: Equatable {
+        case passed
+        case failed(String)
+        case unfinished(String)
+    }
+
+    static let proofNoExit = "no exit"
+    private static let proofOutOfMemoryExit = "exit 92"
     private static let proofPassedExit = "exit 0"
 }
 
@@ -186,21 +207,36 @@ struct LiveCopyHost: LiveCopyHosting {
 
     func launch(
         _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void,
-        isAbandoned: () -> Bool
+        drawsMenuStandIns: Bool, isAbandoned: () -> Bool
     ) throws -> any LiveCopyProcess {
-        let drawsMenuStandIns = if case .failed = try readProofRecords().menuProof { true } else { false }
-        return try makeLaunch(
+        try makeLaunch(
             app, arguments: arguments, proof: nil, emptiesPreferences: emptiesPreferences,
             drawsMenuStandIns: drawsMenuStandIns)
             .startAndAwaitWindow(files: files.liveCopyFiles, log: log, isAbandoned: isAbandoned)
     }
 
+    /// Proves the setup that will launch. Until the menus of this harness and macOS build have passed, the copies
+    /// run without their hooks, so a crash in those cannot stop every start; after a pass the block is proven again,
+    /// with the hooks.
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> ProofOutcome {
         let records = try readProofRecords()
-        try proveWatchdogOnce(app, records: records, files: files, fixture: fixture, log: log)
-        try proveBlock(app, records: records, files: files, fixture: fixture, log: log)
-        try proveMenusOnce(app, records: records, files: files, fixture: fixture, log: log)
-        return try records.conclude()
+        let drawsMenuStandIns = records.drawsMenuStandIns
+        try proveWatchdogOnce(
+            app, records: records, files: files, fixture: fixture, drawsMenuStandIns: drawsMenuStandIns, log: log)
+        try proveBlock(
+            app, records: records, files: files, fixture: fixture, drawsMenuStandIns: drawsMenuStandIns, log: log)
+        var unfinished: String?
+        if records.menuProof == nil {
+            unfinished = try proveMenus(app, records: records, files: files, fixture: fixture, log: log)
+            if !records.drawsMenuStandIns {
+                try proveBlock(app, records: records, files: files, fixture: fixture, drawsMenuStandIns: false, log: log)
+            }
+        }
+        return records.conclude(unfinished: unfinished)
+    }
+
+    func recordPassedRelease() throws {
+        try readProofRecords().recordPassedRelease()
     }
 
     private func readProofRecords() throws -> ProofRecords {
@@ -218,10 +254,12 @@ struct LiveCopyHost: LiveCopyHosting {
     }
 
     private func proveWatchdogOnce(
-        _ app: SessionApp, records: ProofRecords, files: SessionFiles, fixture: String?, log: (String) -> Void
+        _ app: SessionApp, records: ProofRecords, files: SessionFiles, fixture: String?, drawsMenuStandIns: Bool,
+        log: (String) -> Void
     ) throws {
         guard !records.isWatchdogProven else { return }
-        let result = try runProof("guard", app, files: files, fixture: fixture)
+        let result = try runProof(
+            "guard", app, files: files, fixture: fixture, drawsMenuStandIns: drawsMenuStandIns)
         guard LiveCopy.isWatchdogProven(log: result.log, exitStatus: result.exitStatus) else {
             throw CommandLineError.internalFailure(
                 "The harness watchdog did not end a visible window (\(result.exitStatus)).\(records.changeSinceLastPass) "
@@ -232,9 +270,11 @@ struct LiveCopyHost: LiveCopyHosting {
     }
 
     private func proveBlock(
-        _ app: SessionApp, records: ProofRecords, files: SessionFiles, fixture: String?, log: (String) -> Void
+        _ app: SessionApp, records: ProofRecords, files: SessionFiles, fixture: String?, drawsMenuStandIns: Bool,
+        log: (String) -> Void
     ) throws {
-        let result = try runProof("block", app, files: files, fixture: fixture)
+        let result = try runProof(
+            "block", app, files: files, fixture: fixture, drawsMenuStandIns: drawsMenuStandIns)
         if let problem = LiveCopy.findBlockProofProblem(log: result.log, exitStatus: result.exitStatus) {
             throw CommandLineError.internalFailure(
                 "No copy started, because the harness is not proven to hide this build: \(problem)."
@@ -244,31 +284,40 @@ struct LiveCopyHost: LiveCopyHosting {
     }
 
     /// Once for each harness build and macOS build, also when it fails: a part that hangs or flashes must not do so
-    /// at every start.
-    private func proveMenusOnce(
+    /// at every start. A proof that found nothing out is not recorded, and returns why.
+    private func proveMenus(
         _ app: SessionApp, records: ProofRecords, files: SessionFiles, fixture: String?, log: (String) -> Void
-    ) throws {
-        guard records.menuProof == nil else { return }
-        let result = try runProof("menu", app, files: files, fixture: fixture)
-        let problem = LiveCopy.findMenuProofProblem(log: result.log, exitStatus: result.exitStatus)
-        try records.recordMenuProof(problem: problem)
-        log(problem.map { "The menu check failed, so menus are stand-ins: \($0)" } ?? "Proved the menus of this macOS")
+    ) throws -> String? {
+        let result = try runProof("menu", app, files: files, fixture: fixture, drawsMenuStandIns: false)
+        switch LiveCopy.readMenuProof(log: result.log, exitStatus: result.exitStatus) {
+        case .passed:
+            try records.recordMenuProof(problem: nil)
+            log("Proved the menus of this macOS")
+        case .failed(let problem):
+            try records.recordMenuProof(problem: problem)
+            log("The menu check failed, so menus are stand-ins: \(problem). \(CopyLaunch.tail(of: result.logFile))")
+        case .unfinished(let reason):
+            log("The menu check did not finish: \(reason). \(CopyLaunch.tail(of: result.logFile))")
+            return reason
+        }
+        return nil
     }
 
     private func runProof(
-        _ mode: String, _ app: SessionApp, files: SessionFiles, fixture: String?
+        _ mode: String, _ app: SessionApp, files: SessionFiles, fixture: String?, drawsMenuStandIns: Bool
     ) throws -> (log: String, logFile: URL, exitStatus: String) {
         let inFolder = { (name: String) in files.internalDirectory.appending(path: "proof-\(mode).\(name)") }
         let logFile = inFolder("log")
         let proofFiles = CopyFiles(requestFIFO: inFolder("fifo"), replyFile: inFolder("replies"), harnessLog: logFile)
         // The proofs come first in a session, so no copy of it reads what an earlier session left.
         let launch = makeLaunch(
-            app, arguments: CopyLaunch.arguments(fixture: fixture), proof: mode, emptiesPreferences: true)
+            app, arguments: CopyLaunch.arguments(fixture: fixture), proof: mode, emptiesPreferences: true,
+            drawsMenuStandIns: drawsMenuStandIns)
         let copy = try launch.spawn(files: proofFiles)
         // The app's own window has to be up, so that a child window is tried on it.
         let request = try DriverJSON.encode(LiveRequest(id: "proof", command: .hello))
         copy.writeLine(request)
-        let exitStatus = copy.waitForExit(seconds: Self.proofTimeoutSeconds) ?? "no exit"
+        let exitStatus = copy.waitForExit(seconds: Self.proofTimeoutSeconds) ?? LiveCopy.proofNoExit
         copy.stop(log: { _ in })
         let log = (try? String(contentsOf: logFile, encoding: .utf8)) ?? ""
         return (log, logFile, exitStatus)

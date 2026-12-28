@@ -10,7 +10,15 @@ Written on **macOS 27.2.1 (26B131)**, Xcode 27.2.
 
 - `mac-test doctor`, check `macos-proofs`: the macOS that runs, and the last one all proofs passed on.
 - The start reply of a session, or the warnings of a `hidden-ui` job, carry a note after a macOS change.
-- Proofs run once for each harness build and macOS build (the block proof at every start), and copy the harness's lines into the session's `log.txt` and, at length, `proof-<mode>.log` in the session's internal folder (`guard`, `block`, `menu`).
+- Proofs run once for each harness build and macOS build; the block proof runs at every start.
+
+Where to look:
+
+| Log | Holds | Kept |
+|---|---|---|
+| `<root>/sessions/<id>/log.txt` | Which proofs ran, and the last harness lines of one that failed | After the session, 14 days |
+| The job's log (`mac-test job`) | The same for a `hidden-ui` job | With the job |
+| `harness.log` and `proof-guard.log`, `proof-block.log`, `proof-menu.log` in the session's internal folder | Every harness line | Only while the session runs: look before you end it |
 
 | Proof | When it fails |
 |---|---|
@@ -18,11 +26,25 @@ Written on **macOS 27.2.1 (26B131)**, Xcode 27.2.
 | `block` | No copy starts: `No copy started, because the harness is not proven to hide this build: <problem>`. |
 | `menu` | Copies start and draw stand-ins. Every session start says which parts failed. A later harness build or macOS build tries again. |
 
-The **small red square** that may flash at the bottom left of the Mac's screen once after an update is the watchdog proof: it shows one window past the block on purpose and checks that the guard ends the process. It is expected.
+A menu proof counts as failed only when it began to present its test menu and did not pass, or a part is missing. One that could not run (the app had no window, out of memory, it ended before it presented) is not recorded: that start draws stand-ins and says so, and the next start tries again. Until a menu proof has passed, the watchdog and block proofs run without the menu hooks; after a pass the block proof runs again with them.
+
+A copy that the harness ends has this exit status:
+
+| Exit | Meaning |
+|---|---|
+| 91 | A crash (`GUARD FIRED crash signal=...`) |
+| 92 | Out of memory |
+| 93 | A proof did not pass |
+| 94 | `FATAL`: a part that keeps the copy safe is missing |
+| 95 | `FIRED no-crash-handler` or `no-thread` |
+| 96, 97, 98 | `FIRED`: the copy came to the front, showed a visible window, or could not read the window list |
+| 99 | `FIRED time-limit` |
+
+The **small red square** that may flash at the bottom left of the Mac's screen is the watchdog proof: it shows one window past the block on purpose and checks that the guard ends the process. It comes once after each macOS update and after each new harness build (a mac-node upgrade), and is expected.
 
 ## Parts
 
-"Stops" means the copy ends at its start (exit 94 or 95) and the line starting `FATAL` or `FIRED` is in the harness log.
+"Stops" means the copy ends at its start and the line starting `FATAL` or `FIRED` is in the harness log.
 
 ### Keeping the copy invisible (`Safety.swift`, `FullScreen.swift`, `InjectBoot/guard.c`)
 
@@ -51,10 +73,11 @@ The **small red square** that may flash at the bottom left of the Mac's screen o
 | Part | What it does | If it breaks | Fallback |
 |---|---|---|---|
 | Every `NSMenu` method named `popUp...` or `_popUp...`, among them `_popUpMenuRelativeToRect:inView:width:flags:selectedItemIndexProvider:` (SwiftUI `Menu` and `Picker`) and `_popUpMenuWithEvent:forView:`; `NSPopUpButtonCell` `trackMouse:inRect:ofView:untilMouseUp:` | Hand the menu to the harness instead of showing it. The first is also asked again to draw it | A new way onto the screen is not caught: the menu's window is still never ordered in, but the menu does not open in the copy | None |
-| `NSMenuTrackingSession` `startRunningMenuEventLoop:`, `startMonitoringEvents:`, `startGestureRecognizersAndEventMonitors:`, `_setupMenuTracking`, `sendBeginTrackingNotifications`, `sendEndTrackingNotifications`, `_startGestureRecognizers:`; `NSContextMenuTrackingSession` `startMonitoringEvents:` | Made to do nothing, so presenting a menu starts no event loop, monitor or focus change | `menus are drawn by the harness, missing [...]`; `The menu check failed, so menus are stand-ins` | Stand-in |
+| `NSMenuTrackingSession` `startRunningMenuEventLoop:`, `startMonitoringEvents:`, `startGestureRecognizersAndEventMonitors:`, `_setupMenuTracking`, `sendBeginTrackingNotifications`, `sendEndTrackingNotifications`, `_startGestureRecognizers:`; `NSContextMenuTrackingSession` `startMonitoringEvents:`; `NSMenuBarTrackingSession` `_setupMenuTracking`, `sendBeginTrackingNotifications`, `sendEndTrackingNotifications` | Made to do nothing, so presenting a menu starts no event loop, monitor or focus change. A subclass that implements one of them again counts as a missing part | `menus are drawn by the harness, missing [...]`; `The menu check failed, so menus are stand-ins` | Stand-in |
 | `NSWindow` `_reallyDoOrderWindow:` | The path by which menu windows reach the window server | Same | Stand-in |
 | Classes `NSPopupMenuWindow`, `_NSGlassEffectWindow` | The windows that are drawn | `no window for menu level 0: 0 popup windows` | Stand-in |
 | `associatedImpl`, `highlightItemAtIndex:`, `openSubmenuFromHighlightedItem`, `unhighlightItemIfNeeded` | Highlight and open submenus as the harness's state says | `missing <name>` | Stand-in |
+| `NSMenuItemView` `menuItem` | Finds the highlighted row, so that a menu taller than the picture keeps it in view | The picture of a tall menu shows its first rows | First rows |
 
 ### Drawing the picture (`Renderer.swift`)
 
@@ -87,7 +110,9 @@ On the Mac (development mode, see the README):
 3. For a crash or a hang, start the copy under `lldb` or `sample` it, and read the stack of the main thread.
 4. Change the code, run the proofs again (delete the markers under `<root>/live` of your development root), and look at the picture.
 
-For menus: the first trial built a menu window by hand, which stayed 16 by 10 points with no rows. Only AppKit's own presentation fills it, so the tracking session must be made inert, not skipped. `attachPopUp(withFrame:in:)` ordered no window and left later presentations without windows, so a pop-up button's menu is asked for with `popUp(positioning:at:in:)`.
+To rehearse a failure of the menu proof, set `MACNODE_DEV_MENU_FAULT=missing` or `hang` when you start a session of a debug `mac-run` with `MACNODE_DEV_ROOT`, after deleting `menu-proof-*` there. Release builds ignore it.
+
+For menus: the first trial built a menu window by hand, which stayed 16 by 10 points with no rows. Only AppKit's own presentation fills it, so the tracking session must be made inert, not skipped. `attachPopUp(withFrame:in:)` ordered no window and left later presentations without windows, so a pop-up button's menu is asked for with `popUp(positioning:at:in:)`. The index provider of `_popUpMenuRelativeToRect:...` is a block (`@?`) and is copied, because the menu is asked for again later.
 
 ## A macOS upgrade
 

@@ -185,7 +185,11 @@ import Testing
         #expect(evaluate(nil, nil).isEmpty)
         #expect(evaluate("27.3 (B)", .passed).isEmpty)
         #expect(evaluate("27.2 (A)", .passed).map(\.status) == [.warn])
-        #expect(evaluate("27.2 (A)", .failed("missing x")).map(\.status) == [.warn, .warn])
+        // A failed check is not run again, so nothing says that a new start would.
+        let failed = evaluate("27.2 (A)", .failed("missing x"))
+        #expect(failed.map(\.status) == [.warn])
+        #expect(details(failed).contains("missing x; the checks last passed on 27.2 (A)"))
+        #expect(!failed.contains { $0.fix.contains("Start a live session") })
     }
 
     private func details(_ problems: [DoctorProblem]) -> String { problems.map(\.detail).joined(separator: "; ") }
