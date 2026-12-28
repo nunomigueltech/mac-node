@@ -48,7 +48,7 @@ cd "$WORLD/$HOST" && HOME="$WORLD/$HOST" SHELL="$WORLD/bin/login-shell" exec /bi
 `,
   "login-shell": `
 [ -z "\${NOISE:-}" ] || echo "Welcome 0123456789012345678901234567890123456789"
-/bin/sh -c "$2"
+if [ -n "\${CUT_HISTORY:-}" ]; then /bin/sh -c "$2" | sed "/^history: complete/d"; else /bin/sh -c "$2"; fi
 status=$?
 [ -z "\${NOISE:-}" ] || echo "bye"
 exit $status
@@ -109,6 +109,7 @@ interface World {
   run: (args?: string[], options?: { answer?: string; env?: Record<string, string>; script?: string }) => ReturnType<typeof runScript>;
   events: () => string[];
   sudoPrompts: () => string[];
+  setInstalled: (commit: string) => void;
   installed: (machine: "vm" | "mac") => string;
   removeVersionFiles: () => void;
   record: () => string;
@@ -174,6 +175,7 @@ function createWorld({ changedPath = "Sources/a.swift", vmClone = "mac-node", ma
     run: (args = [], { answer = "y", env: extra = {}, script = updateScript } = {}) => runScript(script, args, `${answer}\n`, { ...env, ...extra }),
     events: () => (fs.existsSync(eventsFile) ? fs.readFileSync(eventsFile, "utf8").trim().split("\n") : []),
     sudoPrompts: () => fs.readFileSync(path.join(folder, "prompts"), "utf8").trim().split("\n"),
+    setInstalled: (commit) => Object.values(versionFiles).forEach((file) => fs.writeFileSync(file, `${commit}\n`)),
     installed: (machine) => (fs.existsSync(versionFiles[machine]) ? fs.readFileSync(versionFiles[machine], "utf8").trim() : ""),
     removeVersionFiles: () => Object.values(versionFiles).forEach((file) => fs.rmSync(file)),
     head: (machine) => git(clones[machine], "rev-parse", "HEAD"),
@@ -307,6 +309,61 @@ describe("update-mac-node.sh", () => {
     assert.match(output, /#10 evil\?\]0;x\? title/);
     assert.match(output, /new feature/);
     assert.doesNotMatch(output, /forged|[\x07\x1b]/);
+  });
+
+  it("judges a change by its path alone, whatever the path looks like", () => {
+    const world = createWorld({ changedPath: "docs/a.md" });
+    const origin = path.join(world.folder, "origin");
+    fs.mkdirSync(path.join(origin, "commit: 1234567 Fix typo"));
+    fs.writeFileSync(path.join(origin, "commit: 1234567 Fix typo/n.md"), "x\n");
+    addCommit(world, "forging paths", "vm/src/a.ts");
+    addCommit(world, "a file named like the end", "mac-node-end");
+    addCommit(world, "a later commit", "vm/src/b.ts");
+    assert.deepEqual(listedLines(world).vm, ["a later commit", "a file named like the end", "forging paths", "(1 more does not change this machine)"]);
+  });
+
+  it("fails rather than listing part of the history", () => {
+    const world = createWorld();
+    const { exitCode, output } = world.run(["--check"], { env: { CUT_HISTORY: "1" } });
+    assert.equal(exitCode, 1, output);
+    assert.match(output, /cannot read all commits/);
+  });
+
+  it("lists all commits unfiltered when the installed commit is on a side of the history", () => {
+    const world = createWorld();
+    const origin = path.join(world.folder, "origin");
+    git(origin, "switch", "--quiet", "-c", "side", world.oldCommit);
+    addCommit(world, "side docs", "docs/a.md");
+    git(origin, "merge", "--quiet", "-s", "ours", "-m", "drop what main had", "main");
+    git(origin, "switch", "--quiet", "main");
+    git(origin, "merge", "--quiet", "--ff-only", "side");
+    world.setInstalled(world.newCommit);
+    const { output } = world.run(["--check"]);
+    assert.match(output, /is not in the first-parent history/);
+    assert.match(output, /drop what main had/);
+    assert.match(output, /side docs/);
+    assert.doesNotMatch(output, /left out|do(es)? not change/);
+  });
+
+  it("says that there is nothing to list when the target is older than the installed commit", () => {
+    const world = createWorld();
+    git(path.join(world.folder, "vm/mac-node"), "fetch", "--quiet");
+    git(path.join(world.folder, "origin"), "reset", "--quiet", "--hard", world.oldCommit);
+    world.setInstalled(world.newCommit);
+    const { exitCode, output } = world.run(["--check"]);
+    assert.equal(exitCode, 0, output);
+    assert.match(output, /does not come after the installed commit/);
+    assert.doesNotMatch(output, /unbound/);
+  });
+
+  it("lists a Markdown file of the VM's sources, which is installed there", () => {
+    const world = createWorld({ changedPath: "vm/src/n.md", subject: "notes" });
+    assert.deepEqual(listedLines(world).vm, ["notes"]);
+  });
+
+  it("shows a commit with one parent by its own subject, although it reads like a merge", () => {
+    const world = createWorld({ subject: "Merge pull request #12 from someone/branch\n\nFix typo" });
+    assert.deepEqual(listedLines(world).mac, ["Merge pull request #12 from someone/branch"]);
   });
 
   it("starts mac-test without a terminal, and Ctrl-C ends it", () => {

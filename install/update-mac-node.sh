@@ -317,6 +317,7 @@ is_installed_on_mac() {
 
 is_installed_on_vm() {
     case "$1" in
+        vm/src/*) true ;;
         "" | vm/test/* | docs/* | agent-skill/* | *.md | ci/* | .github/* | fixtures/*) false ;;
         Sources/* | HiddenUILayer/* | xcdriver/* | Tests/*) false ;;
         install/mac.sh | install/update-mac-node.sh | install/update.conf.example) false ;;
@@ -337,19 +338,29 @@ is_mac_affected() {
     )
 }
 
-# Prints the first-parent commits of the range $1: for each a "commit: <hash> <subject>" line, its message body, a
-# "files:" line and the paths it changed. The body is indented, so that nothing in it reads as one of those lines.
-read_history() {
-    read_remote on_vm "git -C \"$vm_dir\" log --no-color --first-parent --diff-merges=first-parent --name-only --no-renames --format=\"commit: %h %s%n%w(0,4,4)%b%w(0,0,0)%nfiles:\" $1"
+# Whether $1 is the target or one of its first parents. Only then does the first-parent list show all that changed.
+is_on_first_parent_chain() {
+    on_vm "git -C \"$vm_dir\" rev-list --first-parent $target | grep -q -x $1"
 }
 
-# Turns what read_history printed into one line for each commit: the number and title of a pull request that GitHub
-# merged, else the subject. With a rule in $1, commits without a path that passes it are only counted.
+# Prints the commits that git log selects with $1: for each a "commit: <hash> <subject>" line, a "parents:" line, the
+# message body and one ":<modes> <hashes> <status><tab><path>" line for each changed path; then "history: complete".
+# The body is indented and git quotes a path with a newline, so that neither can read as another of those lines.
+read_history() {
+    read_remote on_vm "git -C \"$vm_dir\" log --no-color --diff-merges=first-parent --raw --no-renames --format=\"commit: %h %s%nparents: %p%n%w(0,4,4)%b%w(0,0,0)\" $1 && echo \"history: complete\""
+}
+
+# Turns what read_history printed into one line for each commit: the number and title for a merge with GitHub's
+# subject, else the subject. With a rule in $1, commits without a path that passes it are only counted. Fails when
+# the history is not complete.
 list_history() (
     is_installed=$1
     short_hash=
     listed_count=0
     left_out_count=0
+    section=
+    is_complete=false
+    tab=$(printf '\t')
 
     finish_commit() {
         [ -n "$short_hash" ] || return 0
@@ -358,10 +369,15 @@ list_history() (
             return 0
         fi
         listed_count=$((listed_count + 1))
-        case "$subject" in
-            "Merge pull request #"[0-9]*" from "*)
-                number=${subject#Merge pull request }
-                subject="${number%% *} ${title:-$subject}"
+        case "$parents" in
+            *" "*" "*) ;;
+            *" "*)
+                case "$subject" in
+                    "Merge pull request #"[0-9]*" from "*)
+                        number=${subject#Merge pull request }
+                        subject="${number%% *} ${title:-$subject}"
+                        ;;
+                esac
                 ;;
         esac
         printf '%s %s\n' "$short_hash" "$subject"
@@ -374,22 +390,29 @@ list_history() (
                 header=${line#commit: }
                 short_hash=${header%% *}
                 subject=${header#* }
+                parents=
                 title=
                 section=body
                 is_listed=false
                 [ -n "$is_installed" ] || is_listed=true
                 ;;
-            files:) section=files ;;
+            "parents: "*) parents=${line#parents: } ;;
+            :*)
+                section=paths
+                if [ -n "$is_installed" ] && "$is_installed" "${line#*"$tab"}"; then
+                    is_listed=true
+                fi
+                ;;
+            "history: complete") is_complete=true ;;
             *)
                 if [ "$section" = body ]; then
                     [ -n "$title" ] || title=${line#    }
-                elif [ -n "$is_installed" ] && "$is_installed" "$line"; then
-                    is_listed=true
                 fi
                 ;;
         esac
     done
     finish_commit
+    "$is_complete" || exit 1
 
     if [ "$left_out_count" -eq 0 ]; then
         return 0
@@ -402,22 +425,28 @@ list_history() (
     fi
 )
 
-# Lists the range $1 for the machine whose rule is $2; without a rule, every commit.
+# Lists what git log selects with $1 for the machine whose rule is $2; without a rule, every commit.
 show_commits() {
-    history=$(read_history "$1") || fail "cannot read the commits from the clone on the VM; nothing was changed"
-    printf '%s\n' "$history" | tr -d '\r' | list_history "${2:-}" | strip_control_characters
+    unreadable="cannot read all commits from the clone on the VM; nothing was changed"
+    history=$(read_history "$1") || fail "$unreadable"
+    listing=$(printf '%s\n' "$history" | tr -d '\r' | list_history "${2:-}") || fail "$unreadable"
+    [ -z "$listing" ] || printf '%s\n' "$listing" | strip_control_characters
 }
 
 # $1 is the machine's name, $2 its installed commit, $3 its rule for installed paths.
 show_machine() {
     if ! is_known_commit "$2"; then
         say "$1: installed commit unknown; latest commits:"
-        show_commits "-n 10 $target"
+        show_commits "--first-parent -n 10 $target"
     elif [ "$2" = "$target" ]; then
         say "$1: current ($(short "$target"))"
-    else
+    elif is_on_first_parent_chain "$2"; then
         say "$1: installed $(short "$2"), new commits:"
-        show_commits "$2..$target" "$3"
+        show_commits "--first-parent $2..$target" "$3"
+    else
+        say "$1: installed $(short "$2") is not in the first-parent history of $(short "$target"); all commits after it, unfiltered:"
+        show_commits "$2..$target"
+        [ -n "$listing" ] || echo "(none: $(short "$target") does not come after the installed commit)"
     fi
 }
 
