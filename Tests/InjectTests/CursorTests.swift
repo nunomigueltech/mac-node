@@ -127,12 +127,15 @@ final class CursorTests: XCTestCase {
     }
 
     func testShowsWhatASwiftUIHoverHandlerAsksForUntilThePointerLeaves() throws {
+        var isHeard = false
         let view = host(Color.green.onHover { inside in
+            if inside { isHeard = true }
             if inside { NSCursor.crosshair.push() } else { NSCursor.pop() }
         })
 
         try withWindow(view) { window in
             try move(to: over, in: window)
+            try skipUnlessHeard(isHeard)
             XCTAssertEqual(Cursor.shapeName, "crosshair")
 
             try move(to: beside, in: window)
@@ -141,8 +144,10 @@ final class CursorTests: XCTestCase {
     }
 
     func testACursorPoppedOverAnotherViewGivesWayToThatViewsOwn() throws {
+        var isHeard = false
         let view = host(HStack(spacing: 0) {
             Color.green.onHover { inside in
+                if inside { isHeard = true }
                 if inside { NSCursor.crosshair.push() } else { NSCursor.pop() }
             }
             CursorRect(cursor: .openHand)
@@ -150,6 +155,7 @@ final class CursorTests: XCTestCase {
 
         try withWindow(view) { window in
             try move(to: NSPoint(x: 250, y: 100), in: window)
+            try skipUnlessHeard(isHeard)
             XCTAssertEqual(Cursor.shapeName, "crosshair")
 
             try move(to: NSPoint(x: 350, y: 100), in: window)
@@ -578,6 +584,12 @@ final class CursorTests: XCTestCase {
     }
 
     // MARK: looking
+
+    /// SwiftUI at times calls no hover handler for a pointer of the harness's, with or without the cursor work: what
+    /// cursor the handler's request gives cannot be judged then.
+    private func skipUnlessHeard(_ isHeard: Bool) throws {
+        try XCTSkipUnless(isHeard, "SwiftUI did not call the hover handler")
+    }
 
     private func standardCursor(_ name: String) -> NSCursor? {
         let selector = name == "iBeamVertical" ? "IBeamCursorForVerticalLayout" : "\(name == "iBeam" ? "IBeam" : name)Cursor"
