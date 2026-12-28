@@ -176,26 +176,36 @@ final class CursorTests: XCTestCase {
         }
     }
 
-    /// The window server tells a window that opens under the Mac's pointer that the pointer came in. The test posts
-    /// that event itself, so it does not depend on where the Mac's pointer is.
-    func testAnEnterEventThatIsNotTheHarnesssOwnReachesNoView() throws {
-        var entryCount = 0
-        let view = host(Color.green.onHover { if $0 { entryCount += 1 } })
+    /// The window server tells a window that opens under the Mac's pointer that the pointer came in, and later that
+    /// it left. The test posts those events itself, so it does not depend on where the Mac's pointer is.
+    func testAnEnterOrExitEventThatIsNotTheHarnesssOwnReachesNoView() throws {
+        var entryCount = 0, exitCount = 0
+        let view = host(Color.green.onHover { if $0 { entryCount += 1 } else { exitCount += 1 } })
 
         // A new window's areas are made from this place, so it is the copy's own before the pointer first moves.
         XCTAssertEqual(NSEvent.mouseLocation, VirtualMouse.nowhere)
 
         try withWindow(view) { window in
-            let area = try XCTUnwrap(view.trackingAreas.first)
-            NSApp.postEvent(try XCTUnwrap(NSEvent.enterExitEvent(
-                with: .mouseEntered, location: over, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
-                eventNumber: 0, trackingNumber: area.hash, userData: nil)), atStart: false)
-            Harness.pump(0.3)
+            @MainActor func postAsTheWindowServer(_ type: NSEvent.EventType) throws {
+                let area = try XCTUnwrap(view.trackingAreas.first)
+                NSApp.postEvent(try XCTUnwrap(NSEvent.enterExitEvent(
+                    with: type, location: over, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 0, trackingNumber: area.hash, userData: nil)), atStart: false)
+                Harness.pump(0.3)
+            }
+
+            try postAsTheWindowServer(.mouseEntered)
             XCTAssertEqual(entryCount, 0)
 
             try move(to: over, in: window)
             XCTAssertEqual(entryCount, 1)
+
+            try postAsTheWindowServer(.mouseExited)
+            XCTAssertEqual(exitCount, 0)
+
+            try move(to: beside, in: window)
+            XCTAssertEqual(exitCount, 1)
         }
     }
 

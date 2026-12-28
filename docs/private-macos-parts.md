@@ -90,7 +90,7 @@ The **small red square** that may flash at the bottom left of the Mac's screen i
 | Part | What it does | If it breaks | Fallback |
 |---|---|---|---|
 | `+[NSCursor _isHidden]` | SwiftUI calls no hover handler for a pointer coming into a view while it is true, and macOS answers for the whole Mac; the copy answers for its own cursor | `hover may go unheard` in the log; `onHover` is not called while any process hides the Mac's cursor | None; the rest works |
-| `_NSTrackingAreaAKManager` `_routeEnterExitEvent:` | AppKit routes the window server's enter and exit events through it, also those of the Mac's real pointer over a hidden window; only the harness's own pass | `the real pointer may show as hover` in the log; a view under the Mac's pointer looks hovered and SwiftUI may miss the copy's first hover there | None; the rest works |
+| `_NSTrackingAreaAKManager` `_routeEnterExitEvent:` | AppKit routes the window server's enter and exit events through it, also those of the Mac's real pointer over a hidden window; all are dropped, and the harness's own go straight to an area's owner | `the real pointer may show as hover` in the log; a view under the Mac's pointer looks hovered and SwiftUI may miss the copy's first hover there | None; the rest works |
 | `NSWindow` `_setCursorForMouseLocation:`, `_shouldShowCursorRects`, `_shouldResetCursorRects`; `+[NSCursor _setOverrideCursor:type:]`, `+[NSCursor _clearOverrideCursorAndSetArrow]`; `_NSTrackingAreaAKManager` `cursorUpdate:`, `routeEnterExitEvent:` | Which cursor the app asks for under its pointer | `cursor off` in the log; pictures show no cursor | None; the rest works |
 
 ### Drawing the picture (`Renderer.swift`)

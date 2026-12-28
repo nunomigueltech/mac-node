@@ -50,28 +50,21 @@ enum VirtualMouse {
     /// The window server tells the app where the Mac's real pointer is, also for a hidden window: a window that opens
     /// under it gets an enter event, SwiftUI takes its own pointer to be inside and calls no hover handler for the
     /// virtual one. AppKit routes to tracking areas only what it received, never what is sent here to an area's owner,
-    /// so only events that carry the harness's mark pass. The pointer's place is replaced from the start too, not at the
-    /// first move: AppKit reads it when it makes a new window's areas.
+    /// so all of that route is dropped. The pointer's place is replaced from the start too, not at the first move:
+    /// AppKit reads it when it makes a new window's areas.
     static func keepOutRealPointer() {
         guard !isRealPointerKeptOut else { return }
         isRealPointerKeptOut = true
         installPointerState()
-        swizzleTrackingArea()
         let name = "_routeEnterExitEvent:"
-        let selector = NSSelectorFromString(name)
+        let drop: @convention(block) (AnyObject, NSEvent) -> Void = { _, _ in }
         guard let manager: AnyClass = NSClassFromString("_NSTrackingAreaAKManager"),
-            Cursor.hasMethod(manager, name, types: "v@:@"),
-            let method = class_getInstanceMethod(manager, selector)
+            Cursor.hasMethod(manager, name, types: "v@:@")
         else {
             say("the real pointer may show as hover: _NSTrackingAreaAKManager.\(name) is missing or has other types")
             return
         }
-        typealias Fn = @convention(c) (AnyObject, Selector, NSEvent) -> Void
-        let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
-        let block: @convention(block) (AnyObject, NSEvent) -> Void = { router, event in
-            if objc_getAssociatedObject(event, &areaKey) != nil { original(router, selector, event) }
-        }
-        if !replaceAndProve(manager, name, block) { say("the real pointer may show as hover: \(name) was not replaced") }
+        if !replaceAndProve(manager, name, drop) { say("the real pointer may show as hover: \(name) was not replaced") }
     }
 
     /// The front window of this app under a screen point: popovers and sheets lie above their parents.
