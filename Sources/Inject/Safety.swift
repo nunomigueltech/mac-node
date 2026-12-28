@@ -27,6 +27,8 @@ public func harnessBoot() {
         adoptSystemAppearance()
         blockAllDragStarts()
         fakeClipboard()
+        // From the start: an app must never read the desktop's real pointer, also before the first virtual move.
+        VirtualMouse.installPointerState()
         blockTextExits()
         blockExits()
         interceptAllPopUps()
