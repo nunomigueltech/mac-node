@@ -113,6 +113,7 @@ The **small red square** that may flash at the bottom left of the Mac's screen i
 | Part | What it does | If it breaks | Fallback |
 |---|---|---|---|
 | `AccessibilityAudit.framework`; classes `AXAuditPluginManager`, `AXAuditer`, `AXAuditAutomationSupport`, `AXFScreenCaptureManager`, `AXFUIElement`, `AXAuditCategoryGeneral` and their methods; constants `AXFScreenCaptureImageDataKey`, `AXFScreenCaptureDisplayNativeScaleKey` | Runs Apple's audit on the copy | `audit` is an error naming the class, method or constant | None; `audit` fails, everything else works |
+| `AXFObserverManagerIPC` `addObserver:selector:name:element:application:queue:` (in the private `AccessibilityFoundation`), made to do nothing | The audit registers no accessibility observer in the copy. HIServices reads an observer's notification list without a lock when a view of another process joins the app, which crashed copies (`SIGBUS` in `processObserverForRemoteProcessNotifications`) | `audit` is an error naming the class or method. If macOS registers observers by another way, the crash can come back, and nothing says so | None; `audit` fails, everything else works |
 | Keys `auditElement`, `elementRect`, `auditTestType` | Read an issue | Same | Same |
 
 ## Finding a replacement
