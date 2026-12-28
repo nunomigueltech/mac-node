@@ -3,6 +3,10 @@ import UniformTypeIdentifiers
 
 /// The rules for the files that a stand-in for an open or save panel deals with.
 public enum PanelFiles {
+    /// The folders in the temporary folder of a copy's container that hold the files of its save and open panels.
+    public static let savedFolderName = "harness-saved"
+    public static let providedFolderName = "harness-provided"
+
     /// Whether `url` leads to one of `folders` or into it. Symbolic links are followed first, so that a link in a
     /// container to the user's Desktop does not count as inside it.
     public static func isInside(_ url: URL, folders: [URL]) -> Bool {

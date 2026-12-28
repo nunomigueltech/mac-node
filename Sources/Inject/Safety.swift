@@ -1,5 +1,6 @@
 import AppKit
 import ObjectiveC
+import XCDriverCore
 
 // Inserted into the app's own binary. Swizzles that keep a copy invisible, silent and unable to reach the desktop.
 
@@ -23,6 +24,7 @@ public func harnessBoot() {
     MainActor.assumeIsolated {
         hideAllWindows()
         stayInBackground()
+        adoptSystemAppearance()
         blockAllDragStarts()
         fakeClipboard()
         blockTextExits()
@@ -36,6 +38,14 @@ public func harnessBoot() {
         Server.shared.start()
         if let mode = environment["HARNESS_PROVE_VISIBLE"] { proveGuard(mode) }
     }
+}
+
+/// The system look the session set before this start, taken on before the app draws anything. A copy whose macOS
+/// cannot do it starts anyway, so that only `appearance` fails.
+@MainActor
+private func adoptSystemAppearance() {
+    guard let mode = environment["HARNESS_APPEARANCE"].flatMap(AppearanceMode.init(rawValue:)) else { return }
+    do { try setSystemAppearance(mode) } catch { say("\(error)") }
 }
 
 /// Replaces a method on this class only, adding an override when the class only inherits it.

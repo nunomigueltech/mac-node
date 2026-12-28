@@ -191,12 +191,14 @@ struct SessionKeeper {
         let keptStore = session.id.rawValue
         // Such a build prepares a fixture anew at each start, so a later start leaves the fixture out.
         let isInKeptStore = session.openDatabases.contains { $0.contains("/tmp/\(keptStore)/") }
-        let copy = try liveCopies.launch(
-            session.status.app, files: store.files(for: session.id),
+        let files = store.files(for: session.id)
+        let settings = LiveCopySettings(
             arguments: CopyLaunch.arguments(
                 fixture: isInKeptStore ? nil : session.request.fixture, keptStore: keptStore, extra: extraArguments),
-            emptiesPreferences: isFirstStart, log: { log($0, session) },
-            drawsMenuStandIns: session.drawsMenuStandIns,
+            emptiesPreferences: isFirstStart, systemAppearance: files.readSystemAppearance(),
+            drawsMenuStandIns: session.drawsMenuStandIns)
+        let copy = try liveCopies.launch(
+            session.status.app, files: files, settings: settings, log: { log($0, session) },
             isAbandoned: { !isFirstStart && isEndAsked(of: session) })
         let data: LiveData = !copy.openDatabases.isEmpty && copy.openDatabases == session.openDatabases ? .kept : .new
         session.liveCopy = copy
@@ -422,7 +424,7 @@ struct SessionKeeper {
         case .live:
             guard let slot = Resource(rawValue: resource) else { return }
             testFiles.deleteOldEntries(
-                liveBundleID: LiveCopy.bundleID(of: LiveCopy.supportedBundleID, for: .live, in: slot), log: { log($0, session) })
+                copyBundleID: LiveCopy.bundleID(of: LiveCopy.supportedBundleID, for: .live, in: slot), log: { log($0, session) })
         case .ios: break
         }
     }

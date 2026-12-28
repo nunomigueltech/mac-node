@@ -84,6 +84,10 @@ extension JobExecution {
 
         let stage = HiddenUIStage(
             directory: stageDirectory.appending(path: StageFolders.hiddenUIFolderName, directoryHint: .isDirectory))
+        let holder = LockHolder(jobID: id.rawValue, client: request.client, since: now())
+        let slots = CopySlots(locks: locks, holder: holder, now: now)
+        // Runs last, once the copies are stopped and their folder is removed.
+        defer { deleteOldDataOfUITestCopies(in: slots) }
         defer { removeHiddenUIStage() }
         // Runs before the folder is removed: a copy that hung does not end with its pipe.
         defer { desktop.stopProcesses(inside: stage.directory, log: log) }
@@ -91,8 +95,6 @@ extension JobExecution {
         let host = LiveCopyHost(
             tools: tools, executableDirectory: executableDirectory,
             provenDirectory: paths.root.appending(path: "live", directoryHint: .isDirectory))
-        let holder = LockHolder(jobID: id.rawValue, client: request.client, since: now())
-        let slots = CopySlots(locks: locks, holder: holder, now: now)
         let copies = try stageHiddenCopies(of: builtApp, testBundles: built.bundles, in: stage, host: host)
         let proofs = try proveHarness(copies, in: stage, host: host, slots: slots)
 
@@ -276,6 +278,16 @@ extension JobExecution {
             let stageDeletion = try ConfinedDeletion(root: paths.stageRoot)
             _ = try stageDeletion.moveToTrash("\(workspaceID.rawValue)/\(StageFolders.hiddenUIFolderName)")
             try stageDeletion.emptyTrash()
+        }
+    }
+
+    /// The copies' containers are used again by every job, so what tests left there is aged out. A cancelled job
+    /// leaves that to the next one: its runner is killed soon after.
+    private func deleteOldDataOfUITestCopies(in slots: CopySlots) {
+        attempt("delete old test data of the hidden copies") {
+            try setState(.testing, "Deleting old test data of the hidden copies")
+            try TestFileFolders(paths: paths, now: now).deleteOldEntriesOfUITestCopies(
+                in: slots, isInterrupted: { (try? throwIfInterrupted()) == nil }, log: log)
         }
     }
 

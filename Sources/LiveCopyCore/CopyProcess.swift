@@ -51,10 +51,12 @@ public struct CopyLaunch: Sendable {
     let emptiesPreferences: Bool
     /// The harness draws its own menus and leaves AppKit's alone, because the menu proof failed.
     let drawsMenuStandIns: Bool
+    /// The look the copy sees as the system's; nil leaves a copy as it starts, which is light.
+    let systemAppearance: AppearanceMode?
 
     public init(
         executable: URL, arguments: [String], harness: URL, limitSeconds: Int, proof: String? = nil,
-        emptiesPreferences: Bool = false, drawsMenuStandIns: Bool = false
+        emptiesPreferences: Bool = false, drawsMenuStandIns: Bool = false, systemAppearance: AppearanceMode? = nil
     ) {
         self.executable = executable
         self.arguments = arguments
@@ -63,6 +65,7 @@ public struct CopyLaunch: Sendable {
         self.proof = proof
         self.emptiesPreferences = emptiesPreferences
         self.drawsMenuStandIns = drawsMenuStandIns
+        self.systemAppearance = systemAppearance
     }
 
     // MARK: Arguments
@@ -175,6 +178,7 @@ public struct CopyLaunch: Sendable {
         environment.append("OS_ACTIVITY_DT_MODE=YES")
         if emptiesPreferences { environment.append("HARNESS_EMPTY_PREFERENCES=1") }
         if drawsMenuStandIns { environment.append("HARNESS_STAND_IN_MENUS=1") }
+        if let systemAppearance { environment.append("HARNESS_APPEARANCE=\(systemAppearance.rawValue)") }
         if let proof { environment.append("HARNESS_PROVE_VISIBLE=\(proof)") }
         do {
             let processID = try DetachedProcess.spawn(

@@ -68,6 +68,12 @@ The **small red square** that may flash at the bottom left of the Mac's screen i
 | `_resizeDirectionForMouseLocation:`, `_shouldStartWindowDragForEvent:` | Where a drag resizes or moves the window | A resize drag does nothing, or `A live app cannot tell on this macOS whether this drag moves the window` | Error for that drag |
 | `_securityScopedURL`, `_securityScopedURLs` on `NSSavePanel` | The panel stand-ins' answers to SwiftUI | SwiftUI's file import or export gets no URL | None; `missing NSSavePanel ...` in the log |
 
+### Light and dark (`SystemAppearance.swift`)
+
+| Part | What it does | If it breaks | Fallback |
+|---|---|---|---|
+| `+[NSAppearance _setSystemAppearanceTestingOverride:]` (1 light, 2 dark) | The look that one copy sees as the system's, for `set_appearance` | `This macOS cannot set the look of a live app: NSAppearance has no ...` | None; the rest of the session works |
+
 ### Menus (`Safety.swift`, `RealMenu.swift`)
 
 | Part | What it does | If it breaks | Fallback |

@@ -1,9 +1,11 @@
 import Foundation
+import XCDriverCore
 
 /// The folders of builder's home where sandboxed test processes leave files that nothing else removes: the `tmp`
 /// folder of the container of every app and UI test runner in a test stage, and the attachments folder of
 /// `testmanagerd`. `TemporaryFolder` cannot reach them, because sandboxed processes ignore its suffix.
-/// Old entries are deleted by the holder of `mac-desktop`, once its tests and app have stopped.
+/// Old entries are deleted by the holder of `mac-desktop`, once its tests and app have stopped. The `tmp` folder of a
+/// hidden copy's container is cleaned by the holder of the copy's slot.
 /// Every path is relative to the home folder, and a symbolic link anywhere below it is refused.
 struct TestFileFolders {
     private static let maximumEntryAgeSeconds: TimeInterval = 24 * 60 * 60
@@ -11,6 +13,9 @@ struct TestFileFolders {
     private static let daemonContainersPath = "Library/Daemon Containers"
     private static let daemonContainerMetadataName = ".com.apple.containermanagerd.metadata.plist"
     private static let testManagerIdentifier = "com.apple.testmanagerd"
+    /// Where the harness keeps the files of its open and save panels in a copy's `tmp` folder. It makes new folders
+    /// there for each copy or save, so their own times stay new.
+    private static let harnessFolderNames = [PanelFiles.savedFolderName, PanelFiles.providedFolderName]
 
     let paths: MacTestPaths
     let now: @Sendable () -> Date
@@ -26,53 +31,86 @@ struct TestFileFolders {
         } catch {
             log("Could not clean ~/\(Self.daemonContainersPath): \(describeForUser(error))")
         }
-        deleteOldEntries(inEach: folderPaths, log: log)
+        deleteOldEntries(inEach: folderPaths, logFolder: log, logError: log)
     }
 
-    /// The same for the `tmp` folder of a live session's copy, which only the holder of its slot writes to.
-    func deleteOldEntries(liveBundleID: String, log: (String) -> Void) {
-        guard Self.isSafeBundleID(liveBundleID) else { return }
-        let path = "\(Self.containersPath)/\(liveBundleID)/Data/tmp"
-        guard FileManager.default.fileExists(atPath: paths.homeDirectory.appending(path: path).path(percentEncoded: false))
-        else { return }
-        deleteOldEntries(inEach: [path], log: log)
+    /// The same for the `tmp` folder of a hidden copy, live or of a UI test, which only the holder of its slot writes
+    /// to, and for what is in the harness's folders there.
+    func deleteOldEntries(copyBundleID: String, log: (String) -> Void) {
+        deleteOldEntries(inEach: copyFolderPaths(bundleID: copyBundleID), logFolder: log, logError: log)
     }
 
-    private func deleteOldEntries(inEach folderPaths: [String], log: (String) -> Void) {
+    /// Cleans the container of every UI test copy whose slot is free. `log` gets one line with the total, so that
+    /// a line for each folder does not push the job's other lines out of its log excerpt; gc.log has those.
+    func deleteOldEntriesOfUITestCopies(
+        in slots: CopySlots, isInterrupted: () -> Bool, log: (String) -> Void
+    ) throws {
+        var deletedCount = 0
+        defer {
+            if deletedCount > 0 { log("Deleted from the hidden copies: \(describeOldEntries(deletedCount))") }
+        }
+        try slots.holdEachFreeSlot(isInterrupted: isInterrupted) { slot in
+            let bundleID = LiveCopy.bundleID(of: LiveCopy.supportedBundleID, for: .uiTest, in: slot)
+            deletedCount += deleteOldEntries(
+                inEach: copyFolderPaths(bundleID: bundleID), logFolder: { _ in }, logError: log)
+        }
+    }
+
+    private func copyFolderPaths(bundleID: String) -> [String] {
+        guard Self.isSafeBundleID(bundleID) else { return [] }
+        let temporaryPath = "\(Self.containersPath)/\(bundleID)/Data/tmp"
+        return [temporaryPath] + Self.harnessFolderNames.map { "\(temporaryPath)/\($0)" }
+    }
+
+    /// Returns how many entries were deleted.
+    @discardableResult
+    private func deleteOldEntries(
+        inEach folderPaths: [String], logFolder: (String) -> Void, logError: (String) -> Void
+    ) -> Int {
+        var deletedCount = 0
         for path in folderPaths {
             do {
-                try deleteOldEntries(in: path, log: log)
+                deletedCount += try deleteOldEntries(in: path, logFolder: logFolder, logError: logError)
             } catch {
-                log("Could not clean ~/\(path): \(describeForUser(error))")
+                logError("Could not clean ~/\(path): \(describeForUser(error))")
             }
         }
+        return deletedCount
     }
 
     /// The deletion is confined to the folder, so its trash is inside it: a trash in the home folder would be
     /// the user's own `~/.Trash`.
-    private func deleteOldEntries(in path: String, log: (String) -> Void) throws {
+    private func deleteOldEntries(
+        in path: String, logFolder: (String) -> Void, logError: (String) -> Void
+    ) throws -> Int {
         let home = try ConfinedDeletion(root: paths.homeDirectory)
         let cutoff = now().addingTimeInterval(-Self.maximumEntryAgeSeconds)
         let oldNames = try home.entries(in: path).filter { $0.modifiedAt < cutoff }.map(\.name)
         // What an earlier deletion moved to the folder's trash and was cut short before unlinking.
         let trashPath = "\(path)/\(ConfinedDeletion.trashName)"
         let entryCount = oldNames.count + (try home.entries(in: trashPath).count)
-        guard entryCount > 0 else { return }
+        guard entryCount > 0 else { return 0 }
 
         try ConfinedDeletion(folder: path, below: paths.homeDirectory).delete(rootEntries: oldNames)
-        try recordDeletion(from: path, entryCount: entryCount, log: log)
+        recordDeletion(from: path, entryCount: entryCount, logFolder: logFolder, logError: logError)
+        return entryCount
     }
 
-    private func recordDeletion(from path: String, entryCount: Int, log: (String) -> Void) throws {
-        let ageHours = Int(Self.maximumEntryAgeSeconds / 3600)
-        let reason = "\(entryCount) entries older than \(ageHours) hours"
-        log("Deleted from ~/\(path): \(reason)")
+    private func describeOldEntries(_ count: Int) -> String {
+        "\(count) entries older than \(Int(Self.maximumEntryAgeSeconds / 3600)) hours"
+    }
+
+    private func recordDeletion(
+        from path: String, entryCount: Int, logFolder: (String) -> Void, logError: (String) -> Void
+    ) {
+        let reason = describeOldEntries(entryCount)
+        logFolder("Deleted from ~/\(path): \(reason)")
         do {
             try LogFile.appendLine(
                 "\(now().formatted(.iso8601)) delete rule=test-file-cleanup path=~/\(path) reason=\(reason)",
                 to: paths.gcLogFile)
         } catch {
-            log("Could not add the cleaning of ~/\(path) to gc.log: \(describeForUser(error))")
+            logError("Could not add the cleaning of ~/\(path) to gc.log: \(describeForUser(error))")
         }
     }
 

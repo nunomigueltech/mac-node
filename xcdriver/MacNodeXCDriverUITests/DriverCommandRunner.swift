@@ -42,6 +42,7 @@ struct DriverCommandRunner {
             case .menuList: throw unservedCommand("menu-list")
             case .provideFile: throw unservedCommand("provide-file")
             case .audit: throw unservedCommand("audit")
+            case .appearance: throw unservedCommand("appearance")
             case .quit: throw unservedCommand("quit")
             }
         } catch {

@@ -568,18 +568,13 @@ final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
         }
     }
 
-    struct Launch {
-        let arguments: [String]
-        let emptiesPreferences: Bool
-    }
-
     /// The database each copy opens, from the number of the launch and the launch's arguments.
     var openDatabases: @Sendable (Int, [String]) -> [String] = { number, _ in ["/copy/tmp/run-\(number)/carrel.sqlite"] }
     /// Why the launch with this number fails, if it does.
     var launchFailure: @Sendable (Int) -> String? = { _ in nil }
     var onLaunch: @Sendable (Int) -> Void = { _ in }
     var onQuit: @Sendable () -> Void = {}
-    private(set) var launches: [Launch] = []
+    private(set) var launches: [LiveCopySettings] = []
     private(set) var preparedBundleIDs: [String] = []
     private(set) var startedCopies: [Copy] = []
 
@@ -605,15 +600,15 @@ final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
     }
 
     func launch(
-        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void,
-        drawsMenuStandIns: Bool, isAbandoned: () -> Bool
+        _ app: SessionApp, files: SessionFiles, settings: LiveCopySettings, log: (String) -> Void,
+        isAbandoned: () -> Bool
     ) throws -> any LiveCopyProcess {
-        launches.append(Launch(arguments: arguments, emptiesPreferences: emptiesPreferences))
+        launches.append(settings)
         let number = launches.count
         onLaunch(number)
         if let failure = launchFailure(number) { throw LiveCopyError(failure) }
         if isAbandoned() { throw LiveCopyError("The wait for the hidden copy was given up") }
-        let copy = Copy(processID: Int32(4241 + number), openDatabases: openDatabases(number, arguments))
+        let copy = Copy(processID: Int32(4241 + number), openDatabases: openDatabases(number, settings.arguments))
         copy.onQuit = onQuit
         startedCopies.append(copy)
         return copy

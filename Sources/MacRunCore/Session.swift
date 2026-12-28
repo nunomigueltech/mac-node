@@ -134,11 +134,6 @@ struct SessionSimulator: Codable, Sendable, Equatable {
     var model: String
 }
 
-enum AppearanceMode: String, Codable, Sendable, CaseIterable {
-    case light
-    case dark
-}
-
 /// The contents of `state.json`.
 struct SessionStatus: Codable, Sendable, Equatable {
     var state: SessionState
