@@ -19,6 +19,7 @@ const dispatchRefusedExitCode = 126;
 const mcpCommandPath = "/usr/local/bin/mac-node-mcp";
 const installedWrapperPaths = [mcpCommandPath, "/usr/local/bin/mac-test"];
 const installedLibraryPath = "/usr/local/lib/mac-node";
+const installedVersionPath = path.join(installedLibraryPath, "vm", "VERSION");
 const mcpServerName = "mac-node";
 const managedMcpPath = "/etc/claude-code/managed-mcp.json";
 const timerUnits = ["mac-node-reap.timer", "mac-node-gc-nightly.timer", "mac-node-gc-weekly.timer"];
@@ -256,6 +257,16 @@ export function findFilePermissionProblems(name: string, entry: EntryInfo | unde
   return problems;
 }
 
+const ownerUpdateAdvice = "the owner updates mac-node with 'sh update-mac-node.sh' on their own computer (README \"Updating\")";
+
+/** `versionFile` is the commit that `make dist` wrote beside the installed code. */
+export function describeInstalledVersion(versionFile: string | undefined): CheckOutcome {
+  const commit = versionFile?.trim();
+  return commit
+    ? pass(`the VM runs commit ${commit}; ${ownerUpdateAdvice}`)
+    : { status: "warn", detail: `${installedVersionPath} has no commit`, fix: `Nothing is broken: ${ownerUpdateAdvice}` };
+}
+
 export function findClaudeRegistrationProblem(claudeJson: string | undefined): string | undefined {
   if (claudeJson === undefined) {
     return "~/.claude.json does not exist";
@@ -336,6 +347,7 @@ export async function runDoctor(node: MacNode, host: HostProbes, options: { isIn
       return outcomeFor([...wrappers.flat(), ...library], "the wrappers and library are installed, root-owned and not writable by others",
         "Run sudo install/vm.sh from the admin clone");
     }],
+    ["version", async () => describeInstalledVersion(await host.readTextFile(installedVersionPath))],
     ["mcp-registered", async () => {
       const problems = [
         findClaudeRegistrationProblem(await host.readTextFile(path.join(home, ".claude.json"))),

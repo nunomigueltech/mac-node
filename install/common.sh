@@ -1,6 +1,6 @@
 #!/bin/sh
 # Sourced by mac.sh and vm.sh, never run. The sourcing script defines fail and, before sourcing, realpath_tool,
-# install_dir and SUDO_USER; before calling require_admin_account it defines is_admin_account.
+# install_dir, version_path (the VERSION file inside an install) and SUDO_USER; before calling require_admin_account it defines is_admin_account.
 
 # --- The caller must be an admin ---------------------------------------------------------------------
 
@@ -76,16 +76,55 @@ refuse_unless_root_only() {
     [ -z "$unsafe" ] || fail "$1 must be owned by root and not writable by group or others"
 }
 
-# Moves the old install aside, puts the staged one in its place, then deletes the old one.
+# The install that the last install replaced is kept beside it, so that a rollback can put it back.
+set_kept_install_paths() {
+    previous_dir=$(/usr/bin/dirname "$install_dir")/.mac-node-previous
+    swap_dir=$(/usr/bin/dirname "$install_dir")/.mac-node-swap
+}
+
+is_present() {
+    [ -e "$1" ] || [ -L "$1" ]
+}
+
+# Repairs what an interrupted install or rollback left: no install_dir, or a half-done swap.
+recover_install_dir() {
+    set_kept_install_paths
+    if ! is_present "$install_dir"; then
+        if is_present "$swap_dir"; then
+            /bin/mv "$swap_dir" "$install_dir"
+        elif is_present "$previous_dir"; then
+            /bin/mv "$previous_dir" "$install_dir"
+        fi
+    elif is_present "$swap_dir"; then
+        /bin/mv "$swap_dir" "$previous_dir"
+    fi
+}
+
+# Puts the staged install in place and keeps the one it replaces, instead of the one kept before. Installing the same
+# version again keeps what was kept, so that a rollback still leads to the version before.
 replace_install_dir() {
     stage_dir=$1
-    previous_dir=$(/usr/bin/dirname "$install_dir")/.mac-node-previous
-    [ ! -e "$previous_dir" ] || fail "$previous_dir is left over from an earlier run; look at it, then remove it"
-    if [ -e "$install_dir" ] || [ -L "$install_dir" ]; then
+    recover_install_dir
+    if /usr/bin/cmp -s "$install_dir/$version_path" "$stage_dir/$version_path"; then
+        /bin/rm -rf "$install_dir"
+    elif is_present "$install_dir"; then
+        /bin/rm -rf "$previous_dir"
         /bin/mv "$install_dir" "$previous_dir"
     fi
     /bin/mv "$stage_dir" "$install_dir"
-    if [ -e "$previous_dir" ] || [ -L "$previous_dir" ]; then
-        /bin/rm -rf "$previous_dir"
+}
+
+# Exchanges the install with the kept one. A swap that was interrupted after the kept one was put in place is only
+# finished: swapping again would undo it.
+swap_with_previous_install() {
+    set_kept_install_paths
+    if is_present "$install_dir" && is_present "$swap_dir"; then
+        recover_install_dir
+        return 0
     fi
+    recover_install_dir
+    is_present "$previous_dir" || fail "there is no earlier install in $previous_dir to roll back to"
+    /bin/mv "$install_dir" "$swap_dir"
+    /bin/mv "$previous_dir" "$install_dir"
+    /bin/mv "$swap_dir" "$previous_dir"
 }
