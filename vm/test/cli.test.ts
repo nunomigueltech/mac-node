@@ -506,6 +506,13 @@ describe("wait-session", () => {
     assert.equal(out.at(-1), `Session ${sessionId} is active`);
   });
 
+  it("printsTheSessionsNote", async () => {
+    const { out } = await run(["wait-session", sessionId], {
+      session: () => sessionState("active", "Active", { note: "macOS changed." }),
+    });
+    assert.equal(out.at(-1), `Session ${sessionId} is active. macOS changed.`);
+  });
+
   it("asksForThirtySecondsAtATimeSoEveryCallKeepsThePlace", async () => {
     const asked: unknown[][] = [];
     await run(["wait-session", sessionId], {
@@ -712,9 +719,9 @@ describe("doctor", () => {
   it("printsVmChecksThenMacChecksWithFixesUnderProblemsAndExits1OnAFailure", async () => {
     const { exitCode, out } = await run(["doctor"], { doctor: () => ({ checks: macChecks }) });
     const names = out.filter((line) => /^[A-Z]+ [\w-]+:/.test(line)).map((line) => line.split(" ")[1]);
-    assert.deepEqual(names.slice(0, 10), [
+    assert.deepEqual(names.slice(0, 11), [
       "ssh-alias:", "host-key:", "egress-rule:", "mac-reachable:", "forced-command:",
-      "vm-install:", "mcp-registered:", "no-managed-mcp:", "timers:", "dev-mode:",
+      "vm-install:", "version:", "mcp-registered:", "no-managed-mcp:", "timers:", "dev-mode:",
     ]);
     assert.ok(out.includes("PASS disk: ok"));
     assert.ok(out.includes("WARN xcode: license not accepted"));

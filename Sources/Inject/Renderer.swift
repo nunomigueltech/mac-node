@@ -11,9 +11,9 @@ enum Renderer {
     struct Pixels { var width: Int, height: Int, bytes: [UInt8] }  // BGRA, premultiplied, top row first
 
     /// The window at `scale`, with the window behind it under a popover, or nil with the reason in the log.
-    static func picture(of window: NSWindow, scale: CGFloat) -> CGImage? {
+    static func picture(of window: NSWindow, scale: CGFloat, behind given: (image: CGImage, frame: CGRect)? = nil) -> CGImage? {
         let isPopover = "\(type(of: window))".contains("Popover")
-        let behind = isPopover ? backdrop(of: window, scale) : nil
+        let behind = given ?? (isPopover ? backdrop(of: window, scale) : nil)
         var pixels: Pixels?
         if let exception = caught({ pixels = rendered(window, scale, behind: behind) }) { say("renderer threw \(exception)") }
         return pixels.flatMap(image)

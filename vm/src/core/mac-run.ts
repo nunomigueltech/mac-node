@@ -170,6 +170,8 @@ export interface SessionStateResult {
   home_generation?: number;
   /** The locks a waiting session waits for. */
   waiting_for?: string[];
+  /** Something to tell the user, set at the session's start: a macOS change, or menus that are stand-ins. */
+  note?: string;
   last_activity_at: string;
 }
 

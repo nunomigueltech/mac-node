@@ -95,7 +95,9 @@ extension Commands {
     static func listMenu(_ path: [String]) throws -> [MenuEntry] {
         let menu = try path.isEmpty ? capturedMenu ?? findMenu(path) : findMenu(path, in: openMenu(holding: path))
         if menu !== NSApp.mainMenu { server.refresh(menu) }
-        return menu.items.filter { !$0.isSeparatorItem && !$0.isHidden }.map { item in
+        // The open menu is listed as its picture shows it: without the alternates that AppKit folds away.
+        let isOpen = capturedMenu != nil && menu !== NSApp.mainMenu && (path.isEmpty || openMenu(holding: path) != nil)
+        return menu.items.filter { !$0.isSeparatorItem && !$0.isHidden && !(isOpen && $0.isFoldedAway) }.map { item in
             MenuEntry(
                 title: menu === NSApp.mainMenu ? item.submenu?.title ?? item.title : item.title,
                 enabled: item.isEnabled, checked: item.state == .on, shortcut: shortcut(of: item),

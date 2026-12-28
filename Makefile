@@ -31,6 +31,7 @@ clean-dist:
 dist-mac:
 	rm -rf dist/mac dist/axe-fetch
 	mkdir -p dist/mac
+	git rev-parse HEAD > dist/mac/VERSION
 	swift build -c release
 	bin_path=$$(swift build -c release --show-bin-path); \
 	for product in mac-run mac-node-dispatch macui; do \
@@ -54,6 +55,7 @@ dist-mac:
 dist-vm:
 	rm -rf dist/vm dist/scripts
 	mkdir -p dist/vm dist/scripts
+	git rev-parse HEAD > dist/vm/VERSION
 	cp -R vm/src dist/vm/src
 	cp vm/package.json vm/package-lock.json dist/vm/
 	cd dist/vm && npm ci --omit=dev --ignore-scripts

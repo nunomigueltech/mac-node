@@ -178,6 +178,20 @@ import Testing
 }
 
 @Suite struct DoctorEvaluationTests {
+    @Test func warnsAboutAMacOSChangeAndFailedMenus() {
+        func evaluate(_ lastPassed: String?, _ menuProof: ProofRecords.MenuProof?) -> [DoctorProblem] {
+            DoctorEvaluation.evaluateMacOSProofs(current: "27.3 (B)", lastPassed: lastPassed, menuProof: menuProof)
+        }
+        #expect(evaluate(nil, nil).isEmpty)
+        #expect(evaluate("27.3 (B)", .passed).isEmpty)
+        #expect(evaluate("27.2 (A)", .passed).map(\.status) == [.warn])
+        // A failed check is not run again, so nothing says that a new start would.
+        let failed = evaluate("27.2 (A)", .failed("missing x"))
+        #expect(failed.map(\.status) == [.warn])
+        #expect(details(failed).contains("missing x; the checks last passed on 27.2 (A)"))
+        #expect(!failed.contains { $0.fix.contains("Start a live session") })
+    }
+
     private func details(_ problems: [DoctorProblem]) -> String { problems.map(\.detail).joined(separator: "; ") }
 
     @Test func buildsAPassingCheckWithEmptyFix() {
@@ -660,7 +674,7 @@ import Testing
         #expect(report.checks.map(\.name) == [
             "mac-ip", "build-volume", "folders", "console-user", "screen-awake", "display", "automation-mode",
             "wifi", "xcode", "ios-runtime", "simulators", "installed-tools", "xcdriver", "macui-permissions",
-            "xcode-disk-access", "authorized-key", "ssd-temperature", "memory-pressure", "free-disk", "internal-disk", "desktop", "last-cleanup", "drain",
+            "xcode-disk-access", "authorized-key", "ssd-temperature", "macos-proofs", "memory-pressure", "free-disk", "internal-disk", "desktop", "last-cleanup", "drain",
         ])
         #expect(report.checks.filter { $0.status == .pass }.allSatisfy { $0.fix.isEmpty })
         #expect(report.checks.first { $0.name == "authorized-key" }?.status == .warn)

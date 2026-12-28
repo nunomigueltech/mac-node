@@ -31,6 +31,8 @@ public func harnessBoot() {
         blockTextExits()
         blockExits()
         interceptAllPopUps()
+        // Set where the menu proof failed: the harness then draws its own menus and touches none of their parts.
+        if environment["HARNESS_STAND_IN_MENUS"] == nil { RealMenu.install() }
         watchParentAndMemory()
         Server.shared.watchPopovers()
         Server.shared.watchActivationPoints()
@@ -380,15 +382,17 @@ let otherProcessActions = [
 nonisolated(unsafe) var capturedMenu: NSMenu? { didSet { highlightedMenuPath = [] } }
 /// The highlighted item of the open menu, after the items whose open submenus lead to it (see `MenuArrows`).
 nonisolated(unsafe) var highlightedMenuPath: [Int] = [] { didSet { tellDelegatesOfOpenMenus() } }
-/// Where the open menu was asked for, which the picture draws it at.
+/// Where the open menu was asked for, and how.
 nonisolated(unsafe) var openMenuAnchor: NSPoint?
+nonisolated(unsafe) var openMenuPlacement = MenuPlacement.atPointer
 
 /// Keeps the menu that was asked onto the screen at the pointer, as the open one.
 @MainActor
-private func capture(_ menu: NSMenu?) {
+func capture(_ menu: NSMenu?, _ placement: MenuPlacement = .atPointer) {
     // AppKit lets the delegate fill the menu before it shows it.
     if let menu { Server.shared.refresh(menu) }
     openMenuAnchor = Commands.lastPoint
+    openMenuPlacement = placement
     capturedMenu = menu
 }
 
@@ -396,14 +400,14 @@ private func capture(_ menu: NSMenu?) {
 /// own methods, so the button's tracking is replaced too. Without that its menu's window is never ordered in.
 @MainActor
 private func interceptPopUpButtons() {
-    replace(NSPopUpButtonCell.self, "trackMouse:inRect:ofView:untilMouseUp:", { (cell: NSPopUpButtonCell, _: NSEvent, _: NSRect, view: NSView, _: Bool) -> Bool in
+    replace(NSPopUpButtonCell.self, "trackMouse:inRect:ofView:untilMouseUp:", { (cell: NSPopUpButtonCell, _: NSEvent, frame: NSRect, view: NSView, _: Bool) -> Bool in
         MainActor.assumeIsolated {
             // As AppKit does before it shows the menu: an app may fill it only then.
             NotificationCenter.default.post(name: NSPopUpButtonCell.willPopUpNotification, object: cell)
             if let button = view as? NSPopUpButton {
                 NotificationCenter.default.post(name: NSPopUpButton.willPopUpNotification, object: button)
             }
-            capture(cell.menu)
+            capture(cell.menu, .popUpButton(cell, frame: frame, in: view))
             if !cell.pullsDown, cell.indexOfSelectedItem >= 0 { highlightedMenuPath = [cell.indexOfSelectedItem] }
         }
         return true
@@ -421,18 +425,8 @@ func interceptAllPopUps() {
         for index in 0..<Int(count) {
             let name = NSStringFromSelector(method_getName(list[index]))
             guard name.hasPrefix("popUp") || name.hasPrefix("_popUp") else { continue }
-            // A class method gets the menu as its first argument; an instance method is the menu.
-            let block: @convention(block) (AnyObject, AnyObject?) -> Int = { me, first in
-                MainActor.assumeIsolated {
-                    capture((isClass ? first : me) as? NSMenu)
-                    // A menu asked to open with an item under the pointer starts highlighted there.
-                    if let item = first as? NSMenuItem, let index = capturedMenu?.items.firstIndex(of: item) {
-                        highlightedMenuPath = [index]
-                    }
-                }
-                return 0
-            }
-            method_setImplementation(list[index], imp_implementationWithBlock(block))
+            let ours = imp_implementationWithBlock(makePopUpBlock(name, isClass: isClass))
+            replacedPopUps.append((list[index], method_setImplementation(list[index], ours), ours))
         }
     }
 }
@@ -457,6 +451,7 @@ nonisolated(unsafe) var realOrderWindow: IMP?
 
 @MainActor
 func mayShow(_ window: AnyObject) -> Bool {
+    if RealMenu.keep(window) { return false }
     let name = NSStringFromClass(type(of: window))
     let allowed = shownClasses.contains(name)
     if classesSeen.insert(name).inserted { say("window class=\(name) \(allowed ? "shown-transparent" : "NEVER ORDERED IN")") }
@@ -491,24 +486,30 @@ func wrapReached(_ cls: AnyClass, _ name: String, _ make: (IMP, Selector) -> Any
 
 nonisolated(unsafe) var wrappedOnce = Set<Method>()
 
-@MainActor
-func blockOrderingAtTheSource() {
+/// Every loaded class that is `base` or inherits from it.
+func listClasses(inheritingFrom base: AnyClass) -> [AnyClass] {
     var count: UInt32 = 0
     guard let all = objc_copyClassList(&count) else { say("FATAL no class list"); _exit(94) }
     var classes: [AnyClass] = []
     // Raw pointers: reading the list as objects sends `retain` to every class, and one system class traps on it.
     let raw = UnsafeRawPointer(OpaquePointer(all)).assumingMemoryBound(to: UnsafeRawPointer.self)
-    let window = unsafeBitCast(NSWindow.self as AnyClass, to: UnsafeRawPointer.self)
+    let wanted = unsafeBitCast(base, to: UnsafeRawPointer.self)
     for index in 0..<Int(count) {
         var current: AnyClass? = unsafeBitCast(raw[index], to: AnyClass.self)
         while let cls = current {
-            if unsafeBitCast(cls, to: UnsafeRawPointer.self) == window {
+            if unsafeBitCast(cls, to: UnsafeRawPointer.self) == wanted {
                 classes.append(unsafeBitCast(raw[index], to: AnyClass.self))
                 break
             }
             current = class_getSuperclass(cls)
         }
     }
+    return classes
+}
+
+@MainActor
+func blockOrderingAtTheSource() {
+    var classes = listClasses(inheritingFrom: NSWindow.self)
     // The scan has been seen to yield no NSWindow, which left its own ordering methods unwrapped. Add the
     // base classes by name, whatever the scan says.
     for base: AnyClass in [NSWindow.self, NSPanel.self] + shownClasses.compactMap({ NSClassFromString($0) }) where !classes.contains(where: { $0 == base }) {
@@ -608,6 +609,7 @@ func proveGuard(_ mode: String) {
             }
             let own = NSApp.windows.first { $0.isVisible && listed($0) } ?? NSApp.windows.first { $0.isVisible }
             say("PROVE \(mode) showing at utc=\(Date().ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true)))")
+            if mode == "menu" { RealMenu.prove(over: own.flatMap { listed($0) ? $0 : nil }) }
             var proofs: [NSWindow] = []
             if mode == "block" {
                 let panel = make(UnknownProofPanel.self), child = make(UnknownProofWindow.self)

@@ -42,4 +42,18 @@ struct MenuArrowsTests {
         #expect(path(after: "right", from: [3, MenuArrows.noItem]) == [3, MenuArrows.noItem])
         #expect(path(after: "left", from: [3, MenuArrows.noItem]) == [3])
     }
+
+    @Test func aSectionHeaderIsNeverHighlighted() {
+        #expect(!MenuArrows.canHighlight(isEnabled: true, isHidden: false, isSeparator: false, isSectionHeader: true, isFoldedAway: false))
+        #expect(MenuArrows.canHighlight(isEnabled: true, isHidden: false, isSeparator: false, isSectionHeader: false, isFoldedAway: false))
+        #expect(!MenuArrows.canHighlight(isEnabled: false, isHidden: false, isSeparator: false, isSectionHeader: false, isFoldedAway: false))
+    }
+
+    @Test func anAlternateFoldsIntoTheItemAboveItOnly() {
+        #expect(MenuArrows.foldsAway(key: "w", modifiers: 2, above: "w", modifiers: 1))
+        #expect(!MenuArrows.foldsAway(key: "w", modifiers: 1, above: "w", modifiers: 1))
+        #expect(!MenuArrows.foldsAway(key: "q", modifiers: 2, above: "w", modifiers: 1))
+        #expect(!MenuArrows.canHighlight(
+            isEnabled: true, isHidden: false, isSeparator: false, isSectionHeader: false, isFoldedAway: true))
+    }
 }

@@ -38,6 +38,7 @@ import {
   type DoctorReport,
   type HostProbes,
 } from "../core/maintenance.ts";
+import { appendSessionNote } from "../core/sessions.ts";
 
 export interface CliIo {
   node: MacNode;
@@ -102,6 +103,9 @@ wait follows a job that mac_build or mac_test started until it ends, then prints
 wait-session waits until a UI session that waits in line for its resource is active, and keeps its place meanwhile: a waiting session gives up its place 120 s after the last poll, and wait-session asks about it at least every 30 s. If you are a subagent (started by another agent with its Agent tool), run "mac-test wait-session <session-id> --timeout 270" in the foreground with a command timeout of 330000 ms; on exit 3 run it again at once, until it exits with another code. Otherwise run "mac-test wait-session <session-id>" once as a background command, with a timeout of at least 65 minutes (3900000 ms). --timeout: 1 to 7200 seconds, default 3600. It exits 0 when the session is active, 70 when it ended, 3 when still not active at the timeout, 4 when the Mac was unreachable at the last check, 130 when interrupted.
 
 gc deletes old workspaces, results and build folders on the Mac; --dry-run lists what it would do. drain stops new jobs and waits until the Mac can be updated or restarted; drain --resume accepts jobs again. reap ends sessions whose keeper died and removes stale simulator copies. doctor checks the VM and the Mac and prints a fix for each problem.
+
+The owner updates the installed mac-node with "sh update-mac-node.sh" on their own computer (README "Updating");
+agents never run it.
 
 Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait limit, 4 Mac unreachable,
 5 cancelled, 6 job still running (wait --timeout), 64 usage error, 65 invalid input, 70 error, 130 interrupted.`;
@@ -400,11 +404,12 @@ async function waitUntilSessionActive(sessionId: string, requestedTimeoutSeconds
           return exitCodeInterrupted;
         }
         if (answer.state === "active") {
-          io.out(`Session ${sessionId} is active`);
+          io.out(appendSessionNote(`Session ${sessionId} is active`, answer));
           return 0;
         }
         if (answer.state === "ended") {
-          io.err(`Session ${sessionId} ended (${answer.end_reason ?? "unknown reason"}): ${answer.message}`);
+          const ended = `Session ${sessionId} ended (${answer.end_reason ?? "unknown reason"}): ${answer.message}`;
+          io.err(appendSessionNote(ended, answer));
           return exitCodeInternal;
         }
         const report = `${answer.state}: ${answer.message}`;

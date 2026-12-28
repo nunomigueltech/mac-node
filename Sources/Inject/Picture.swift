@@ -48,7 +48,10 @@ enum Picture {
         NSRect(origin: .zero, size: canvas.size).fill()
         for window in windows { draw(window, at: window.frame.offsetBy(dx: -canvas.minX, dy: -canvas.minY)) }
         if capturedMenu != nil {
-            menuAppearance.performAsCurrentDrawingAppearance { drawOpenMenus(in: canvas.size) }
+            if let problem = drawSystemMenus(into: bitmap, canvas: canvas) {
+                say("menu drawn by the harness: \(problem)")
+                menuAppearance.performAsCurrentDrawingAppearance { drawOpenMenus(in: canvas.size) }
+            }
         }
         if showsCursor { Cursor.draw(on: canvas) }
         NSGraphicsContext.restoreGraphicsState()
@@ -71,6 +74,34 @@ enum Picture {
         }
         NSColor(white: 0.55, alpha: 0.7).setStroke()
         NSBezierPath(roundedRect: frame, xRadius: cornerRadius, yRadius: cornerRadius).stroke()
+    }
+
+    /// AppKit's own menu windows, moved as one where they would leave the picture. Returns why they are not drawn,
+    /// or nil when they are.
+    private static func drawSystemMenus(into bitmap: CGContext, canvas: NSRect) -> String? {
+        let pointer = openMenuAnchor ?? NSPoint(x: canvas.minX + 40, y: canvas.maxY - 40)
+        return RealMenu.present(
+            openMenuChain(), path: highlightedMenuPath, placement: openMenuPlacement, pointer: pointer,
+            appearance: menuAppearance
+        ) { windows, popups, highlightedRow in
+            let box = popups.dropFirst().reduce(popups.first?.frame ?? .zero) { $0.union($1.frame) }
+            let dx = max(canvas.minX, min(box.minX, canvas.maxX - box.width)) - box.minX
+            // A menu taller than the picture shows its first rows, or as far down as it takes to show the highlighted one.
+            var dy = min(canvas.maxY - box.height, max(box.minY, canvas.minY)) - box.minY
+            if let row = highlightedRow {
+                dy += max(0, canvas.minY - (row.minY + dy))
+                dy -= max(0, row.maxY + dy - canvas.maxY)
+            }
+            for window in windows {
+                let frame = window.frame.offsetBy(dx: dx - canvas.minX, dy: dy - canvas.minY)
+                // Glass shows what lies behind it: the picture so far.
+                let behind = bitmap.makeImage().map {
+                    (image: $0, frame: CGRect(origin: CGPoint(x: -frame.minX, y: -frame.minY), size: canvas.size))
+                }
+                // The context is scaled to points already.
+                if let image = Renderer.picture(of: window, scale: scale, behind: behind) { bitmap.draw(image, in: frame) }
+            }
+        }
     }
 
     private nonisolated static let menuRowHeight: CGFloat = 20
@@ -131,7 +162,8 @@ enum Picture {
     }
 
     private static func makeRows(of menu: NSMenu, isOutermost: Bool) -> [MenuRow] {
-        let shown = MenuSeparators.tidy(menu.items.filter { !$0.isHidden }, isSeparator: \.isSeparatorItem)
+        let shown = MenuSeparators.tidy(
+            menu.items.filter { !$0.isHidden && !$0.isFoldedAway }, isSeparator: \.isSeparatorItem)
         let rows = shown.map { $0.isSeparatorItem ? MenuRow.separator : .item($0) }
         return (isOutermost ? [.harnessNote] : []) + rows
     }
