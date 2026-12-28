@@ -69,6 +69,21 @@ enum HiddenUIPlan {
             """
     }
 
+    /// The `.SwiftFileList` of `target` in the intermediates of one configuration folder, such as `Debug`. A workspace
+    /// also keeps the lists of its builds for other platforms, whose sources can differ and which can be newer, since
+    /// Xcode leaves a list that does not change as it is.
+    static func newestSwiftFileList(of target: String, configurationFolder: String, intermediates: URL) -> URL? {
+        let projects = (try? FileManager.default.contentsOfDirectory(at: intermediates, includingPropertiesForKeys: nil)) ?? []
+        return projects.filter { $0.pathExtension == "build" }
+            .compactMap { project -> (list: URL, modified: Date)? in
+                let list = project.appending(
+                    path: "\(configurationFolder)/\(target).build/Objects-normal/arm64/\(target).SwiftFileList")
+                let values = try? list.resourceValues(forKeys: [.contentModificationDateKey])
+                return values?.contentModificationDate.map { (list, $0) }
+            }
+            .max { $0.modified < $1.modified }?.list
+    }
+
     /// The source files of a `.SwiftFileList` of a build, which quotes or backslash-escapes what a shell would.
     static func sourceFiles(fromFileList text: String) -> [String] {
         text.split(separator: "\n").map { line in

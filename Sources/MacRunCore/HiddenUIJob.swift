@@ -73,12 +73,15 @@ extension JobExecution {
         }
         let builtApp = try readHiddenUIApp(
             at: xctestrun.deletingLastPathComponent().appending(path: appPath, directoryHint: .isDirectory))
+        // For example `Debug`, the folder that this build's products and intermediates are under.
+        let configurationFolder = URL(filePath: builtApp.path).deletingLastPathComponent().lastPathComponent
 
         let buildDirectory = layout.derivedDataDirectory.appending(path: "HiddenUI", directoryHint: .isDirectory)
         let packageDirectory = buildDirectory.appending(path: "package", directoryHint: .isDirectory)
         let scratchDirectory = layout.hiddenUIScratchDirectory
         let built = try buildHiddenUITests(
-            targets: targets.map(\.name), layer: layerDirectory, package: packageDirectory, scratch: scratchDirectory)
+            targets: targets.map(\.name), configurationFolder: configurationFolder, layer: layerDirectory,
+            package: packageDirectory, scratch: scratchDirectory)
         let tests = try HiddenUIPlan.selectTests(
             built.tests, only: request.only, includePerformance: request.includePerformance)
 
@@ -121,11 +124,12 @@ extension JobExecution {
     // MARK: Building
 
     private func buildHiddenUITests(
-        targets: [String], layer: URL, package: URL, scratch: URL
+        targets: [String], configurationFolder: String, layer: URL, package: URL, scratch: URL
     ) throws -> (bundles: [String: URL], tests: [HiddenTest]) {
         try holdingBuildLock {
             try setState(.building, "Building the UI tests for hidden copies")
-            try writeHiddenUIPackage(targets: targets, layer: layer, into: package)
+            try writeHiddenUIPackage(
+                targets: targets, configurationFolder: configurationFolder, layer: layer, into: package)
             let arguments =
                 XcodebuildInvocation.swiftBuildTests(
                     packageDirectory: package, scratchDirectory: scratch, cacheDirectory: paths.swiftPMCacheDirectory)
@@ -176,7 +180,9 @@ extension JobExecution {
     }
 
     /// The layer's sources and, unchanged, the sources Xcode compiled into each UI test target.
-    private func writeHiddenUIPackage(targets: [String], layer: URL, into package: URL) throws {
+    private func writeHiddenUIPackage(
+        targets: [String], configurationFolder: String, layer: URL, into package: URL
+    ) throws {
         var files = ["Package.swift": Data(try HiddenUIPlan.packageManifest(testTargets: targets).utf8)]
         for module in HiddenUIPlan.layerModules {
             for source in try swiftSources(in: layer.appending(path: module)) {
@@ -188,7 +194,7 @@ extension JobExecution {
             for source in layerTestSources {
                 files["Tests/\(target)/HiddenUILayer-\(source.lastPathComponent)"] = try Data(contentsOf: source)
             }
-            for source in try compiledSources(of: target) {
+            for source in try compiledSources(of: target, configurationFolder: configurationFolder) {
                 let text = try String(contentsOf: source, encoding: .utf8)
                 files["Tests/\(target)/\(source.lastPathComponent)"] = Data(
                     HiddenUIPlan.keepingLocation(of: text, at: source.path).utf8)
@@ -203,24 +209,15 @@ extension JobExecution {
     }
 
     /// The source files of the UI test target that are the client's own, not ones the build generated.
-    private func compiledSources(of target: String) throws -> [URL] {
-        let intermediates = layout.derivedDataDirectory.appending(path: "Build/Intermediates.noindex")
-        let projects = (try? FileManager.default.contentsOfDirectory(at: intermediates, includingPropertiesForKeys: nil)) ?? []
-        let fileLists = projects.filter { $0.pathExtension == "build" }.flatMap { project in
-            ((try? FileManager.default.contentsOfDirectory(at: project, includingPropertiesForKeys: nil)) ?? []).map {
-                $0.appending(path: "\(target).build/Objects-normal/arm64/\(target).SwiftFileList")
-            }
-        }
-        let newest = fileLists
-            .compactMap { list in
-                (try? list.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate).map { (list, $0) }
-            }
-            .max { $0.1 < $1.1 }?.0
-        guard let newest else {
+    private func compiledSources(of target: String, configurationFolder: String) throws -> [URL] {
+        let fileList = HiddenUIPlan.newestSwiftFileList(
+            of: target, configurationFolder: configurationFolder,
+            intermediates: layout.derivedDataDirectory.appending(path: "Build/Intermediates.noindex"))
+        guard let fileList else {
             throw CommandLineError.internalFailure("The build left no list of the sources of \(target)")
         }
         let sourcePrefix = layout.sourceDirectory.resolvingSymlinksInPath().path + "/"
-        let sources = HiddenUIPlan.sourceFiles(fromFileList: try String(contentsOf: newest, encoding: .utf8))
+        let sources = HiddenUIPlan.sourceFiles(fromFileList: try String(contentsOf: fileList, encoding: .utf8))
             .map { URL(filePath: $0).resolvingSymlinksInPath() }
             .filter { $0.path.hasPrefix(sourcePrefix) }
         guard !sources.isEmpty else {

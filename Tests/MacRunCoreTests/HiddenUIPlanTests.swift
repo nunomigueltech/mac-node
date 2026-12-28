@@ -22,6 +22,26 @@ struct HiddenUIPlanTests {
         #expect(HiddenUIPlan.sourceFiles(fromFileList: list) == ["/a/My App/One.swift", "/a/Two.swift"])
     }
 
+    @Test func takesTheFileListOfTheBuildInUseThoughAnotherPlatformsIsNewer() throws {
+        let intermediates = FileManager.default.temporaryDirectory.appending(path: "intermediates-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: intermediates) }
+        func writeList(_ sources: String, configurationFolder: String, modified: Date) throws {
+            let folder = intermediates.appending(
+                path: "App.build/\(configurationFolder)/AppUITests.build/Objects-normal/arm64")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let list = folder.appending(path: "AppUITests.SwiftFileList")
+            try Data(sources.utf8).write(to: list)
+            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: list.path)
+        }
+        try writeList("/a/One.swift\n/a/Two.swift\n", configurationFolder: "Debug", modified: Date(timeIntervalSince1970: 1))
+        try writeList("/a/Gone.swift\n", configurationFolder: "Debug-iphonesimulator", modified: Date(timeIntervalSince1970: 2))
+
+        let list = try #require(
+            HiddenUIPlan.newestSwiftFileList(of: "AppUITests", configurationFolder: "Debug", intermediates: intermediates))
+
+        #expect(try String(contentsOf: list, encoding: .utf8) == "/a/One.swift\n/a/Two.swift\n")
+    }
+
     @Test func listsOnlyTheTestsOfTheUITargets() {
         let listing = "AppUITests.AlphaUITests/testOpens\nOtherTests.OtherTests/testX\nBuilding for debugging...\n"
 
