@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import LiveCopyCore
 import UICore
 import XCDriverCore
@@ -46,6 +46,39 @@ enum HiddenElementTypes {
 
     static func type(role: String, subrole: String?) -> XCUIElement.ElementType {
         subrole.flatMap { bySubrole[$0] } ?? byRole[role] ?? .other
+    }
+}
+
+/// Whether the copy's picture, which shows `canvas` of the screen, shows the element at `index` where the tree has
+/// it. It does for an element that lies wholly inside its window, sheet or popover: beyond that the picture holds
+/// something else. Menus and the menu bar are not drawn at their places in the tree.
+func isShownInPicture(_ index: Int, of nodes: [HiddenElementNode], showing canvas: CGRect) -> Bool {
+    func findPath(from position: Int) -> [HiddenElementNode]? {
+        if position == index { return [nodes[position]] }
+        for child in nodes[position].children {
+            if let rest = findPath(from: child) { return [nodes[position]] + rest }
+        }
+        return nil
+    }
+    // Without the application, which is the first node.
+    guard let path = findPath(from: 0)?.dropFirst(), let root = path.first, let element = path.last else { return false }
+    let notDrawnAtTheirPlace: Set<XCUIElement.ElementType> = [.menuBar, .menuBarItem, .menu, .menuItem]
+    guard !path.contains(where: { notDrawnAtTheirPlace.contains($0.type) }) else { return false }
+    let window = path.last { [.sheet, .dialog, .popover].contains($0.type) } ?? root
+    // Half a point, for frames that are not whole points.
+    let shown = window.frame.intersection(canvas).insetBy(dx: -0.5, dy: -0.5)
+    return !element.frame.isEmpty && shown.contains(element.frame)
+}
+
+/// The part of the picture at `frame`, a frame on the screen, at the picture's own scale.
+func cropPicture(_ png: Data, showing canvas: CGRect, to frame: CGRect) -> Data? {
+    guard canvas.width > 0, let picture = NSBitmapImageRep(data: png)?.cgImage else { return nil }
+    let scale = CGFloat(picture.width) / canvas.width
+    let pixels = CGRect(
+        x: ((frame.minX - canvas.minX) * scale).rounded(), y: ((frame.minY - canvas.minY) * scale).rounded(),
+        width: (frame.width * scale).rounded(), height: (frame.height * scale).rounded())
+    return picture.cropping(to: pixels).flatMap {
+        NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:])
     }
 }
 

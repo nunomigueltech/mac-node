@@ -339,8 +339,33 @@ class XCUIElement: XCUIElementTypeQueryProvider, XCUIScreenshotProviding {
         typingCopy(file: file, line: line)?.key(key, modifierFlags, file: file, line: line)
     }
 
-    /// The whole picture of the copy, also for one element.
-    func screenshot() -> XCUIScreenshot { XCUIScreenshot(pngRepresentation: app.copy?.picture() ?? Data()) }
+    /// The element's part of the copy's picture, and for the app the whole picture. An element that the picture does
+    /// not show fails the test: any other picture would pass for the element's own.
+    func screenshot() -> XCUIScreenshot {
+        let none = XCUIScreenshot(pngRepresentation: Data())
+        var look: (nodes: [HiddenElementNode], index: Int)?
+        if self !== app {
+            look = settledLook(file: origin.file, line: origin.line)
+            if look == nil { return none }
+        }
+        guard let copy = app.copy else {
+            XCTFail("A picture is taken before a hidden copy was launched", file: origin.file, line: origin.line)
+            return none
+        }
+        guard let picture = copy.picture() else {
+            HiddenTestRun.failUnsupported("a picture of an app without a window", file: origin.file, line: origin.line)
+            return none
+        }
+        guard let look else { return XCUIScreenshot(pngRepresentation: picture.png) }
+        guard isShownInPicture(look.index, of: look.nodes, showing: picture.canvas),
+            let part = cropPicture(picture.png, showing: picture.canvas, to: look.nodes[look.index].frame)
+        else {
+            HiddenTestRun.failUnsupported(
+                "a picture of \(path), which the copy's picture does not show", file: origin.file, line: origin.line)
+            return none
+        }
+        return XCUIScreenshot(pngRepresentation: part)
+    }
 
     func coordinate(withNormalizedOffset offset: CGVector) -> XCUICoordinate {
         XCUICoordinate(element: self, normalized: offset, extra: .zero)
