@@ -53,7 +53,7 @@ A UI session that finds the desktop or a simulator slot taken waits in line for 
 
 If a tool says the Mac is unreachable or draining for maintenance, or `mac_job` reports `unreachable_retrying`, nothing is wrong with your code. Jobs keep running on the Mac when the connection drops. Wait and call again, as above. Do not report it as a test failure, and do not change code because of it.
 
-When the Mac is draining, a new job or session fails with exit 75. Wait several minutes before you try again, and do not loop. Jobs and sessions that already exist keep running.
+When the Mac is draining, a new job or session fails with exit 75. Wait several minutes before you try again, and do not loop. Jobs and sessions that already exist keep running. The owner may be updating mac-node: never run `mac-test drain --resume` yourself.
 
 ## A step for the owner at the Mac is not a failure
 
