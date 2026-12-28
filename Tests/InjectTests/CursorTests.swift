@@ -184,11 +184,13 @@ final class CursorTests: XCTestCase {
             NSCursor.unhide()
             XCTAssertEqual(entryCount, 0)
 
+            // The pointer's way out crosses the view, which may hear of it then.
             try move(to: beside, in: window)
+            let countOutside = entryCount
             // The move that brings the pointer in shows the cursor again, before the view hears of it.
             NSCursor.setHiddenUntilMouseMoves(true)
             try move(to: over, in: window)
-            XCTAssertEqual(entryCount, 1)
+            XCTAssertEqual(entryCount, countOutside + 1)
         }
     }
 
