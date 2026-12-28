@@ -383,11 +383,26 @@ extension JobExecution {
             HiddenTestReport.self, from: Data(contentsOf: folder.appending(path: HiddenTestReport.fileName)))
         var report = HiddenUIPlan.judge(written, exit: exit, limitSeconds: limitSeconds)
         // The copy's own guard says so in its log, also when the test's process left no report.
-        if readHarnessLogs(in: folder).contains(where: HiddenUIPlan.showsVisibleCopy) { report.wasCopyVisible = true }
+        let harnessLogs = readHarnessLogs(in: folder)
+        if harnessLogs.contains(where: HiddenUIPlan.showsVisibleCopy) { report.wasCopyVisible = true }
+        keepCrashedCopyLogs(harnessLogs.filter(HiddenUIPlan.showsCrash), of: test)
         let picture = folder.appending(path: HiddenTestReport.pictureFileName)
         log("\(test.identifier): \(report.outcome.rawValue)")
         return HiddenTestResult(
             test: test, report: report, pictureFile: FileManager.default.fileExists(atPath: picture.path) ? picture : nil)
+    }
+
+    /// The stage goes with the job, so the whole log of a crashed copy is kept in the results folder.
+    private func keepCrashedCopyLogs(_ harnessLogs: [String], of test: HiddenTest) {
+        for (index, harnessLog) in harnessLogs.enumerated() {
+            let name = "crash-logs/\(HiddenUIStage.fileName(of: test))-\(index + 1).log"
+            attempt("keep the log of a crashed copy of \(test.identifier)") {
+                let file = resultsDirectory.appending(path: name)
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(harnessLog.utf8).write(to: file)
+                log("\(test.identifier): a copy crashed, its log is in \(name)")
+            }
+        }
     }
 
     /// The harness logs of the copies that the test of `folder` launched, each in a folder of its own.

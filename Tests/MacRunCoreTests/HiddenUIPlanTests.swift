@@ -118,6 +118,11 @@ struct HiddenUIPlanTests {
         #expect(HiddenUIPlan.showsVisibleCopy(harnessLog: "start\n\(line)\n") == wasVisible)
     }
 
+    @Test(arguments: [("GUARD FIRED crash signal=10", true), ("GUARD FIRED frontmost", false), ("END parent gone", false)])
+    func readsFromTheGuardsLogWhetherACopyCrashed(line: String, hasCrashed: Bool) {
+        #expect(HiddenUIPlan.showsCrash(harnessLog: "start\n\(line)\n") == hasCrashed)
+    }
+
     @Test func keepsATestsOwnYesAndDropsThePreferenceWithItsValue() throws {
         let arguments = try CopyLaunch.arguments(forTestLaunch: [
             "-ApplePersistenceIgnoreState", "YES", "--clean-store", "-Verbose", "YES",

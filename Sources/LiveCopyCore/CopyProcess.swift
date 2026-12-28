@@ -192,10 +192,13 @@ public struct CopyLaunch: Sendable {
         }
     }
 
-    /// The last lines the harness wrote, without the watchdog's heartbeat.
+    /// The last lines the harness wrote, without the watchdog's heartbeat and a crash's backtrace, which would push out
+    /// the lines that say what happened.
     public static func tail(of log: URL) -> String {
         let text = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
-        let lines = text.split(separator: "\n").filter { !$0.contains("beat samples") && !$0.contains("drag blocked") }
+        let lines = text.split(separator: "\n").filter {
+            !$0.contains("beat samples") && !$0.contains("drag blocked") && !$0.hasPrefix("GUARD CRASH ")
+        }
         return lines.suffix(6).joined(separator: " | ")
     }
 }

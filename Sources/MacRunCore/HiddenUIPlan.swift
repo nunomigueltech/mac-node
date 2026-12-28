@@ -168,6 +168,11 @@ enum HiddenUIPlan {
         ["FIRED visible-window", "FIRED frontmost", "FIRED window-list-unreadable"].contains(where: harnessLog.contains)
     }
 
+    /// Whether a copy's harness log says that it crashed. The log then holds the backtrace.
+    static func showsCrash(harnessLog: String) -> Bool {
+        harnessLog.contains("FIRED crash")
+    }
+
     /// The job's results. `screenshots` names each failed test's picture relative to the results folder. A selected
     /// test without a result makes the job an error.
     static func summarize(
