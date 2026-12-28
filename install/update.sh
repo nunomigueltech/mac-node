@@ -354,11 +354,12 @@ plan_update() {
 
 # A machine is rolled back only when what it runs is what the last update installed and an earlier install is kept.
 # The installers' rollback is a swap, so a machine that an interrupted rollback already put back is not swapped again.
-# It can be swapped when that rollback left no readable install, which the installer repairs first.
+# It can be swapped when that rollback left no install folder, which the installer repairs first. An install made
+# before VERSION files has no commit either, so the folder is checked: $2 is on_vm or on_mac, $3 the install folder.
 can_roll_back() {
     [ "$1" = "$target" ] && return 0
     case "$unfinished_run" in
-        "rollback "*) [ -z "$1" ] ;;
+        "rollback "*) [ -z "$1" ] && "$2" "test ! -d $3" ;;
         *) false ;;
     esac
 }
@@ -366,14 +367,14 @@ can_roll_back() {
 plan_rollback() {
     target=$(read_vm_setting lastTarget | read_commit || true)
     [ -n "$target" ] || fail "there is no record of an update to roll back"
-    if ! can_roll_back "$mac_commit"; then
+    if ! can_roll_back "$mac_commit" on_mac "$mac_install_dir"; then
         say "Mac: the last update did not replace what it runs; left as it is"
     elif on_mac "test -d $(dirname "$mac_install_dir")/.mac-node-previous"; then
         should_install_mac=true
     else
         say "Mac: no earlier install is kept"
     fi
-    if ! can_roll_back "$vm_commit"; then
+    if ! can_roll_back "$vm_commit" on_vm "$vm_install_dir"; then
         say "VM: the last update did not replace what it runs; left as it is"
     elif on_vm "test -d $(dirname "$vm_install_dir")/.mac-node-previous"; then
         should_install_vm=true

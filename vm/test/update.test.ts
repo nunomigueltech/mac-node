@@ -91,12 +91,11 @@ echo "$HOST sudo $*" >> "$EVENTS"
 [ "\${FAIL:-}" != "$HOST-install" ] || exit 1
 [ "\${FAIL:-}" != rollback-interrupted ] || [ "$HOST \${2:-}" != "mac rollback" ] || exit 1
 touch "$WORLD/installed"
-installed="$WORLD/$HOST-installed/$([ "$HOST" = vm ] && echo lib/mac-node/vm || echo libexec/mac-node)"
-previous="$WORLD/$HOST-installed/$([ "$HOST" = vm ] && echo lib || echo libexec)/.mac-node-previous"
+if [ "$HOST" = vm ]; then root="$WORLD/vm-installed/lib" version=vm/VERSION; else root="$WORLD/mac-installed/libexec" version=VERSION; fi
 if [ "\${2:-}" = rollback ]; then
-  cat "$previous/VERSION" > "$installed/VERSION"
+  mv "$root/mac-node" "$root/.mac-node-swap" && mv "$root/.mac-node-previous" "$root/mac-node" && mv "$root/.mac-node-swap" "$root/.mac-node-previous"
 else
-  mkdir -p "$previous" && cp "$installed/VERSION" "$previous/VERSION" && cp dist/VERSION "$installed/VERSION"
+  rm -rf "$root/.mac-node-previous" && cp -R "$root/mac-node" "$root/.mac-node-previous" && cp dist/VERSION "$root/mac-node/$version"
 fi
 `,
 };
@@ -109,6 +108,7 @@ interface World {
   run: (args?: string[], options?: { answer?: string; env?: Record<string, string>; script?: string }) => ReturnType<typeof runScript>;
   events: () => string[];
   installed: (machine: "vm" | "mac") => string;
+  removeVersionFiles: () => void;
   record: () => string;
   head: (machine: "vm" | "mac") => string;
 }
@@ -171,7 +171,8 @@ function createWorld({ changedPath = "Sources/a.swift", vmClone = "mac-node", ma
     configFile,
     run: (args = [], { answer = "y", env: extra = {}, script = updateScript } = {}) => runScript(script, args, `${answer}\n`, { ...env, ...extra }),
     events: () => (fs.existsSync(eventsFile) ? fs.readFileSync(eventsFile, "utf8").trim().split("\n") : []),
-    installed: (machine) => fs.readFileSync(versionFiles[machine], "utf8").trim(),
+    installed: (machine) => (fs.existsSync(versionFiles[machine]) ? fs.readFileSync(versionFiles[machine], "utf8").trim() : ""),
+    removeVersionFiles: () => Object.values(versionFiles).forEach((file) => fs.rmSync(file)),
     head: (machine) => git(clones[machine], "rev-parse", "HEAD"),
     record: () => git(clones.vm, "config", "--default", "", "--get", "macnode.unfinishedRun"),
   };
@@ -332,6 +333,19 @@ describe("update.sh", () => {
     ]);
     assert.equal(world.installed("vm"), world.oldCommit);
     assert.equal(world.installed("mac"), world.oldCommit);
+  });
+
+  it("keeps an earlier install without VERSION when a failed rollback is run again", () => {
+    const world = createWorld();
+    world.removeVersionFiles();
+    world.run();
+    assert.notEqual(world.run(["--rollback"], { env: { FAIL: "doctor" } }).exitCode, 0);
+    const earlierEvents = world.events().length;
+    const { exitCode, output } = world.run(["--rollback"]);
+    assert.equal(exitCode, 0, output);
+    assert.deepEqual(world.events().slice(earlierEvents), [...logins, "agent doctor", "agent drain --resume"]);
+    assert.equal(world.installed("vm"), "");
+    assert.equal(world.installed("mac"), "");
   });
 
   it("does not claim the Mac resumed when the connection is lost while draining", () => {
