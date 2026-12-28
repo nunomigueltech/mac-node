@@ -75,6 +75,7 @@ struct AuditEngine {
             throw makeAuditError("AccessibilityAudit.framework did not load: \(String(cString: dlerror()))")
         }
         try Self.replaceScreenCapture()
+        try Self.replaceObserverRegistration()
         let managers: AnyClass = try Self.find("AXAuditPluginManager")
         try Self.require(managers, "sharedManager")
         guard let manager = (managers as AnyObject).perform(NSSelectorFromString("sharedManager"))?.takeUnretainedValue()
@@ -178,6 +179,24 @@ struct AuditEngine {
         guard let list = class_copyMethodList(cls, &count) else { return [] }
         defer { free(list) }
         return (0..<Int(count)).map { NSStringFromSelector(method_getName(list[$0])) }
+    }
+
+    /// The engine observes the app it audits for changes, which one audit does not need, and macOS crashes a copy that
+    /// does: HIServices writes an observer's list of notifications on one thread while the thread that hears of a
+    /// view of another process joining the app reads it, without a lock. So the framework gets no observer at all.
+    @MainActor
+    private static func replaceObserverRegistration() throws {
+        let manager: AnyClass = try find("AXFObserverManagerIPC")
+        let register = "addObserver:selector:name:element:application:queue:"
+        // A block that takes other arguments than the method's would crash the copy.
+        guard Cursor.hasMethod(manager, register, types: "B@:@:@@@@") else {
+            throw makeAuditError("\(NSStringFromClass(manager)) has no method \(register) with the expected types")
+        }
+        typealias Register = @convention(block) (
+            AnyObject, AnyObject?, Selector?, AnyObject?, AnyObject?, AnyObject?, AnyObject?
+        ) -> ObjCBool
+        let skip: Register = { _, _, _, _, _, _, _ in true }
+        try replaceMethod(register, of: manager, skip)
     }
 
     /// The engine finds its target among the applications that LaunchServices lists, where a hidden copy is not.

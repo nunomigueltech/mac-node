@@ -56,6 +56,7 @@ enum TestStagePlanner {
 
 enum StageFolders {
     static let hiddenUIFolderName = "hidden-ui"
+    static let unopenedLockReason = "the workspace lock cannot be opened"
 
     /// The folders of the stage root whose processes run without the desktop, which its holder must leave alone:
     /// the folders of live sessions whose keeper is alive, and the `hidden-ui` folder of each workspace in a job.
@@ -70,17 +71,23 @@ enum StageFolders {
 
     /// Every folder under the stage root named like a workspace id; other names, such as `.trash`, are ignored.
     /// A missing stage root has no stages. Asks the lock without creating its file.
-    static func read(paths: MacTestPaths) throws -> [StageSnapshot] {
+    static func read(
+        paths: MacTestPaths,
+        askLock: (NamedLock) -> (isHeld: Bool, isRefused: Bool) = {
+            (LockAcquisition.isHeldWithoutCreatingFile($0), false)
+        }
+    ) throws -> [StageSnapshot] {
         let stageRoot = paths.stageRoot
         guard let entryNames = try? FileManager.default.contentsOfDirectory(atPath: stageRoot.path(percentEncoded: false))
         else { return [] }
         let stageDeletion = try ConfinedDeletion(root: stageRoot)
         let locks = LockTable(paths: paths)
         return try entryNames.compactMap { WorkspaceID(validating: $0) }.map { id in
-            StageSnapshot(
+            let jobLock = askLock(locks.workspaceLock(workspaceID: id.rawValue))
+            return StageSnapshot(
                 workspaceID: id.rawValue, bytes: try stageDeletion.allocatedSize(of: id.rawValue),
                 lastUsedAt: readLastUsedAt(of: id, in: stageRoot),
-                isJobLockHeld: LockAcquisition.isHeldWithoutCreatingFile(locks.workspaceLock(workspaceID: id.rawValue)))
+                isJobLockHeld: jobLock.isHeld, isJobLockRefused: jobLock.isRefused)
         }
     }
 

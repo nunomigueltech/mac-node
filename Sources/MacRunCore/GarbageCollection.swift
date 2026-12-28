@@ -105,6 +105,8 @@ struct WorkspaceSnapshot: Equatable {
     let results: [ResultsFolderSnapshot]
     let isJobLockHeld: Bool
     let hasLiveSession: Bool
+    /// Why no rule may touch the workspace: a file that decides about it cannot be opened.
+    var unopenedFileReason: String? = nil
 }
 
 /// A workspace's stage on the internal disk.
@@ -114,6 +116,8 @@ struct StageSnapshot: Equatable {
     /// `.distantPast` for a stage without a `.last-used` file, so it counts as the oldest.
     let lastUsedAt: Date
     let isJobLockHeld: Bool
+    /// The lock counts as held only because it cannot be opened.
+    var isJobLockRefused = false
 }
 
 /// A session's folder on the internal disk.
@@ -311,6 +315,7 @@ struct GarbageCollectionPlanner {
 
     private func reasonToLeaveAlone(_ workspace: WorkspaceSnapshot) -> String? {
         if workspace.hasLiveSession { return "a UI session uses the workspace" }
+        if let unopenedFileReason = workspace.unopenedFileReason { return unopenedFileReason }
         if workspace.isJobLockHeld { return "a job holds the workspace lock" }
         return nil
     }
@@ -328,7 +333,9 @@ struct GarbageCollectionPlanner {
     private mutating func removeStage(_ stage: StageSnapshot, rule: GarbageCollectionRule, reason: String) {
         plannedStageIDs.insert(stage.workspaceID)
         if stage.isJobLockHeld {
-            skip(rule, stage.workspaceID, root: .stage, bytes: stage.bytes, "a job holds the workspace lock")
+            let skipReason =
+                stage.isJobLockRefused ? StageFolders.unopenedLockReason : "a job holds the workspace lock"
+            skip(rule, stage.workspaceID, root: .stage, bytes: stage.bytes, skipReason)
         } else {
             delete(rule, stage.workspaceID, root: .stage, bytes: stage.bytes, reason)
         }

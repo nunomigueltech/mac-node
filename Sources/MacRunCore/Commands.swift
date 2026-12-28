@@ -270,9 +270,7 @@ struct MacRun {
 
         output.resultsDirectory = result.resultsDirectory
         let summaryFile = URL(filePath: result.resultsDirectory).appending(path: "summary.json")
-        if FileManager.default.fileExists(atPath: summaryFile.path(percentEncoded: false)) {
-            output.summary = try ContractJSON.read(ResultSummary.self, from: summaryFile)
-        }
+        output.summary = try ContractJSON.readIfPresent(ResultSummary.self, from: summaryFile)
         return output
     }
 

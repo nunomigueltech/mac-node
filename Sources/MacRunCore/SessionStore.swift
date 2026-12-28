@@ -204,17 +204,21 @@ struct SessionStore: Sendable {
         return entryNames.compactMap { SessionID(validating: $0) }.sorted()
     }
 
-    /// The internal folders of the live sessions whose keeper is alive.
+    /// The internal folders of the live sessions whose keeper is alive. A session whose target cannot be read counts
+    /// as live: a folder left out here has its processes stopped as leftovers.
     func listRunningLiveSessionDirectories() -> [URL] {
         let ids = (try? listSessionIDs()) ?? []
-        return ids.filter { (try? readRequest($0))?.target == .live && isKeeperAlive($0) }
+        return ids.filter { id in
+            let target = (try? readRequest(id))?.target
+            return (target == .live || target == nil) && isKeeperAlive(id)
+        }
             .map { files(for: $0).internalDirectory }
     }
 
     private func read<Value: Decodable>(_ type: Value.Type, from file: URL, of id: SessionID) throws -> Value {
-        guard FileManager.default.fileExists(atPath: file.path) else {
+        guard let value = try ContractJSON.readIfPresent(type, from: file) else {
             throw SessionStoreError.notFound(id)
         }
-        return try ContractJSON.read(type, from: file)
+        return value
     }
 }

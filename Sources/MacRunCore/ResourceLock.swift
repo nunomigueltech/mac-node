@@ -192,12 +192,15 @@ public struct LockTable: Sendable {
 /// Lock files are never deleted: flock state lives in the kernel, the file only carries the holder JSON.
 public enum LockAcquisition {
     /// Like `isHeld`, but asks the kernel without creating the lock file, so that a dry run leaves no trace.
-    public static func isHeldWithoutCreatingFile(_ lock: NamedLock) -> Bool {
-        let descriptor = open(lock.fileURL.path, O_RDONLY | O_CLOEXEC)
-        guard descriptor >= 0 else { return false }
-        defer { close(descriptor) }
-        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { return errno == EWOULDBLOCK }
-        return false
+    public static func isHeldWithoutCreatingFile(_ lock: NamedLock, report: ((String) -> Void)? = nil) -> Bool {
+        do {
+            let descriptor = try openFile(of: lock, flags: O_RDONLY)
+            defer { close(descriptor) }
+            guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { return errno == EWOULDBLOCK }
+            return false
+        } catch {
+            return countsAsHeld(error, report: report)
+        }
     }
 
     /// Non-blocking. Returns nil when another open file description holds the lock.
@@ -207,8 +210,7 @@ public enum LockAcquisition {
             at: lock.fileURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        let descriptor = open(lock.fileURL.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o644)
-        guard descriptor >= 0 else { throw posixError(opening: lock) }
+        let descriptor = try openFile(of: lock, flags: O_RDWR | O_CREAT)
 
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
             let failureCode = errno
@@ -271,11 +273,33 @@ public enum LockAcquisition {
         return try? makeDecoder().decode(LockHolder.self, from: json)
     }
 
-    public static func isHeld(_ lock: NamedLock) -> Bool {
+    /// Also true for a lock that macOS keeps refusing to open, so that nothing it guards is deleted or stopped on a
+    /// guess. Before signalling the holder, ask `tryAcquire`, which throws in that case.
+    public static func isHeld(_ lock: NamedLock, report: ((String) -> Void)? = nil) -> Bool {
         do {
             return try tryAcquire(lock, holder: nil) == nil
         } catch {
-            return false
+            return countsAsHeld(error, report: report)
+        }
+    }
+
+    /// Whether `error` is a lasting refusal, which makes the lock count as held. It is reported, to standard error
+    /// unless the caller takes it.
+    private static func countsAsHeld(_ error: any Error, report: ((String) -> Void)?) -> Bool {
+        guard let refusal = error as? RefusedFileAccess.LastingRefusal else { return false }
+        if let report {
+            report(refusal.description)
+        } else {
+            reportOnStandardError("mac-run: \(refusal)")
+        }
+        return true
+    }
+
+    private static func openFile(of lock: NamedLock, flags: Int32) throws -> Int32 {
+        try RefusedFileAccess.retrying(lock.fileURL) {
+            let descriptor = open(lock.fileURL.path, flags | O_CLOEXEC, 0o644)
+            guard descriptor >= 0 else { throw posixError(opening: lock) }
+            return descriptor
         }
     }
 

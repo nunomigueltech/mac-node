@@ -16,7 +16,17 @@ enum ContractJSON {
     static func read<Value: Decodable>(_ type: Value.Type, from file: URL) throws -> Value {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode(type, from: Data(contentsOf: file))
+        let json = try RefusedFileAccess.retrying(file) { try Data(contentsOf: file) }
+        return try decoder.decode(type, from: json)
+    }
+
+    /// Nil when there is no such file. A file that macOS refuses to open is an error, never a missing one.
+    static func readIfPresent<Value: Decodable>(_ type: Value.Type, from file: URL) throws -> Value? {
+        do {
+            return try read(type, from: file)
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        }
     }
 }
 
@@ -370,7 +380,8 @@ public struct JobStore: Sendable {
     /// Reads from `offset` to the end of the log. When more than `maxBytes` are available only the
     /// last `maxBytes` are returned, starting at a line boundary when the tail contains one.
     public func readLog(_ id: JobID, fromOffset offset: UInt64, maxBytes: Int) throws -> LogChunk {
-        let handle = try FileHandle(forReadingFrom: files(for: id).log)
+        let logFile = files(for: id).log
+        let handle = try RefusedFileAccess.retrying(logFile) { try FileHandle(forReadingFrom: logFile) }
         defer { try? handle.close() }
 
         let size = try handle.seekToEnd()
@@ -398,9 +409,7 @@ public struct JobStore: Sendable {
     }
 
     public func readResult(_ id: JobID) throws -> JobResult? {
-        let resultFile = files(for: id).result
-        guard FileManager.default.fileExists(atPath: resultFile.path) else { return nil }
-        return try ContractJSON.read(JobResult.self, from: resultFile)
+        try ContractJSON.readIfPresent(JobResult.self, from: files(for: id).result)
     }
 
     public func requestCancel(_ id: JobID) throws {
@@ -428,9 +437,9 @@ public struct JobStore: Sendable {
     }
 
     private func read<Value: Decodable>(_ type: Value.Type, from file: URL, of id: JobID) throws -> Value {
-        guard FileManager.default.fileExists(atPath: file.path) else {
+        guard let value = try ContractJSON.readIfPresent(type, from: file) else {
             throw JobStoreError.notFound(id)
         }
-        return try ContractJSON.read(type, from: file)
+        return value
     }
 }
