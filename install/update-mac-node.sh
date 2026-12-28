@@ -18,7 +18,7 @@ mac_install_dir=${MAC_NODE_MAC_INSTALL_DIR:-/usr/local/libexec/mac-node}
 
 print_help() {
     cat <<'HELP'
-usage: sh update.sh [--check | --force | --rollback | --help]
+usage: sh update-mac-node.sh [--check | --force | --rollback | --help]
 
   (no option)  show what is new, ask, then build, drain, install, check and resume
   --check      only show what is new, and which configuration and connections are used
@@ -280,9 +280,9 @@ read_installed_commits() {
 }
 
 notice_outdated_copy() {
-    if ! read_remote on_vm "git -C \"$vm_dir\" show $target:install/update.sh" | cmp -s - "$0"; then
-        say "note: this copy differs from install/update.sh at $(short "$target"). To refresh it after this run:"
-        echo "  ssh $vm_ssh 'git -C \"$vm_dir\" show $target:install/update.sh' > '$0.new' && mv '$0.new' '$0'"
+    if ! read_remote on_vm "git -C \"$vm_dir\" show $target:install/update-mac-node.sh" | cmp -s - "$0"; then
+        say "note: this copy differs from install/update-mac-node.sh at $(short "$target"). To refresh it after this run:"
+        echo "  ssh $vm_ssh 'git -C \"$vm_dir\" show $target:install/update-mac-node.sh' > '$0.new' && mv '$0.new' '$0'"
     fi
 }
 
@@ -306,7 +306,7 @@ is_mac_affected() {
             case "$changed_path" in
                 Sources/* | HiddenUILayer/* | xcdriver/*) exit 0 ;;
                 "" | vm/* | docs/* | agent-skill/* | *.md | Tests/* | ci/* | .github/*) ;;
-                install/vm.sh | install/update.sh | install/update.conf.example | install/systemd/*) ;;
+                install/vm.sh | install/update-mac-node.sh | install/update.conf.example | install/systemd/*) ;;
                 *) exit 0 ;;
             esac
         done

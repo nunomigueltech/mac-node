@@ -11,7 +11,7 @@ mac-node lets agents on a Linux VM build, test and drive native macOS and iOS ap
 - `Sources/` and `Tests/`: the Swift package (`mac-run`, `mac-node-dispatch`, `macui` and their cores). It builds and tests only on the Mac.
 - `HiddenUILayer/`: what `hidden-ui` jobs compile a client's UI tests against. It ships as sources, with `Sources/UICore`, `Sources/XCDriverCore` and `Sources/LiveCopyCore`, so those four import nothing else of the package. The client's test files never enter this repo.
 - `vm/`: TypeScript that runs on the VM (`vm/src/mcp`, `vm/src/cli`, `vm/src/core`).
-- `install/`: `mac.sh`, `vm.sh`, `common.sh`, the systemd units, and `update.sh` with `update.conf.example` (the owner's update of both machines). `scripts/`: helper scripts. `Makefile`: `make dist`.
+- `install/`: `mac.sh`, `vm.sh`, `common.sh`, the systemd units, and `update-mac-node.sh` with `update.conf.example` (the owner's update of both machines). `scripts/`: helper scripts. `Makefile`: `make dist`.
 - `agent-skill/`: the skill text agents load. `.github/workflows/mac-app.yml`: the reusable CI workflow for client repos. `ci/`: the caller template for them. `fixtures/`: the small app and package used to test the service. `docs/`: the contracts of `mac-run`, `macui` and the XCTest driver.
 
 ## How to check your work
@@ -23,21 +23,21 @@ mac-node lets agents on a Linux VM build, test and drive native macOS and iOS ap
 
 ## Updating the installed service
 
-The owner updates the installed mac-node; agents never run `update.sh`, an installer or `drain` for an update. Advise it after a merge that changes installed files: `Sources/`, `HiddenUILayer/`, `xcdriver/`, `scripts/`, `install/`, `Makefile`, `Package.swift` or `vm/`. Docs, tests and CI files need no update. Give these commands, run on the owner's own computer:
+The owner updates the installed mac-node; agents never run `update-mac-node.sh`, an installer or `drain` for an update. Advise it after a merge that changes installed files: `Sources/`, `HiddenUILayer/`, `xcdriver/`, `scripts/`, `install/`, `Makefile`, `Package.swift` or `vm/`. Docs, tests and CI files need no update. Give these commands, run on the owner's own computer:
 
 ```bash
-sh update.sh --check      # what is new, and which configuration and connections are used
-sh update.sh              # update
-sh update.sh --rollback   # put back what the last update replaced
+sh update-mac-node.sh --check    # what is new, and which configuration and connections are used
+sh update-mac-node.sh            # update
+sh update-mac-node.sh --rollback # put back what the last update replaced
 ```
 
 - Connections are in the owner's `~/.config/mac-node/update.conf`, described in [`install/update.conf.example`](install/update.conf.example). You cannot read or edit it: tell the owner which key to change.
 - Only a change to the Mac's files drains the Mac; a change to the VM's alone does not.
-- After a failed run the advice is to run `update.sh` again, not to resume the Mac by hand.
+- After a failed run the advice is to run `update-mac-node.sh` again, not to resume the Mac by hand.
 - Re-granting `macui` matters only for `driver: macui` sessions ([Install](README.md#install)).
 - Running agents' MCP servers keep the old code until they are restarted.
-- `update.sh` does not install the skill: a change to `agent-skill/mac-node/SKILL.md` needs the owner's own approval.
-- Setup, and the steps by hand when `update.sh` cannot be used: README [Updating](README.md#updating).
+- `update-mac-node.sh` does not install the skill: a change to `agent-skill/mac-node/SKILL.md` needs the owner's own approval.
+- Setup, and the steps by hand when `update-mac-node.sh` cannot be used: README [Updating](README.md#updating).
 
 ## Rules that must not be broken
 

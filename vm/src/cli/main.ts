@@ -104,8 +104,8 @@ wait-session waits until a UI session that waits in line for its resource is act
 
 gc deletes old workspaces, results and build folders on the Mac; --dry-run lists what it would do. drain stops new jobs and waits until the Mac can be updated or restarted; drain --resume accepts jobs again. reap ends sessions whose keeper died and removes stale simulator copies. doctor checks the VM and the Mac and prints a fix for each problem.
 
-The owner updates the installed mac-node with "sh update.sh" on their own computer (README "Updating"); agents never
-run it.
+The owner updates the installed mac-node with "sh update-mac-node.sh" on their own computer (README "Updating");
+agents never run it.
 
 Exit codes: 0 passed, 1 tests failed, 2 build failed, 3 Mac busy past the wait limit, 4 Mac unreachable,
 5 cancelled, 6 job still running (wait --timeout), 64 usage error, 65 invalid input, 70 error, 130 interrupted.`;

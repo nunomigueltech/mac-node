@@ -297,7 +297,7 @@ The rules and the checks are listed in the `gc` and `doctor` sections of [`docs/
 
 ## Maintenance
 
-Before restarting the Mac by hand: `mac-test drain` (`update.sh` does this itself). It stops new jobs and sessions (they fail with exit 75) and prints the running jobs and active sessions; repeat it until `safe_to_restart` is true. Afterwards: `mac-test drain --resume`. `doctor` warns while the Mac is draining. From your own terminal, start `mac-test` in the form shown under [Updating](#updating).
+Before restarting the Mac by hand: `mac-test drain` (`update-mac-node.sh` does this itself). It stops new jobs and sessions (they fail with exit 75) and prints the running jobs and active sessions; repeat it until `safe_to_restart` is true. Afterwards: `mac-test drain --resume`. `doctor` warns while the Mac is draining. From your own terminal, start `mac-test` in the form shown under [Updating](#updating).
 
 After a macOS update, follow [A macOS upgrade](docs/private-macos-parts.md#a-macos-upgrade): hidden copies use private parts of macOS that any update can change.
 
@@ -306,12 +306,12 @@ After a macOS update, follow [A macOS upgrade](docs/private-macos-parts.md#a-mac
 The owner updates both machines with one command from their own computer (macOS or Linux):
 
 ```bash
-sh update.sh            # shows the new commits and asks, then builds, drains, installs the Mac and the VM, runs doctor, resumes
-sh update.sh --check    # only shows what is new, and which configuration and connections are used
-sh update.sh --rollback # puts back the installs that the last update replaced
+sh update-mac-node.sh            # shows the new commits and asks, then builds, drains, installs the Mac and the VM, runs doctor, resumes
+sh update-mac-node.sh --check    # only shows what is new, and which configuration and connections are used
+sh update-mac-node.sh --rollback # puts back the installs that the last update replaced
 ```
 
-`--force` reinstalls both, and `--help` describes the options and the configuration. It asks for your `sudo` password on each machine (more than once on the VM). The Mac is built, drained and installed only when a file that is installed on it changed. When something fails before an install starts, the Mac accepts jobs again; after that it stays drained. Then fix the error and run `update.sh` again (or `--rollback`): it repeats the machines of the unfinished run, also those that already show the new version, and resumes the Mac. An interrupted `--rollback` is finished by running it again, which does not swap back a machine that is already rolled back. A Mac update also resumes a drain that you had started by hand. `--rollback` covers one update back, not the systemd units or MCP registrations. `update.sh` signs nothing: if you sign `macui` with `SIGN_IDENTITY`, update the Mac by hand.
+`--force` reinstalls both, and `--help` describes the options and the configuration. It asks for your `sudo` password on each machine (more than once on the VM). The Mac is built, drained and installed only when a file that is installed on it changed. When something fails before an install starts, the Mac accepts jobs again; after that it stays drained. Then fix the error and run `update-mac-node.sh` again (or `--rollback`): it repeats the machines of the unfinished run, also those that already show the new version, and resumes the Mac. An interrupted `--rollback` is finished by running it again, which does not swap back a machine that is already rolled back. A Mac update also resumes a drain that you had started by hand. `--rollback` covers one update back, not the systemd units or MCP registrations. `update-mac-node.sh` signs nothing: if you sign `macui` with `SIGN_IDENTITY`, update the Mac by hand.
 
 First time:
 
@@ -320,7 +320,7 @@ First time:
 3. On your computer:
 
    ```bash
-   scp '<you>@<VM address>:mac-node/install/update.sh' .
+   scp '<you>@<VM address>:mac-node/install/update-mac-node.sh' .
    mkdir -p ~/.config/mac-node
    scp '<you>@<VM address>:mac-node/install/update.conf.example' ~/.config/mac-node/update.conf
    chmod 600 ~/.config/mac-node/update.conf   # then edit it

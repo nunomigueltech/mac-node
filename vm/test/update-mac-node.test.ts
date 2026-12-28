@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { after, describe, it } from "node:test";
 
 const installFolder = path.resolve(import.meta.dirname, "../../install");
-const updateScript = path.join(installFolder, "update.sh");
+const updateScript = path.join(installFolder, "update-mac-node.sh");
 const temporaryFolders: string[] = [];
 
 after(() => temporaryFolders.forEach((folder) => fs.rmSync(folder, { recursive: true, force: true })));
@@ -128,7 +128,7 @@ function createWorld({ changedPath = "Sources/a.swift", vmClone = "mac-node", ma
   const origin = path.join(folder, "origin");
   fs.mkdirSync(path.join(origin, "install"), { recursive: true });
   git(origin, "init", "--quiet", "--initial-branch=main");
-  fs.copyFileSync(updateScript, path.join(origin, "install", "update.sh"));
+  fs.copyFileSync(updateScript, path.join(origin, "install", "update-mac-node.sh"));
   fs.writeFileSync(path.join(origin, ".gitignore"), "dist/\n");
   git(origin, "add", "-A");
   git(origin, "commit", "--quiet", "-m", "installed commit");
@@ -190,7 +190,7 @@ const normalRun = [
   "agent drain --resume",
 ];
 
-describe("update.sh", () => {
+describe("update-mac-node.sh", () => {
   it("builds both, drains, installs the Mac then the VM, checks and resumes", () => {
     const world = createWorld();
     const { exitCode, output } = world.run();
@@ -354,7 +354,7 @@ describe("update.sh", () => {
     assert.equal(exitCode, 255);
     assert.equal(world.events().at(-1), "agent drain");
     assert.match(output, /may still be draining/);
-    assert.match(output, /run: sh .*update\.sh \(it resumes the Mac\)/);
+    assert.match(output, /run: sh .*update-mac-node\.sh \(it resumes the Mac\)/);
   });
 
   it("resumes when the drain is interrupted before anything is installed", () => {
@@ -430,7 +430,7 @@ describe("update.sh", () => {
 
   it("says how to refresh a copy that differs from the confirmed commit", () => {
     const world = createWorld();
-    const copy = path.join(world.folder, "owner/update.sh");
+    const copy = path.join(world.folder, "owner/update-mac-node.sh");
     fs.writeFileSync(copy, `${fs.readFileSync(updateScript, "utf8")}\n# older\n`);
     const { output } = world.run(["--check"], { script: copy });
     assert.match(output, /this copy differs/);

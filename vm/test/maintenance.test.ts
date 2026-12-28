@@ -392,7 +392,7 @@ describe("the installed version check", () => {
   it("names the installed commit and the owner's update command", () => {
     const outcome = describeInstalledVersion("0123abc\n");
     assert.equal(outcome.status, "pass");
-    assert.match(outcome.detail, /commit 0123abc; the owner updates mac-node with 'sh update\.sh'/);
+    assert.match(outcome.detail, /commit 0123abc; the owner updates mac-node with 'sh update-mac-node\.sh'/);
   });
 
   it("warns when the install has no version file", () => {
