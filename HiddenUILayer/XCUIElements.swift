@@ -301,7 +301,8 @@ class XCUIElement: XCUIElementTypeQueryProvider, XCUIScreenshotProviding {
 
     func scroll(byDeltaX deltaX: CGFloat, deltaY: CGFloat, file: StaticString = #filePath, line: UInt = #line) {
         guard let node = settled(file: file, line: line) else { return }
-        app.copy?.scroll(node, deltaX: deltaX, deltaY: deltaY, file: file, line: line)
+        let middle = CGPoint(x: node.frame.midX, y: node.frame.midY)
+        app.copy?.scroll(at: middle, deltaX: deltaX, deltaY: deltaY, file: file, line: line)
     }
 
     /// XCUITest refuses to type into an element that does not have the keyboard.
@@ -369,6 +370,9 @@ final class XCUICoordinate {
     }
     func click(file: StaticString = #filePath, line: UInt = #line) {
         element.app.copy?.click(at: point, file: file, line: line)
+    }
+    func scroll(byDeltaX deltaX: CGFloat, deltaY: CGFloat, file: StaticString = #filePath, line: UInt = #line) {
+        element.app.copy?.scroll(at: point, deltaX: deltaX, deltaY: deltaY, file: file, line: line)
     }
     /// A trackpad press, which a hidden copy has no way to make.
     func press(

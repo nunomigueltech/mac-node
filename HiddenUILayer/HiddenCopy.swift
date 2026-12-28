@@ -316,8 +316,8 @@ final class HiddenCopy {
         return false
     }
 
-    func scroll(_ node: HiddenElementNode, deltaX: CGFloat, deltaY: CGFloat, file: StaticString, line: UInt) {
-        let at = ["--x", "\(Int(node.frame.midX - canvasOrigin.x))", "--y", "\(Int(node.frame.midY - canvasOrigin.y))"]
+    func scroll(at screenPoint: CGPoint, deltaX: CGFloat, deltaY: CGFloat, file: StaticString, line: UInt) {
+        let at = ["--x", "\(Int(screenPoint.x - canvasOrigin.x))", "--y", "\(Int(screenPoint.y - canvasOrigin.y))"]
         for move in ScrollDelta.moves(deltaX: deltaX, deltaY: deltaY) {
             var steps = move.amount
             while steps > 0 {
