@@ -38,6 +38,7 @@ import {
   type DoctorReport,
   type HostProbes,
 } from "../core/maintenance.ts";
+import { appendSessionNote } from "../core/sessions.ts";
 
 export interface CliIo {
   node: MacNode;
@@ -400,11 +401,12 @@ async function waitUntilSessionActive(sessionId: string, requestedTimeoutSeconds
           return exitCodeInterrupted;
         }
         if (answer.state === "active") {
-          io.out(`Session ${sessionId} is active`);
+          io.out(appendSessionNote(`Session ${sessionId} is active`, answer));
           return 0;
         }
         if (answer.state === "ended") {
-          io.err(`Session ${sessionId} ended (${answer.end_reason ?? "unknown reason"}): ${answer.message}`);
+          const ended = `Session ${sessionId} ended (${answer.end_reason ?? "unknown reason"}): ${answer.message}`;
+          io.err(appendSessionNote(ended, answer));
           return exitCodeInternal;
         }
         const report = `${answer.state}: ${answer.message}`;

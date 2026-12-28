@@ -38,6 +38,10 @@ mac-node lets agents on a Linux VM build, test and drive native macOS and iOS ap
 
 `sudo`, installing into `/usr/local`, privacy grants and anything clicked at the Mac's screen are the owner's. Write the script, then give the owner the exact step. Never ask for a password. Never click or dismiss a macOS privacy dialog. Never work around a sandbox or permission refusal: stop and report it. A step the owner must do at the Mac is not a failure of the code.
 
+## Private macOS parts
+
+Live sessions and `hidden-ui` tests use undocumented parts of macOS that any update can change. When hidden copies, menus, pictures, drags, panels or audits fail and no change in mac-node explains it, compare the Mac's macOS version (`mac-test doctor`) with the one at the top of [`docs/private-macos-parts.md`](docs/private-macos-parts.md), and read that document before you debug anything else. Do not rely on `doctor` reporting a change: one good start records the new version, and drags, hover, panels and the audit have no proof. Never weaken a safety check to make a new version pass. When you use a new private part, add a row there.
+
 ## macOS privacy rules that shape the design
 
 - The default XCTest driver (`xcdriver/`) needs no privacy grant; `macui` is the fallback (`driver: macui`), so the grants below matter only for it.

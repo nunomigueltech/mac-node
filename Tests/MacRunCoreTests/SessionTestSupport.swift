@@ -587,7 +587,17 @@ final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
         return prepared
     }
 
-    func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws {}
+    /// What the proofs find.
+    var proofOutcome = ProofOutcome()
+    var recordedPasses = 0
+
+    func recordPassedRelease() throws {
+        recordedPasses += 1
+    }
+
+    func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> ProofOutcome {
+        proofOutcome
+    }
 
     func launch(
         _ app: SessionApp, files: SessionFiles, settings: LiveCopySettings, log: (String) -> Void,

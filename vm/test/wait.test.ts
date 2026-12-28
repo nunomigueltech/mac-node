@@ -212,6 +212,17 @@ describe("waitForAny", () => {
     });
   }
 
+  it("tellsAnEndedSessionsNote", async () => {
+    const note = "Menus in hidden copies are drawn stand-ins.";
+    const { node } = createFakeNode(() => ({
+      session: async (id) => ({ session_id: id, state: "ended", message: "The app did not start", target: "live", note }),
+    }));
+
+    const [item] = await wait(node, [firstId]);
+
+    assert.equal(item?.message, `The app did not start. ${note}`);
+  });
+
   it("pollsAWaitingSessionAtMostEveryTenSeconds", async () => {
     const polls: { atMs: number; waitSeconds: number }[] = [];
     const { node } = createFakeNode((clock) => ({

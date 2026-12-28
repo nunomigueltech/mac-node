@@ -60,6 +60,18 @@ struct LiveAppRequestTests {
         #expect(client.copies.startedCopies.last?.isStopped == true)
     }
 
+    @Test(arguments: [true, false])
+    func recordsThePassAndKeepsTheNoteOnlyForACopyThatStarted(_ starts: Bool) throws {
+        let client = try RequestingClient([])
+        client.copies.proofOutcome = ProofOutcome(note: "macOS changed")
+        client.copies.launchFailure = { _ in starts ? nil : "The hidden copy opened no window" }
+
+        client.runKeeper()
+
+        #expect(client.copies.recordedPasses == (starts ? 1 : 0))
+        #expect(try client.environment.store.readStoredStatus(client.id).note == "macOS changed")
+    }
+
     @Test func emptiesTheCopysPreferencesAtTheSessionsFirstStartOnly() throws {
         let client = try RequestingClient([.launch(arguments: [])])
 
