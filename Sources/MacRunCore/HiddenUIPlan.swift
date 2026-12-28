@@ -173,6 +173,17 @@ enum HiddenUIPlan {
         harnessLog.contains("FIRED crash")
     }
 
+    /// A crash fails its test, also when the test did not see it: a copy that quits while its crash record is written
+    /// ends with exit 0.
+    static func failingForCrash(_ report: HiddenTestReport, harnessLogs: [String]) -> HiddenTestReport {
+        guard harnessLogs.contains(where: showsCrash) else { return report }
+        var report = report
+        report.outcome = .failed
+        report.failures.append(
+            .init(message: "A hidden copy of the app crashed: its log, with the backtrace, is in the job's crash-logs folder"))
+        return report
+    }
+
     /// The job's results. `screenshots` names each failed test's picture relative to the results folder. A selected
     /// test without a result makes the job an error.
     static func summarize(

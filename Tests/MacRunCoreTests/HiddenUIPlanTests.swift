@@ -123,6 +123,27 @@ struct HiddenUIPlanTests {
         #expect(HiddenUIPlan.showsCrash(harnessLog: "start\n\(line)\n") == hasCrashed)
     }
 
+    @Test(arguments: [("GUARD FIRED crash signal=11", true), ("END parent gone", false)])
+    func failsAPassedTestOnlyWhenACopyOfItCrashed(line: String, hasCrashed: Bool) {
+        let report = HiddenUIPlan.failingForCrash(
+            HiddenTestReport(outcome: .passed), harnessLogs: ["start\n", "start\n\(line)\n"])
+
+        #expect(report.outcome == (hasCrashed ? .failed : .passed))
+        #expect(report.failures.isEmpty != hasCrashed)
+    }
+
+    @Test func leavesTheBacktraceAndHeartbeatsOutOfTheLogsTail() throws {
+        let log = FileManager.default.temporaryDirectory.appending(path: "harness-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: log) }
+        let lines = [
+            "HARNESS AUDIT started", "GUARD utc=1 beat samples=2", "GUARD FIRED crash signal=11",
+            "GUARD CRASH address 0x40", "GUARD CRASH frame 0x1",
+        ]
+        try Data(lines.joined(separator: "\n").utf8).write(to: log)
+
+        #expect(CopyLaunch.tail(of: log) == "HARNESS AUDIT started | GUARD FIRED crash signal=11")
+    }
+
     @Test func keepsATestsOwnYesAndDropsThePreferenceWithItsValue() throws {
         let arguments = try CopyLaunch.arguments(forTestLaunch: [
             "-ApplePersistenceIgnoreState", "YES", "--clean-store", "-Verbose", "YES",

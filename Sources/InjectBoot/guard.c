@@ -192,19 +192,20 @@ static void write_value(const char *name, uint64_t value) {
 /// The return addresses of the crashed thread, innermost first, from its chain of frame pointers. A pointer that
 /// leaves the thread's stack ends the walk.
 static int read_backtrace(const ucontext_t *context, uint64_t *frames, int capacity) {
-    // Takes the signature off a signed address.
+    // Takes off the signature of a signed address, and the bits that mark the frame of a Swift async function.
     const uint64_t address_bits = 0x00007fffffffffffULL;
     int count = 0;
     frames[count++] = arm_thread_state64_get_pc(context->uc_mcontext->__ss) & address_bits;
     frames[count++] = arm_thread_state64_get_lr(context->uc_mcontext->__ss) & address_bits;
     uint64_t top = (uint64_t)pthread_get_stackaddr_np(pthread_self());
     uint64_t bottom = top - pthread_get_stacksize_np(pthread_self());
-    uint64_t frame = arm_thread_state64_get_fp(context->uc_mcontext->__ss);
+    uint64_t frame = arm_thread_state64_get_fp(context->uc_mcontext->__ss) & address_bits;
     while (count < capacity && !(frame & 7) && frame >= bottom && frame + 16 <= top) {
         const uint64_t *record = (const uint64_t *)frame;
         frames[count++] = record[1] & address_bits;
-        if (record[0] <= frame) break;
-        frame = record[0];
+        uint64_t caller = record[0] & address_bits;
+        if (caller <= frame) break;
+        frame = caller;
     }
     return count;
 }
@@ -230,6 +231,19 @@ static void write_symbol(uint64_t address) {
     write_line(&line);
 }
 
+static void end_stuck_crash_record(int signal_number) { _exit(91); }
+
+/// Ends the copy with the crash's exit status when its record takes too long to write, whatever the app did with the
+/// alarm. Every call here is async-signal-safe.
+static void limit_crash_record(void) {
+    signal(SIGALRM, end_stuck_crash_record);
+    sigset_t alarm_signal;
+    sigemptyset(&alarm_signal);
+    sigaddset(&alarm_signal, SIGALRM);
+    pthread_sigmask(SIG_UNBLOCK, &alarm_signal, 0);
+    alarm(2);
+}
+
 // A crash of a hidden copy may put a "quit unexpectedly" dialog on the shared desktop, so it ends as an exit instead,
 // after it has logged where it crashed.
 static void end_without_crash_report(int signal_number, siginfo_t *info, void *context) {
@@ -245,6 +259,7 @@ static void end_without_crash_report(int signal_number, siginfo_t *info, void *c
     fired[sizeof fired - 4] = '0' + signal_number / 10;
     fired[sizeof fired - 3] = '0' + signal_number % 10;
     write(2, fired, sizeof fired - 1);
+    limit_crash_record();
 
     write_value("code", info->si_code);
     write_value("address", (uint64_t)info->si_addr);
@@ -253,8 +268,6 @@ static void end_without_crash_report(int signal_number, siginfo_t *info, void *c
     int count = read_backtrace(context, frames, sizeof frames / sizeof frames[0]);
     for (int i = 0; i < count; i++) write_value("frame", frames[i]);
     // `dladdr` is not safe in a signal handler: the addresses are out already, and the alarm ends a copy stuck here.
-    signal(SIGALRM, SIG_DFL);
-    alarm(5);
     for (int i = 0; i < count; i++) write_symbol(frames[i]);
     _exit(91);
 }

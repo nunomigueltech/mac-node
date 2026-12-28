@@ -385,6 +385,7 @@ extension JobExecution {
         // The copy's own guard says so in its log, also when the test's process left no report.
         let harnessLogs = readHarnessLogs(in: folder)
         if harnessLogs.contains(where: HiddenUIPlan.showsVisibleCopy) { report.wasCopyVisible = true }
+        report = HiddenUIPlan.failingForCrash(report, harnessLogs: harnessLogs)
         keepCrashedCopyLogs(harnessLogs.filter(HiddenUIPlan.showsCrash), of: test)
         let picture = folder.appending(path: HiddenTestReport.pictureFileName)
         log("\(test.identifier): \(report.outcome.rawValue)")
@@ -399,7 +400,10 @@ extension JobExecution {
             attempt("keep the log of a crashed copy of \(test.identifier)") {
                 let file = resultsDirectory.appending(path: name)
                 try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try Data(harnessLog.utf8).write(to: file)
+                // It holds the app's text, so only this user may read it.
+                guard FileManager.default.createFile(
+                    atPath: file.path, contents: Data(harnessLog.utf8), attributes: [.posixPermissions: 0o600])
+                else { throw CommandLineError.internalFailure("Cannot create \(file.path)") }
                 log("\(test.identifier): a copy crashed, its log is in \(name)")
             }
         }
