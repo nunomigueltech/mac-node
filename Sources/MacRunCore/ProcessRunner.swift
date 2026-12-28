@@ -126,12 +126,15 @@ public enum ProcessRunner {
 
 /// Kills the process when the deadline passes before `finish()` is called.
 private final class KillAtDeadline: @unchecked Sendable {
+    /// A queue of its own: on the shared pool, blocked work can take every thread and the deadline never fires.
+    private static let queue = DispatchQueue(label: "mac-run.process-deadline")
+
     private let stateLock = NSLock()
     private var hasKilledProcess = false
     private var isFinished = false
 
     init(_ process: Process, after seconds: TimeInterval) {
-        DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { [self] in
+        Self.queue.asyncAfter(deadline: .now() + seconds) { [self] in
             stateLock.withLock {
                 guard !isFinished, process.isRunning else { return }
                 kill(process.processIdentifier, SIGKILL)

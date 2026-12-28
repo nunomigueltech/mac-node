@@ -183,18 +183,15 @@ extension MacRun {
             throw CommandLineError.invalidInput("\(request.action.rawValue) is for target live only")
         case .tap:
             throw CommandLineError.invalidInput("\(request.action.rawValue) --button right, --count 2 and --modifier are for target live only")
+        case .appearance:
+            throw CommandLineError.invalidInput(
+                "\(request.action.rawValue) is for iOS and target live only; a desktop app follows the system appearance, "
+                    + "which is shared by builder's desktop and not changed by mac-node. To see it in dark mode, use "
+                    + "target live for Carrel Writer, or have the app read a launch argument (app_launch arguments)")
         default: break
         }
         let supportedPlatform = target == .mac ? "iOS" : "macOS"
-        let hint =
-            switch request.action {
-            case .swipe: "; use scroll"
-            case .appearance:
-                "; a macOS app follows the system appearance, which is shared by builder's desktop and not changed "
-                    + "by mac-node. To test dark mode, have the app read a launch argument (app_launch arguments) "
-                    + "and apply .preferredColorScheme or NSApp.appearance itself"
-            default: ""
-            }
+        let hint = request.action == .swipe ? "; use scroll" : ""
         throw CommandLineError.invalidInput("\(request.action.rawValue) is \(supportedPlatform) only\(hint)")
     }
 

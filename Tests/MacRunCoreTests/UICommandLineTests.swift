@@ -70,6 +70,7 @@ struct UICommandLineTests {
     @Test func allowsDragAndScrollInLiveSessions() throws {
         #expect(try parse("drag", ["--from-id", "a", "--to-id", "b"]).isSupported(on: .live))
         #expect(try parse("scroll", ["--direction", "down"]).isSupported(on: .live))
+        #expect(try parse("appearance", ["--mode", "dark"]).isSupported(on: .live))
     }
 
     // MARK: Structure

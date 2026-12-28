@@ -91,7 +91,7 @@ Job runners and session keepers are started from the SSH session as their own se
 5. The session ends when the agent calls `ui_session_end`, after 2 minutes without activity (`idle`), or 20 minutes after it became active (`time_limit`). The keeper checks every second. It then stops the app, deletes the session's internal folder and the simulator copy (iOS), releases the lock and writes `ended` with its `end_reason`.
 6. If the keeper dies, readers report the session as `ended` with `keeper_died`, and `reap` records it, stops the macOS app and deletes the session's internal folder.
 
-A live session (`target` `live`, Carrel Writer and its trial builds only) drives a hidden copy of the macOS Debug app instead, without the desktop, so up to eight run at once. `libInject.dylib`, installed beside `mac-run`, is loaded into the copy. It can quit and start the app again with launch arguments (the data is kept only if the app build supports `--kept-store`, and the app's settings never are). A crash leaves the session without an app until it is started again. Its pictures, and those of `hidden-ui` tests, show the mouse cursor the app asks for, and a live session's results name it ([The cursor in pictures](docs/mac-run.md#the-cursor-in-pictures)). It drags and resizes its own window, goes full screen, answers alerts and opens and saves through stand-in panels, but it has no `app_reset`, supports fewer actions and lasts longer (15 minutes idle, 2 hours in total). See [Live sessions](docs/mac-run.md#live-sessions).
+A live session (`target` `live`, Carrel Writer and its trial builds only) drives a hidden copy of the macOS Debug app instead, without the desktop, so up to eight run at once. `libInject.dylib`, installed beside `mac-run`, is loaded into the copy. It can quit and start the app again with launch arguments (the data is kept only if the app build supports `--kept-store`, and the app's settings never are). A crash leaves the session without an app until it is started again. Its pictures, and those of `hidden-ui` tests, show the mouse cursor the app asks for, and a live session's results name it ([The cursor in pictures](docs/mac-run.md#the-cursor-in-pictures)). It drags and resizes its own window, goes full screen, switches between light and dark, answers alerts and opens and saves through stand-in panels, but it has no `app_reset`, supports fewer actions and lasts longer (15 minutes idle, 2 hours in total). See [Live sessions](docs/mac-run.md#live-sessions).
 
 ### Scheduled work
 
@@ -170,7 +170,8 @@ Finally, as `paseo` on the VM: `mac-test doctor`.
 | `screenshot`, `ui_tree`, `logs` | Look at the app |
 | `tap`, `click`, `type_text`, `press_key`, `scroll`, `swipe`, `wait_for` | Act on the app |
 | `menu_select`, `window_resize`, `drag` | macOS only (`drag` needs the default XCTest driver or a live app) |
-| `open_url`, `set_location`, `push_notification`, `grant_permission`, `device`, `set_appearance` | iOS only (a macOS app follows builder's shared system appearance, which mac-node does not change) |
+| `open_url`, `set_location`, `push_notification`, `grant_permission`, `device` | iOS only |
+| `set_appearance` | iOS and live apps (in a desktop session a macOS app follows builder's shared system appearance, which mac-node does not change) |
 
 Only paths under `~/.paseo/worktrees`, `~/dev` and `~/projects` are synced. The skill text in `agent-skill/mac-node/SKILL.md` tells agents how to use the tools, including what to do when a failure is a step for the owner at the Mac (see "A step for the owner at the Mac is not a failure").
 

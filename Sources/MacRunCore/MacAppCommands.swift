@@ -32,6 +32,7 @@ protocol MacAppCommandRunning {
     func hover(at target: DragEndpoint) throws
     func listMenu(path: [String]) throws -> [MenuEntry]
     func audit(types: [String]) throws -> MacAppAudit
+    func setAppearance(_ mode: AppearanceMode) throws
 }
 
 extension MacAppCommandRunning {
@@ -49,6 +50,10 @@ extension MacAppCommandRunning {
 
     func audit(types: [String]) throws -> MacAppAudit {
         preconditionFailure("audit is refused before the driver outside live sessions")
+    }
+
+    func setAppearance(_ mode: AppearanceMode) throws {
+        preconditionFailure("appearance is refused before the driver outside live sessions")
     }
 }
 
@@ -147,6 +152,10 @@ struct LiveCommandRunner: MacAppCommandRunning {
 
     func listMenu(path: [String]) throws -> [MenuEntry] {
         try exchange(.menuList(path: path)).menu ?? []
+    }
+
+    func setAppearance(_ mode: AppearanceMode) throws {
+        _ = try exchange(.appearance(mode: mode))
     }
 
     func audit(types: [String]) throws -> MacAppAudit {

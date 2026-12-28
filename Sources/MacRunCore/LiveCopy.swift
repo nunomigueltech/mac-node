@@ -3,6 +3,15 @@ import Foundation
 import LiveCopyCore
 import XCDriverCore
 
+/// What one start of a copy gets, which can differ from the start before it.
+struct LiveCopySettings: Sendable {
+    var arguments: [String]
+    /// The harness empties the copy's own preferences before the app reads them.
+    var emptiesPreferences: Bool
+    /// The system look the session set; nil leaves the copy as it starts, which is light.
+    var systemAppearance: AppearanceMode?
+}
+
 /// What a live session needs from the Mac to run the hidden copy of its app. Tests replace it so nothing starts.
 protocol LiveCopyHosting: Sendable {
     func requireInstalledHarness() throws
@@ -10,10 +19,10 @@ protocol LiveCopyHosting: Sendable {
     func prepare(_ app: SessionApp, bundleID: String) throws -> SessionApp
     /// Proves that the harness keeps this build invisible; throws when it is not proven. The proofs' files go to `files`.
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws
-    /// Starts a copy of a proven app with these arguments and returns once it has a window. Once `isAbandoned`
-    /// answers yes, the start fails.
+    /// Starts a copy of a proven app and returns once it has a window. Once `isAbandoned` answers yes, the start
+    /// fails.
     func launch(
-        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void,
+        _ app: SessionApp, files: SessionFiles, settings: LiveCopySettings, log: (String) -> Void,
         isAbandoned: () -> Bool
     ) throws -> any LiveCopyProcess
 }
@@ -173,10 +182,10 @@ struct LiveCopyHost: LiveCopyHosting {
     // MARK: Starting
 
     func launch(
-        _ app: SessionApp, files: SessionFiles, arguments: [String], emptiesPreferences: Bool, log: (String) -> Void,
+        _ app: SessionApp, files: SessionFiles, settings: LiveCopySettings, log: (String) -> Void,
         isAbandoned: () -> Bool
     ) throws -> any LiveCopyProcess {
-        try makeLaunch(app, arguments: arguments, proof: nil, emptiesPreferences: emptiesPreferences)
+        try makeLaunch(app, settings: settings)
             .startAndAwaitWindow(files: files.liveCopyFiles, log: log, isAbandoned: isAbandoned)
     }
 
@@ -185,14 +194,13 @@ struct LiveCopyHost: LiveCopyHosting {
         try proveBlock(app, files: files, fixture: fixture, log: log)
     }
 
-    private func makeLaunch(
-        _ app: SessionApp, arguments: [String], proof: String?, emptiesPreferences: Bool
-    ) -> CopyLaunch {
+    private func makeLaunch(_ app: SessionApp, settings: LiveCopySettings, proof: String? = nil) -> CopyLaunch {
         CopyLaunch(
             executable: URL(filePath: app.path).appending(path: "Contents/MacOS/\(app.executableName)"),
-            arguments: arguments, harness: harness,
+            arguments: settings.arguments, harness: harness,
             limitSeconds: Int(SessionLimits.Timeouts.of(.live).durationSeconds + Self.harnessLimitMarginSeconds),
-            proof: proof, emptiesPreferences: emptiesPreferences)
+            proof: proof, emptiesPreferences: settings.emptiesPreferences,
+            systemAppearance: settings.systemAppearance)
     }
 
     private func proveWatchdogOnce(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws {
@@ -226,8 +234,8 @@ struct LiveCopyHost: LiveCopyHosting {
         let logFile = inFolder("log")
         let proofFiles = CopyFiles(requestFIFO: inFolder("fifo"), replyFile: inFolder("replies"), harnessLog: logFile)
         // The proofs come first in a session, so no copy of it reads what an earlier session left.
-        let launch = makeLaunch(
-            app, arguments: CopyLaunch.arguments(fixture: fixture), proof: mode, emptiesPreferences: true)
+        let settings = LiveCopySettings(arguments: CopyLaunch.arguments(fixture: fixture), emptiesPreferences: true)
+        let launch = makeLaunch(app, settings: settings, proof: mode)
         let copy = try launch.spawn(files: proofFiles)
         // The app's own window has to be up, so that a child window is tried on it.
         let request = try DriverJSON.encode(LiveRequest(id: "proof", command: .hello))
