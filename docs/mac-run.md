@@ -924,7 +924,12 @@ The session's state records the app's path, bundle identifier, executable and, o
 
 All `.json` files are written atomically as JSON with sorted keys and ISO 8601 dates. Clients should read through `mac-run`, not these files.
 
-macOS privacy protection guards the build volume and may refuse one open of a file that the same user opens a moment later. `mac-run` therefore tries a refused open (`EPERM` or `EACCES`) of a `.json` file, a job's `log.txt` or a lock file again after 0.1, 0.4, 1 and 2 seconds, and no other error. When a later attempt succeeds it writes `mac-run: macOS refused to open <path> (errno <n>); attempt <m> opened it` to standard error. When all five are refused the command fails with `macOS refused to open <path> 5 times: errno <n>, <text>`; a refused file never counts as a missing one.
+An open of a file on the build volume can fail with a permission error although the user owns the file. It has been seen once; the likely cause, not proven, is macOS privacy protection. `mac-run` therefore tries a refused open (`EPERM` or `EACCES`) of a `.json` file, a job's `log.txt` or a lock file again after 0.1, 0.4, 1 and 2 seconds, and no other error. When a later attempt succeeds it writes `mac-run: macOS refused to open <path> (errno <n>); attempt <m> opened it` to standard error. When all five attempts are refused:
+
+- Reading a `.json` file or a log fails with `macOS refused to open <path> 5 times: errno <n>, <text>`. A refused file never counts as a missing one.
+- A lock that is only asked about counts as held, so that nothing it guards is deleted or stopped: the job or session is reported as last written, `gc` and the stage rules keep what the lock covers, its simulator copy stays, and a slot counts as busy.
+- `cancel` and `session-end` do not signal a runner or keeper whose lock they cannot open; they fail with the message above.
+- Readers that ignore errors go on without the content: `status` shows a held lock without its holder, a live session whose `request.json` cannot be read still counts as live, and `gc` treats a `.json` file it cannot open like a damaged one.
 
 - `request.json`, `status.json`, `log.txt` are created by submit; `result.json` when the job ends (by the runner, or by `cancel` when no runner is left); `runner.pid` (the runner's process id) by submit; `runner.lock` is held (flock) by the live runner; `cancel-requested` is an empty marker.
 - `sessions/<id>/` files (`gc` deletes the directory of a session that ended more than 14 days ago, and the folder of a job likewise: see `gc`):

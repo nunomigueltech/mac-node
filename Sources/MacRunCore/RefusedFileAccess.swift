@@ -1,7 +1,7 @@
 import Foundation
 
-/// macOS privacy protection guards the build volume, and may refuse a process one open of a file that the same user
-/// opens a moment later. mac-node cannot prevent that, so a refused open is tried again, a few times only.
+/// A file on the build volume was once refused to a process whose user owns it. The likely cause, not proven, is macOS
+/// privacy protection, which mac-node cannot prevent. A refused open is therefore tried again, a few times only.
 enum RefusedFileAccess {
     static let retryDelaysSeconds: [TimeInterval] = [0.1, 0.4, 1, 2]
 
@@ -20,7 +20,7 @@ enum RefusedFileAccess {
     static func retrying<Value>(
         _ file: URL,
         pause: (TimeInterval) -> Void = Thread.sleep(forTimeInterval:),
-        report: (String) -> Void = { FileHandle.standardError.write(Data("mac-run: \($0)\n".utf8)) },
+        report: (String) -> Void = { reportOnStandardError("mac-run: \($0)") },
         open: () throws -> Value
     ) throws -> Value {
         var delays = retryDelaysSeconds[...]

@@ -29,7 +29,7 @@ public struct JobLauncher: Sendable {
     @discardableResult
     public func stop(_ id: JobID, signal: Int32 = SIGTERM) throws -> Bool {
         guard let runnerProcessID = DetachedProcess.readProcessID(from: store.files(for: id).runnerPID),
-            store.isRunnerAlive(id)
+            try LockAcquisition.tryAcquire(store.runnerLock(for: id), holder: nil) == nil
         else { return false }
         return try DetachedProcess.signalGroup(of: runnerProcessID, signal: signal)
     }

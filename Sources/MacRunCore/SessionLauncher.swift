@@ -27,7 +27,7 @@ struct SessionLauncher: Sendable {
     @discardableResult
     func stop(_ id: SessionID, signal: Int32 = SIGTERM) throws -> Bool {
         guard let keeperProcessID = DetachedProcess.readProcessID(from: store.files(for: id).keeperPID),
-            store.isKeeperAlive(id)
+            try LockAcquisition.tryAcquire(store.sessionLock(for: id), holder: nil) == nil
         else { return false }
         return try DetachedProcess.signalGroup(of: keeperProcessID, signal: signal)
     }
