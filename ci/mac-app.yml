@@ -41,3 +41,5 @@ jobs:
       package-subdir: apple/MyKit # the Swift package folder; empty when there is none
       workspace-file: "" # optional .xcworkspace, relative to the repository root
       # ui-tests: "all" # optional: "all", or comma-separated selectors such as "MyAppUITests/SmokeTests,MyAppUITests/LoginTests/testLogin"; empty (the default) runs the full suite except on the schedule
+      # macos-ui-kind: "hidden-ui" # optional: macOS UI tests in hidden copies instead of on the shared desktop; only for com.carrelwriter. Empty or "ui" (the default) uses the desktop
+      # platform: "macos" # optional: "macos" or "ios-sim" runs that leg only; empty (the default) runs both
