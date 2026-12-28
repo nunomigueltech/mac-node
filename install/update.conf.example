@@ -1,0 +1,13 @@
+# Configuration of install/update.sh. Copy it to ~/.config/mac-node/update.conf on the computer you run the
+# update from, and keep it writable by you only (chmod 600). `sh update.sh --help` describes the keys.
+
+# SSH destination of your admin account on the VM (not the agent account): user@host or an alias of ~/.ssh/config.
+vm_ssh = you@vm.example
+# SSH destination of the admin account on the Mac.
+mac_ssh = admin@mac.example
+# Your mac-node clone on the VM.
+vm_clone = ~/mac-node
+# The admin's mac-node clone on the Mac.
+mac_clone = ~/mac-node
+# The VM account the agents run as, which holds the key that drains the Mac.
+agent_user = paseo

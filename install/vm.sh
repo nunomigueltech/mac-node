@@ -1,6 +1,7 @@
 #!/bin/sh
 # Installs mac-node on the VM. The owner runs it as the admin user with sudo, from the admin's clone,
 # after `make dist`:  sudo install/vm.sh
+# `sudo install/vm.sh rollback` swaps the code with what the last install replaced; units and registrations stay.
 #
 # It changes: /usr/local/lib/mac-node/ (root-owned copy of dist/vm and dist/scripts), the wrappers
 # /usr/local/bin/mac-node-mcp and /usr/local/bin/mac-test, five systemd units in /etc/systemd/system
@@ -116,7 +117,16 @@ register_codex_mcp_server() {
 # --- Main --------------------------------------------------------------------------------------
 
 require_admin_account "$agent_user"
-[ $# -eq 0 ] || fail "usage: sudo $0"
+case "$*" in
+    "") ;;
+    rollback)
+        refuse_unless_root_only /usr/local/lib
+        swap_with_previous_install
+        echo "rolled back $install_dir to the previous install"
+        exit 0
+        ;;
+    *) fail "usage: sudo $0 [rollback]" ;;
+esac
 
 repo_dir=$(/usr/bin/dirname "$script_dir")
 for built_path in "$repo_dir/dist/vm/src/mcp/main.ts" "$repo_dir/dist/vm/src/cli/main.ts" \

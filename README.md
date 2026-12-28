@@ -299,7 +299,46 @@ The rules and the checks are listed in the `gc` and `doctor` sections of [`docs/
 
 Before restarting or updating the Mac: `mac-test drain`. It stops new jobs and sessions (they fail with exit 75) and prints the running jobs and active sessions; repeat it until `safe_to_restart` is true. Afterwards: `mac-test drain --resume`. `doctor` warns while the Mac is draining.
 
-To upgrade mac-node, as the admin user in the clone: drain, `umask 022`, `git pull`, `make dist`, `sudo install/mac.sh`, check with `mac-test doctor`, and `mac-test drain --resume`. The `umask 022` comes first because with a group-writable umask `git pull` writes group-writable files and the installer refuses the clone. Only if you use `driver: macui` sessions, re-grant `macui` as in Install before resuming (remove its old Accessibility and Screen Recording entries, add `/usr/local/libexec/mac-node/macui` again, answer Allow at its first screen capture); without the re-grant those sessions end with `start_failed`, while the default XCTest driver needs nothing. On the VM: `umask 022`, `git pull`, `make dist`, `sudo install/vm.sh`.
+### Updating
+
+The owner updates both machines with one command from their own computer (macOS or Linux):
+
+```bash
+sh update.sh            # shows the new commits and asks, then builds, drains, installs the Mac and the VM, runs doctor, resumes
+sh update.sh --check    # only shows what is new, and which configuration and connections are used
+sh update.sh --rollback # puts back the installs that the last update replaced
+```
+
+`--force` reinstalls both, and `--help` describes the options and the configuration. It asks for your `sudo` password on each machine (more than once on the VM). The Mac is built, drained and installed only when a file that is installed on it changed. When something fails before an install starts, the Mac accepts jobs again; after that it stays drained, and the script prints the next command. `--rollback` covers one update back, not the systemd units or MCP registrations. `update.sh` signs nothing: if you sign `macui` with `SIGN_IDENTITY`, update the Mac by hand.
+
+First time:
+
+1. Turn on Remote Login on the Mac for the admin account, and make sure you can `ssh` to your admin account on the VM and to the Mac's from your computer.
+2. In each clone (`~/mac-node` on the VM and on the Mac): `umask 022 && git pull`.
+3. On your computer:
+
+   ```bash
+   scp '<you>@<VM address>:mac-node/install/update.sh' .
+   mkdir -p ~/.config/mac-node
+   scp '<you>@<VM address>:mac-node/install/update.conf.example' ~/.config/mac-node/update.conf
+   chmod 600 ~/.config/mac-node/update.conf   # then edit it
+   ```
+
+The configuration is `~/.config/mac-node/update.conf`, lines of `key = value`, not writable by group or others:
+
+| Key | Value | Default |
+|---|---|---|
+| `vm_ssh` | SSH destination of your admin account on the VM (`user@host` or an alias) | required |
+| `mac_ssh` | SSH destination of the Mac's admin account | required |
+| `vm_clone` | your clone on the VM | `~/mac-node` |
+| `mac_clone` | the clone on the Mac | `~/mac-node` |
+| `agent_user` | the VM account the agents run as | `paseo` |
+
+Ports and keys go in `~/.ssh/config`. To change machines, edit this file; the rest of mac-node also needs `vm_host_address` in `install/mac.sh`, `expectedMacIP` and `unraidHostIP` in `Doctor.swift`, `macAddress` in `vm/src/core/maintenance.ts`, the `mac-builder` ssh alias and, for another agent account, `agent_user` in `install/vm.sh` changed.
+
+By hand, as the admin user in each clone, Mac first: `mac-test drain` (on the VM, as `paseo`; only when the Mac changes), `umask 022`, `git pull`, `make dist`, `sudo sh install/mac.sh` or `sudo sh install/vm.sh`, then `mac-test doctor` and `mac-test drain --resume`. The `umask 022` comes first because the installers refuse a group-writable clone.
+
+After a Mac install, only if you use `driver: macui` sessions, re-grant `macui` as in Install (remove its old Accessibility and Screen Recording entries, add `/usr/local/libexec/mac-node/macui` again, answer Allow at its first screen capture); without it those sessions end with `start_failed`, while the default XCTest driver needs nothing.
 
 ## Security notes and known risks
 

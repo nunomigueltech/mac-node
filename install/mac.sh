@@ -2,6 +2,7 @@
 # Installs mac-node on the Mac. The owner runs it as an admin user with sudo, from the admin's clone,
 # after `make dist`:
 #   sudo install/mac.sh                 install the build from dist/mac
+#   sudo install/mac.sh rollback         swap the install with the one the last install replaced
 #   sudo install/mac.sh authorize-key      make builder's VM key run only mac-node-dispatch
 #   sudo install/mac.sh authorize-runner   let the GitHub runners reach mac-run over ssh to localhost (CI only; once per Mac)
 #
@@ -113,6 +114,14 @@ install_build() {
     print_macui_signature
     print_after_install
     print_next_steps
+}
+
+rollback_install() {
+    refuse_unless_root_only /usr/local/libexec
+    swap_with_previous_install
+    echo "rolled back $install_dir to the previous install"
+    print_macui_signature
+    print_after_install
 }
 
 # Shows whether macui is ad-hoc or identity signed, which decides whether its grants survive this install.
@@ -633,15 +642,20 @@ authorize_runner() {
 # --- Main --------------------------------------------------------------------------------------
 
 require_admin_account builder
+usage="usage: sudo $0 [rollback | authorize-key | authorize-runner]"
 case "${1:-}" in
     "") install_build ;;
+    rollback)
+        [ $# -eq 1 ] || fail "$usage"
+        rollback_install
+        ;;
     authorize-key)
-        [ $# -eq 1 ] || fail "usage: sudo $0 [authorize-key | authorize-runner]"
+        [ $# -eq 1 ] || fail "$usage"
         authorize_key
         ;;
     authorize-runner)
-        [ $# -eq 1 ] || fail "usage: sudo $0 [authorize-key | authorize-runner]"
+        [ $# -eq 1 ] || fail "$usage"
         authorize_runner
         ;;
-    *) fail "usage: sudo $0 [authorize-key | authorize-runner]" ;;
+    *) fail "$usage" ;;
 esac

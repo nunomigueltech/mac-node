@@ -712,9 +712,9 @@ describe("doctor", () => {
   it("printsVmChecksThenMacChecksWithFixesUnderProblemsAndExits1OnAFailure", async () => {
     const { exitCode, out } = await run(["doctor"], { doctor: () => ({ checks: macChecks }) });
     const names = out.filter((line) => /^[A-Z]+ [\w-]+:/.test(line)).map((line) => line.split(" ")[1]);
-    assert.deepEqual(names.slice(0, 10), [
+    assert.deepEqual(names.slice(0, 11), [
       "ssh-alias:", "host-key:", "egress-rule:", "mac-reachable:", "forced-command:",
-      "vm-install:", "mcp-registered:", "no-managed-mcp:", "timers:", "dev-mode:",
+      "vm-install:", "version:", "mcp-registered:", "no-managed-mcp:", "timers:", "dev-mode:",
     ]);
     assert.ok(out.includes("PASS disk: ok"));
     assert.ok(out.includes("WARN xcode: license not accepted"));

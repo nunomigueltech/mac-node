@@ -5,6 +5,7 @@ import type { MacNode } from "../src/core/jobs.ts";
 import {
   classifyForcedCommandExit,
   decideGoneWorkspaces,
+  describeInstalledVersion,
   findClaudeRegistrationProblem,
   findCodexRegistrationProblem,
   findEgressRuleProblems,
@@ -286,6 +287,7 @@ describe("runDoctor", () => {
     "/usr/local/sbin/paseo-egress.sh": goodEgress,
     "/home/u/.claude.json": JSON.stringify({ mcpServers: { "mac-node": { command: "/usr/local/bin/mac-node-mcp" } } }),
     "/home/u/.codex/config.toml": '[mcp_servers.mac-node]\ncommand = "/usr/local/bin/mac-node-mcp"\n',
+    "/usr/local/lib/mac-node/vm/VERSION": "0123abc\n",
   };
 
   function healthyHost(overrides: Partial<HostProbes> = {}): HostProbes {
@@ -317,7 +319,7 @@ describe("runDoctor", () => {
     const report = await runDoctor(node, healthyHost(), { isInteractive: true });
 
     assert.deepEqual(report.checks.map((check) => check.name), [
-      "ssh-alias", "host-key", "egress-rule", "mac-reachable", "forced-command", "vm-install", "mcp-registered",
+      "ssh-alias", "host-key", "egress-rule", "mac-reachable", "forced-command", "vm-install", "version", "mcp-registered",
       "no-managed-mcp", "timers", "dev-mode", "disk",
     ]);
     assert.deepEqual(report.checks.filter((check) => check.status !== "pass"), []);
@@ -342,7 +344,7 @@ describe("runDoctor", () => {
 
     assert.equal(byName(report.checks)["mac-reachable"]?.status, "fail");
     assert.equal(report.isMacUnreachable, true);
-    assert.equal(report.checks.length, 10);
+    assert.equal(report.checks.length, 11);
   });
 
   it("reportsProblemsWithFixes", async () => {
@@ -383,5 +385,17 @@ describe("runDoctor", () => {
     assert.equal(byName(report.checks)["mac-reachable"]?.status, "pass");
     assert.deepEqual(report.checks.at(-1)?.name, "mac-doctor");
     assert.equal(report.isMacUnreachable, false);
+  });
+});
+
+describe("the installed version check", () => {
+  it("names the installed commit and the owner's update script", () => {
+    const outcome = describeInstalledVersion("0123abc\n");
+    assert.equal(outcome.status, "pass");
+    assert.match(outcome.detail, /commit 0123abc; the owner updates mac-node with 'install\/update\.sh'/);
+  });
+
+  it("warns when the install has no version file", () => {
+    assert.equal(describeInstalledVersion(undefined).status, "warn");
   });
 });
