@@ -123,7 +123,10 @@ enum Commands {
             case .menuList(let path):
                 answer(DriverResponse(id: request.id, window: canvasFrame, menu: try listMenu(path)))
             case .audit(let types):
+                // A copy that crashes during an audit leaves the first line without the second.
+                say("AUDIT started")
                 AccessibilityAudit.run(types: types) { outcome in
+                    say("AUDIT ended")
                     switch outcome {
                     case .success(let audit):
                         var response = ok()

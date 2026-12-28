@@ -169,7 +169,7 @@ class XCUIElement: XCUIElementTypeQueryProvider, XCUIScreenshotProviding {
     override var baseSteps: [HiddenQueryStep] { steps + (pick.map { [.pick($0)] } ?? []) }
     var firstMatch: XCUIElement { XCUIElement(owner, steps, pick: pick ?? 0, origin) }
 
-    private var path: String { baseSteps.map { "\($0)" }.joined(separator: " > ") }
+    var path: String { baseSteps.map { "\($0)" }.joined(separator: " > ") }
     override var description: String { path }
     override var debugDescription: String { path }
 
@@ -254,7 +254,7 @@ class XCUIElement: XCUIElementTypeQueryProvider, XCUIScreenshotProviding {
     }
 
     /// The tree at that moment, and the element's place in it.
-    private func settledLook(file: StaticString, line: UInt) -> (nodes: [HiddenElementNode], index: Int)? {
+    func settledLook(file: StaticString, line: UInt) -> (nodes: [HiddenElementNode], index: Int)? {
         guard var found = existing(file: file, line: line) else { return nil }
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline {
@@ -301,7 +301,8 @@ class XCUIElement: XCUIElementTypeQueryProvider, XCUIScreenshotProviding {
 
     func scroll(byDeltaX deltaX: CGFloat, deltaY: CGFloat, file: StaticString = #filePath, line: UInt = #line) {
         guard let node = settled(file: file, line: line) else { return }
-        app.copy?.scroll(node, deltaX: deltaX, deltaY: deltaY, file: file, line: line)
+        let middle = CGPoint(x: node.frame.midX, y: node.frame.midY)
+        app.copy?.scroll(at: middle, deltaX: deltaX, deltaY: deltaY, file: file, line: line)
     }
 
     /// XCUITest refuses to type into an element that does not have the keyboard.
@@ -338,9 +339,6 @@ class XCUIElement: XCUIElementTypeQueryProvider, XCUIScreenshotProviding {
         typingCopy(file: file, line: line)?.key(key, modifierFlags, file: file, line: line)
     }
 
-    /// The whole picture of the copy, also for one element.
-    func screenshot() -> XCUIScreenshot { XCUIScreenshot(pngRepresentation: app.copy?.picture() ?? Data()) }
-
     func coordinate(withNormalizedOffset offset: CGVector) -> XCUICoordinate {
         XCUICoordinate(element: self, normalized: offset, extra: .zero)
     }
@@ -369,6 +367,9 @@ final class XCUICoordinate {
     }
     func click(file: StaticString = #filePath, line: UInt = #line) {
         element.app.copy?.click(at: point, file: file, line: line)
+    }
+    func scroll(byDeltaX deltaX: CGFloat, deltaY: CGFloat, file: StaticString = #filePath, line: UInt = #line) {
+        element.app.copy?.scroll(at: point, deltaX: deltaX, deltaY: deltaY, file: file, line: line)
     }
     /// A trackpad press, which a hidden copy has no way to make.
     func press(

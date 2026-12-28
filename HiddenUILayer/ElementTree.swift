@@ -63,6 +63,9 @@ func findTreeProblem(_ response: DriverResponse) -> String? {
 
 // MARK: - queries
 
+/// What opens from a menu or lies in the menu bar.
+let menuElementTypes: Set<XCUIElement.ElementType> = [.menu, .menuItem, .menuBar, .menuBarItem]
+
 enum HiddenQueryStep {
     case descendants(XCUIElement.ElementType)
     case named(String)
@@ -81,7 +84,7 @@ enum HiddenQueryStep {
     }
 
     var needsMenuBar: Bool {
-        if case .descendants(let type) = self { return [.menu, .menuItem, .menuBar, .menuBarItem].contains(type) }
+        if case .descendants(let type) = self { return menuElementTypes.contains(type) }
         return false
     }
 }

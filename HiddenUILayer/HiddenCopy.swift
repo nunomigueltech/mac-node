@@ -316,8 +316,8 @@ final class HiddenCopy {
         return false
     }
 
-    func scroll(_ node: HiddenElementNode, deltaX: CGFloat, deltaY: CGFloat, file: StaticString, line: UInt) {
-        let at = ["--x", "\(Int(node.frame.midX - canvasOrigin.x))", "--y", "\(Int(node.frame.midY - canvasOrigin.y))"]
+    func scroll(at screenPoint: CGPoint, deltaX: CGFloat, deltaY: CGFloat, file: StaticString, line: UInt) {
+        let at = ["--x", "\(Int(screenPoint.x - canvasOrigin.x))", "--y", "\(Int(screenPoint.y - canvasOrigin.y))"]
         for move in ScrollDelta.moves(deltaX: deltaX, deltaY: deltaY) {
             var steps = move.amount
             while steps > 0 {
@@ -420,14 +420,17 @@ final class HiddenCopy {
         modifiers.contains(.command)
     }
 
-    /// The copy's picture, or nil where it has no window to draw. Any other refusal fails the test: the answer may
-    /// be the only one that tells of a dialog the app asked for.
-    func picture() -> Data? {
+    /// The copy's picture and the part of the screen it shows, or nil where it has no window to draw. Any other
+    /// refusal fails the test: the answer may be the only one that tells of a dialog the app asked for.
+    func picture() -> (png: Data, canvas: CGRect)? {
         guard let response = send(macui("capture", ["--output", "/unused"])) else { return nil }
         if response.exitCode != 0, response.message?.contains(DriverWire.noWindowMessage) != true {
             XCTFail(response.message ?? "exit \(response.exitCode)")
         }
-        return response.pngBase64.flatMap { Data(base64Encoded: $0) }
+        guard let png = response.pngBase64.flatMap({ Data(base64Encoded: $0) }), let window = response.window else {
+            return nil
+        }
+        return (png, CGRect(x: window.x, y: window.y, width: window.width, height: window.height))
     }
 
     /// A second look, beside the harness's own watchdog: no window of the copy on screen with any opacity, and the
@@ -460,7 +463,7 @@ final class HiddenCopy {
         checkStaysHidden()
         if !hasQuit {
             // A last look, which fails for a dialog that the app asked for since the test's last one.
-            if isRunning, let png = picture() {
+            if isRunning, let png = picture()?.png {
                 try? png.write(to: HiddenTestRun.folder.appending(path: HiddenTestReport.pictureFileName))
             }
             if let exit = process.findExit() {

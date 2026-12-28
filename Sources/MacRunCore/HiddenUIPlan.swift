@@ -69,6 +69,30 @@ enum HiddenUIPlan {
             """
     }
 
+    /// The `.SwiftFileList` of `target` in the intermediates of one configuration folder, such as `Debug`, or nil where
+    /// there is none. A workspace also keeps the lists of its builds for other platforms, which are not looked at.
+    /// Several lists can remain for one folder, as of an earlier sanitizer build or of a project that is gone. Where
+    /// they name different sources, which one this build left cannot be told: its age does not tell, because Xcode
+    /// leaves a list that does not change as it is.
+    static func findSwiftFileList(of target: String, configurationFolder: String, intermediates: URL) throws -> URL? {
+        func contents(of directory: URL) -> [URL] {
+            (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        }
+        let lists = contents(of: intermediates).filter { $0.pathExtension == "build" }
+            // `Objects-normal`, or `Objects-normal-asan` or `-tsan` for a sanitizer build.
+            .flatMap { contents(of: $0.appending(path: "\(configurationFolder)/\(target).build")) }
+            .filter { $0.lastPathComponent.hasPrefix("Objects-normal") }
+            .map { $0.appending(path: "arm64/\(target).SwiftFileList") }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        let sourceSets = Set(try lists.map { Set(sourceFiles(fromFileList: try String(contentsOf: $0, encoding: .utf8))) })
+        guard sourceSets.count <= 1 else {
+            throw CommandLineError.invalidInput(
+                "The workspace holds \(lists.count) lists of the sources of \(target) that differ, so the tests to run "
+                    + "are not known. Submit again with --clean")
+        }
+        return lists.first
+    }
+
     /// The source files of a `.SwiftFileList` of a build, which quotes or backslash-escapes what a shell would.
     static func sourceFiles(fromFileList text: String) -> [String] {
         text.split(separator: "\n").map { line in
@@ -142,6 +166,22 @@ enum HiddenUIPlan {
     /// not see whether it was.
     static func showsVisibleCopy(harnessLog: String) -> Bool {
         ["FIRED visible-window", "FIRED frontmost", "FIRED window-list-unreadable"].contains(where: harnessLog.contains)
+    }
+
+    /// Whether a copy's harness log says that it crashed. The log then holds the backtrace.
+    static func showsCrash(harnessLog: String) -> Bool {
+        harnessLog.contains("FIRED crash")
+    }
+
+    /// A crash fails its test, also when the test did not see it: a copy that quits while its crash record is written
+    /// ends with exit 0.
+    static func failingForCrash(_ report: HiddenTestReport, harnessLogs: [String]) -> HiddenTestReport {
+        guard harnessLogs.contains(where: showsCrash) else { return report }
+        var report = report
+        report.outcome = .failed
+        report.failures.append(
+            .init(message: "A hidden copy of the app crashed: its log, with the backtrace, is in the job's crash-logs folder"))
+        return report
     }
 
     /// The job's results. `screenshots` names each failed test's picture relative to the results folder. A selected

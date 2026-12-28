@@ -7,6 +7,10 @@ import XCDriverCore
 @MainActor
 enum AccessibilityAudit {
     private static let limitSeconds: TimeInterval = 60
+    /// A fade can look the same twice in a row at its slow end, so a picture is at rest only after this long.
+    private static let restSeconds: TimeInterval = 0.3
+    private static let restLimitSeconds: TimeInterval = 2
+    private static let contrastType = "testTypeContrast"
     /// The listener and auditer of an audit that never completed: the engine still runs, and still calls them.
     private static var abandoned: [AnyObject] = []
 
@@ -24,6 +28,30 @@ enum AccessibilityAudit {
     }
 
     static func run(types: [String], _ done: @escaping (Result<Outcome, Error>) -> Void) {
+        // Only contrast is judged from the picture.
+        guard types.contains(contrastType) else { return start(types: types, done) }
+        waitForPictureToRest(until: Date(timeIntervalSinceNow: restLimitSeconds)) { isStillChanging in
+            guard isStillChanging else { return start(types: types, done) }
+            let note = "any later state: the picture was still changing after \(Int(restLimitSeconds)) s, "
+                + "and was judged as it was"
+            start(types: types) { result in
+                done(result.map { Outcome(findings: $0.findings, skipped: $0.skipped + [note]) })
+            }
+        }
+    }
+
+    /// A picture that never rests, as with a spinner, is still audited, as it is when the limit is reached.
+    private static func waitForPictureToRest(
+        until end: Date, last: Data? = nil, since: Date = Date(), _ done: @escaping (_ isStillChanging: Bool) -> Void
+    ) {
+        guard let pixels = Picture.image()?.dataProvider?.data as Data? else { return done(false) }
+        let restingSince = pixels == last ? since : Date()
+        if Date().timeIntervalSince(restingSince) >= restSeconds { return done(false) }
+        guard Date() < end else { return done(true) }
+        Server.shared.after(0.1) { waitForPictureToRest(until: end, last: pixels, since: restingSince, done) }
+    }
+
+    private static func start(types: [String], _ done: @escaping (Result<Outcome, Error>) -> Void) {
         do {
             guard abandoned.isEmpty else {
                 throw makeAuditError("an earlier audit of it did not complete and still runs: start the app again")
@@ -34,7 +62,7 @@ enum AccessibilityAudit {
                 throw makeAuditError("the app has no window to look at")
             }
             let asked = Asked(
-                isContrastChecked: types.contains("testTypeContrast"), windowFrames: Picture.windowFrames,
+                isContrastChecked: types.contains(contrastType), windowFrames: Picture.windowFrames,
                 isTextShown: isTextShown())
             AuditCapture.start(with: picture, frame: Picture.canvas)
             AuditEngine.hasAskedForTarget = false

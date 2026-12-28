@@ -22,6 +22,44 @@ struct HiddenUIPlanTests {
         #expect(HiddenUIPlan.sourceFiles(fromFileList: list) == ["/a/My App/One.swift", "/a/Two.swift"])
     }
 
+    /// Writes a list of an app project's UI test target; `folder` is below the project's intermediates.
+    private func writeFileList(_ sources: String, in folder: String, under intermediates: URL) throws {
+        let list = intermediates.appending(path: "\(folder)/arm64/AppUITests.SwiftFileList")
+        try FileManager.default.createDirectory(at: list.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(sources.utf8).write(to: list)
+    }
+
+    private func findFileList(under intermediates: URL) throws -> URL? {
+        try HiddenUIPlan.findSwiftFileList(of: "AppUITests", configurationFolder: "Debug", intermediates: intermediates)
+    }
+
+    @Test func takesTheFileListOfTheConfigurationThatWasBuilt() throws {
+        let intermediates = FileManager.default.temporaryDirectory.appending(path: "intermediates-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: intermediates) }
+        let normal = "App.build/Debug/AppUITests.build/Objects-normal"
+        try writeFileList("/a/One.swift\n/a/Two.swift\n", in: normal, under: intermediates)
+        try writeFileList(
+            "/a/Gone.swift\n", in: "App.build/Debug-iphonesimulator/AppUITests.build/Objects-normal", under: intermediates)
+        // A second list of the same sources, in another order.
+        try writeFileList("/a/Two.swift\n/a/One.swift\n", in: normal + "-asan", under: intermediates)
+
+        let list = try #require(try findFileList(under: intermediates))
+
+        #expect(try String(contentsOf: list, encoding: .utf8).contains("/a/One.swift"))
+    }
+
+    @Test(arguments: [
+        "Old.build/Debug/AppUITests.build/Objects-normal", "App.build/Debug/AppUITests.build/Objects-normal-tsan",
+    ])
+    func refusesFileListsThatNameDifferentSources(second: String) throws {
+        let intermediates = FileManager.default.temporaryDirectory.appending(path: "intermediates-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: intermediates) }
+        try writeFileList("/a/One.swift\n", in: "App.build/Debug/AppUITests.build/Objects-normal", under: intermediates)
+        try writeFileList("/a/One.swift\n/a/Two.swift\n", in: second, under: intermediates)
+
+        #expect(throws: CommandLineError.self) { try findFileList(under: intermediates) }
+    }
+
     @Test func listsOnlyTheTestsOfTheUITargets() {
         let listing = "AppUITests.AlphaUITests/testOpens\nOtherTests.OtherTests/testX\nBuilding for debugging...\n"
 
@@ -78,6 +116,32 @@ struct HiddenUIPlanTests {
     ])
     func readsFromTheGuardsLogWhetherACopyWasVisible(line: String, wasVisible: Bool) {
         #expect(HiddenUIPlan.showsVisibleCopy(harnessLog: "start\n\(line)\n") == wasVisible)
+    }
+
+    @Test(arguments: [("GUARD FIRED crash signal=10", true), ("GUARD FIRED frontmost", false), ("END parent gone", false)])
+    func readsFromTheGuardsLogWhetherACopyCrashed(line: String, hasCrashed: Bool) {
+        #expect(HiddenUIPlan.showsCrash(harnessLog: "start\n\(line)\n") == hasCrashed)
+    }
+
+    @Test(arguments: [("GUARD FIRED crash signal=11", true), ("END parent gone", false)])
+    func failsAPassedTestOnlyWhenACopyOfItCrashed(line: String, hasCrashed: Bool) {
+        let report = HiddenUIPlan.failingForCrash(
+            HiddenTestReport(outcome: .passed), harnessLogs: ["start\n", "start\n\(line)\n"])
+
+        #expect(report.outcome == (hasCrashed ? .failed : .passed))
+        #expect(report.failures.isEmpty != hasCrashed)
+    }
+
+    @Test func leavesTheBacktraceAndHeartbeatsOutOfTheLogsTail() throws {
+        let log = FileManager.default.temporaryDirectory.appending(path: "harness-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: log) }
+        let lines = [
+            "HARNESS AUDIT started", "GUARD utc=1 beat samples=2", "GUARD FIRED crash signal=11",
+            "GUARD CRASH address 0x40", "GUARD CRASH frame 0x1",
+        ]
+        try Data(lines.joined(separator: "\n").utf8).write(to: log)
+
+        #expect(CopyLaunch.tail(of: log) == "HARNESS AUDIT started | GUARD FIRED crash signal=11")
     }
 
     @Test func keepsATestsOwnYesAndDropsThePreferenceWithItsValue() throws {
