@@ -45,6 +45,33 @@ enum VirtualMouse {
         } as @convention(block) (AnyObject, NSPoint, Int) -> Int)
     }
 
+    private static var isRealPointerKeptOut = false
+
+    /// The window server tells the app where the Mac's real pointer is, also for a hidden window: a window that opens
+    /// under it gets an enter event, SwiftUI takes its own pointer to be inside and calls no hover handler for the
+    /// virtual one. AppKit routes to tracking areas only what it received, never what is sent here to an area's owner,
+    /// so only events that carry the harness's mark pass.
+    static func keepOutRealPointer() {
+        guard !isRealPointerKeptOut else { return }
+        isRealPointerKeptOut = true
+        swizzleTrackingArea()
+        let name = "_routeEnterExitEvent:"
+        let selector = NSSelectorFromString(name)
+        guard let manager: AnyClass = NSClassFromString("_NSTrackingAreaAKManager"),
+            Cursor.hasMethod(manager, name, types: "v@:@"),
+            let method = class_getInstanceMethod(manager, selector)
+        else {
+            say("the real pointer may show as hover: _NSTrackingAreaAKManager.\(name) is missing or has other types")
+            return
+        }
+        typealias Fn = @convention(c) (AnyObject, Selector, NSEvent) -> Void
+        let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
+        let block: @convention(block) (AnyObject, NSEvent) -> Void = { router, event in
+            if objc_getAssociatedObject(event, &areaKey) != nil { original(router, selector, event) }
+        }
+        if !replaceAndProve(manager, name, block) { say("the real pointer may show as hover: \(name) was not replaced") }
+    }
+
     /// The front window of this app under a screen point: popovers and sheets lie above their parents.
     static func topWindow(at point: NSPoint) -> NSWindow? {
         NSApp.windows.filter { $0.isVisible && $0.frame.contains(point) }

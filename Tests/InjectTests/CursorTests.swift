@@ -24,6 +24,7 @@ final class CursorTests: XCTestCase {
         NSApplication.shared.setActivationPolicy(.prohibited)
         _ = windowsAreTransparent
         Cursor.interceptRequests()
+        VirtualMouse.keepOutRealPointer()
         capturedMenu = nil
         // Each test's pointer comes from nowhere, not from across the next test's window.
         VirtualMouse.location = VirtualMouse.nowhere
@@ -172,6 +173,26 @@ final class CursorTests: XCTestCase {
 
                 XCTAssertTrue(isHeard)
             }
+        }
+    }
+
+    /// The window server tells a window that opens under the Mac's pointer that the pointer came in. The test posts
+    /// that event itself, so it does not depend on where the Mac's pointer is.
+    func testAnEnterEventThatIsNotTheHarnesssOwnReachesNoView() throws {
+        var entryCount = 0
+        let view = host(Color.green.onHover { if $0 { entryCount += 1 } })
+
+        try withWindow(view) { window in
+            let area = try XCTUnwrap(view.trackingAreas.first)
+            NSApp.postEvent(try XCTUnwrap(NSEvent.enterExitEvent(
+                with: .mouseEntered, location: over, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, trackingNumber: area.hash, userData: nil)), atStart: false)
+            Harness.pump(0.3)
+            XCTAssertEqual(entryCount, 0)
+
+            try move(to: over, in: window)
+            XCTAssertEqual(entryCount, 1)
         }
     }
 

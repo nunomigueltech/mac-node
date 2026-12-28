@@ -23,6 +23,7 @@ public func harnessBoot() {
     separatePreferences("com.carrelwriter.clean-store", suffix: "-harness\(getpid())")
     MainActor.assumeIsolated {
         Cursor.interceptRequests()
+        VirtualMouse.keepOutRealPointer()
         hideAllWindows()
         stayInBackground()
         adoptSystemAppearance()
