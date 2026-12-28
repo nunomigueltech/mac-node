@@ -25,14 +25,18 @@ enum AccessibilityAudit {
         let isContrastChecked: Bool
         let windowFrames: [Int: NSRect]
         let isTextShown: Bool
-        let isPictureStillChanging: Bool
     }
 
     static func run(types: [String], _ done: @escaping (Result<Outcome, Error>) -> Void) {
         // Only contrast is judged from the picture.
-        guard types.contains(contrastType) else { return start(types: types, isPictureStillChanging: false, done) }
+        guard types.contains(contrastType) else { return start(types: types, done) }
         waitForPictureToRest(until: Date(timeIntervalSinceNow: restLimitSeconds)) { isStillChanging in
-            start(types: types, isPictureStillChanging: isStillChanging, done)
+            guard isStillChanging else { return start(types: types, done) }
+            let note = "any later state: the picture was still changing after \(Int(restLimitSeconds)) s, "
+                + "and was judged as it was"
+            start(types: types) { result in
+                done(result.map { Outcome(findings: $0.findings, skipped: $0.skipped + [note]) })
+            }
         }
     }
 
@@ -47,9 +51,7 @@ enum AccessibilityAudit {
         Server.shared.after(0.1) { waitForPictureToRest(until: end, last: pixels, since: restingSince, done) }
     }
 
-    private static func start(
-        types: [String], isPictureStillChanging: Bool, _ done: @escaping (Result<Outcome, Error>) -> Void
-    ) {
+    private static func start(types: [String], _ done: @escaping (Result<Outcome, Error>) -> Void) {
         do {
             guard abandoned.isEmpty else {
                 throw makeAuditError("an earlier audit of it did not complete and still runs: start the app again")
@@ -58,7 +60,7 @@ enum AccessibilityAudit {
             guard let picture = Picture.image() else { throw makeAuditError("the app has no window to look at") }
             let asked = Asked(
                 isContrastChecked: types.contains(contrastType), windowFrames: Picture.windowFrames,
-                isTextShown: isTextShown(), isPictureStillChanging: isPictureStillChanging)
+                isTextShown: isTextShown())
             AuditCapture.start(with: picture, frame: Picture.canvas)
             AuditEngine.hasAskedForTarget = false
             let listener = AuditListener(engine)
@@ -110,10 +112,7 @@ enum AccessibilityAudit {
         {
             throw makeAuditError(problem)
         }
-        let unrested = asked.isPictureStillChanging
-            ? ["any later state: the picture was still changing after \(Int(restLimitSeconds)) s, and was judged as it was"]
-            : []
-        return Outcome(findings: listener.findings, skipped: skipped + unrested)
+        return Outcome(findings: listener.findings, skipped: skipped)
     }
 }
 

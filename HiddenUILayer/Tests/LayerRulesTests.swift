@@ -102,6 +102,24 @@ struct LayerRulesTests {
         #expect([3, 6, 7].allSatisfy { !isShown($0) })
     }
 
+    @Test func showsNoElementThatAScrollViewClips() {
+        let canvas = CGRect(x: 0, y: 0, width: 500, height: 500)
+        let nodes = [
+            HiddenElementNode(type: .application, children: [1]),
+            HiddenElementNode(type: .window, frame: canvas, children: [2, 6]),
+            HiddenElementNode(type: .scrollView, frame: CGRect(x: 0, y: 100, width: 500, height: 200), children: [3]),
+            HiddenElementNode(type: .group, children: [4, 5]),
+            HiddenElementNode(type: .textView, frame: CGRect(x: 10, y: 110, width: 100, height: 50)),
+            // Inside the window, but what lies over the scroll view is drawn over its lower part.
+            HiddenElementNode(type: .textView, frame: CGRect(x: 10, y: 280, width: 100, height: 50)),
+            HiddenElementNode(type: .button, frame: CGRect(x: 10, y: 320, width: 50, height: 50)),
+        ]
+        func isShown(_ index: Int) -> Bool { isShownInPicture(index, of: nodes, showing: canvas) }
+
+        #expect([2, 4, 6].allSatisfy(isShown))
+        #expect(!isShown(5))
+    }
+
     @Test func showsNoElementWithoutASizeAndNoneOutsideThePicture() {
         let nodes = [
             HiddenElementNode(type: .application, children: [1]),

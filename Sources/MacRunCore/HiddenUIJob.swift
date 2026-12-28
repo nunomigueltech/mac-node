@@ -210,7 +210,7 @@ extension JobExecution {
 
     /// The source files of the UI test target that are the client's own, not ones the build generated.
     private func compiledSources(of target: String, configurationFolder: String) throws -> [URL] {
-        let fileList = HiddenUIPlan.newestSwiftFileList(
+        let fileList = try HiddenUIPlan.findSwiftFileList(
             of: target, configurationFolder: configurationFolder,
             intermediates: layout.derivedDataDirectory.appending(path: "Build/Intermediates.noindex"))
         guard let fileList else {

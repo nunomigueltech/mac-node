@@ -69,19 +69,28 @@ enum HiddenUIPlan {
             """
     }
 
-    /// The `.SwiftFileList` of `target` in the intermediates of one configuration folder, such as `Debug`. A workspace
-    /// also keeps the lists of its builds for other platforms, whose sources can differ and which can be newer, since
-    /// Xcode leaves a list that does not change as it is.
-    static func newestSwiftFileList(of target: String, configurationFolder: String, intermediates: URL) -> URL? {
-        let projects = (try? FileManager.default.contentsOfDirectory(at: intermediates, includingPropertiesForKeys: nil)) ?? []
-        return projects.filter { $0.pathExtension == "build" }
-            .compactMap { project -> (list: URL, modified: Date)? in
-                let list = project.appending(
-                    path: "\(configurationFolder)/\(target).build/Objects-normal/arm64/\(target).SwiftFileList")
-                let values = try? list.resourceValues(forKeys: [.contentModificationDateKey])
-                return values?.contentModificationDate.map { (list, $0) }
-            }
-            .max { $0.modified < $1.modified }?.list
+    /// The `.SwiftFileList` of `target` in the intermediates of one configuration folder, such as `Debug`, or nil where
+    /// there is none. A workspace also keeps the lists of its builds for other platforms, which are not looked at.
+    /// Several lists can remain for one folder, as of an earlier sanitizer build or of a project that is gone. Where
+    /// they name different sources, which one this build left cannot be told: its age does not tell, because Xcode
+    /// leaves a list that does not change as it is.
+    static func findSwiftFileList(of target: String, configurationFolder: String, intermediates: URL) throws -> URL? {
+        func contents(of directory: URL) -> [URL] {
+            (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        }
+        let lists = contents(of: intermediates).filter { $0.pathExtension == "build" }
+            // `Objects-normal`, or `Objects-normal-asan` or `-tsan` for a sanitizer build.
+            .flatMap { contents(of: $0.appending(path: "\(configurationFolder)/\(target).build")) }
+            .filter { $0.lastPathComponent.hasPrefix("Objects-normal") }
+            .map { $0.appending(path: "arm64/\(target).SwiftFileList") }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        let sourceSets = Set(try lists.map { Set(sourceFiles(fromFileList: try String(contentsOf: $0, encoding: .utf8))) })
+        guard sourceSets.count <= 1 else {
+            throw CommandLineError.invalidInput(
+                "The workspace holds \(lists.count) lists of the sources of \(target) that differ, so the tests to run "
+                    + "are not known. Submit again with --clean")
+        }
+        return lists.first
     }
 
     /// The source files of a `.SwiftFileList` of a build, which quotes or backslash-escapes what a shell would.
