@@ -7,7 +7,7 @@ import XCDriverCore
 
 /// Answers `macui` and `axe` the way a healthy Mac would, writes real PNGs for screenshots and hands
 /// everything else (macui launch, simctl) to the session test tools. Every call is recorded.
-private final class ScriptedUITools: ToolRunning, @unchecked Sendable {
+final class ScriptedUITools: ToolRunning, @unchecked Sendable {
     private let base: FakeSessionTools
     private let stateLock = NSLock()
     private var recordedCalls: [RecordedToolCall] = []
@@ -146,7 +146,7 @@ private final class ScriptedUITools: ToolRunning, @unchecked Sendable {
 }
 
 /// An active session with a fake keeper and scripted tools.
-private final class UIScenario: @unchecked Sendable {
+final class UIScenario: @unchecked Sendable {
     let environment: SessionTestEnvironment
     let tools: ScriptedUITools
     let macRun: MacRun
@@ -212,7 +212,7 @@ private final class UIScenario: @unchecked Sendable {
     }
 }
 
-private func screenshot(of output: [String: Any]) throws -> [String: Any] {
+func screenshot(of output: [String: Any]) throws -> [String: Any] {
     try #require(output["screenshot"] as? [String: Any])
 }
 

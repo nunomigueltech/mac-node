@@ -68,8 +68,10 @@ struct MacOSUIDriver: UIDriver {
 
     func captureScreenshot() throws -> UIScreenshot? {
         guard status.app.pid != nil else { return nil }
-        let windowSize = try captureWindow()
-        return try UIScreenshot.encode(pngAt: files.screenshotPNG, pointSize: windowSize)
+        let capture = try captureWindow()
+        var screenshot = try UIScreenshot.encode(pngAt: files.screenshotPNG, pointSize: capture.windowSize)
+        screenshot.cursor = capture.cursor
+        return screenshot
     }
 
     // MARK: The app
@@ -151,7 +153,7 @@ struct MacOSUIDriver: UIDriver {
 
     /// Window-relative whole points, which is what macui's click and scroll take.
     private func windowPoint(of pixel: PixelPoint) throws -> (x: Int, y: Int) {
-        let point = try convertToPoint(pixel, screenSize: try captureWindow())
+        let point = try convertToPoint(pixel, screenSize: try captureWindow().windowSize)
         return (Int(point.x.rounded()), Int(point.y.rounded()))
     }
 
@@ -163,12 +165,12 @@ struct MacOSUIDriver: UIDriver {
         try commands.run([command] + (try appControl.macUITargetArguments(for: status.app)) + options)
     }
 
-    /// Writes the window's screenshot to `screen.png` and returns the window's size in points.
-    private func captureWindow() throws -> Size {
-        guard let window = try run("capture", ["--output", files.screenshotPNG.path]).window else {
-            throw makeNoWindowError()
-        }
-        return Size(width: window.width, height: window.height)
+    /// Writes the window's screenshot to `screen.png` and returns the window's size in points and the cursor the
+    /// picture shows.
+    private func captureWindow() throws -> (windowSize: Size, cursor: String?) {
+        let answer = try run("capture", ["--output", files.screenshotPNG.path])
+        guard let window = answer.window else { throw makeNoWindowError() }
+        return (Size(width: window.width, height: window.height), answer.cursor)
     }
 
     private func makeNoWindowError() -> CommandLineError {

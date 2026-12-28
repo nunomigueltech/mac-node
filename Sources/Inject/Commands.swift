@@ -70,6 +70,15 @@ enum Commands {
             response.openDatabases = databases.map(\.path)
             return response
         }
+        /// The answer to `capture`.
+        func describePicture() -> DriverResponse {
+            guard let png = Picture.png() else {
+                return DriverResponse(id: request.id, error: MacUIError.invalidInput(DriverWire.noWindowMessage))
+            }
+            var response = DriverResponse(id: request.id, window: canvasFrame, pngBase64: png.base64EncodedString())
+            response.cursor = Cursor.shapeName
+            return response
+        }
         /// The end of an action that may go on after it returns.
         func finish(_ error: Error?) {
             if let error { return answer(DriverResponse(id: request.id, error: error)) }
@@ -133,8 +142,13 @@ enum Commands {
                 }
                 switch action {
                 case .capture:
-                    guard let png = Picture.png() else { throw MacUIError.invalidInput(DriverWire.noWindowMessage) }
-                    answer(DriverResponse(id: request.id, window: canvasFrame, pngBase64: png.base64EncodedString()))
+                    // What the pointer comes to may open a dialog: its loop would hold a capture that waits for it here.
+                    runUntilReturnOrNestedLoop({
+                        VirtualMouse.updateUnderRestingPointer()
+                        return nil
+                    }) { _ in
+                        server.after(0.1) { answer(describePicture()) }
+                    }
                 case .tree(let maxDepth):
                     let elements = Elements.read()
                     var response = DriverResponse(

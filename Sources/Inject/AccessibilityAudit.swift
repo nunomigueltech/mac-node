@@ -29,7 +29,10 @@ enum AccessibilityAudit {
                 throw makeAuditError("an earlier audit of it did not complete and still runs: start the app again")
             }
             let engine = try AuditEngine.load()
-            guard let picture = Picture.image() else { throw makeAuditError("the app has no window to look at") }
+            // Without the cursor, which would lie over what the engine judges.
+            guard let picture = Picture.image(showsCursor: false) else {
+                throw makeAuditError("the app has no window to look at")
+            }
             let asked = Asked(
                 isContrastChecked: types.contains("testTypeContrast"), windowFrames: Picture.windowFrames,
                 isTextShown: isTextShown())

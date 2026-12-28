@@ -22,6 +22,8 @@ public func harnessBoot() {
     if environment["HARNESS_EMPTY_PREFERENCES"] != nil { emptyOwnPreferences() }
     separatePreferences("com.carrelwriter.clean-store", suffix: "-harness\(getpid())")
     MainActor.assumeIsolated {
+        Cursor.interceptRequests()
+        VirtualMouse.keepOutRealPointer()
         hideAllWindows()
         stayInBackground()
         adoptSystemAppearance()
@@ -85,6 +87,14 @@ nonisolated(unsafe) var realSetAlpha: IMP?
 /// Every window starts transparent and click-through, and only known classes are ever ordered in.
 @MainActor
 func hideAllWindows() {
+    makeWindowsTransparent()
+    blockOrderingAtTheSource()
+    stopSystemFades()
+}
+
+/// Every window made from now on is transparent and click-through from its creation, and stays transparent.
+@MainActor
+func makeWindowsTransparent() {
     let alpha = NSSelectorFromString("setAlphaValue:")
     if let method = class_getInstanceMethod(NSWindow.self, alpha) {
         typealias Fn = @convention(c) (AnyObject, Selector, CGFloat) -> Void
@@ -106,8 +116,6 @@ func hideAllWindows() {
         }
         method_setImplementation(method, imp_implementationWithBlock(block))
     }
-    blockOrderingAtTheSource()
-    stopSystemFades()
 }
 
 /// Tooltips and popovers fade in through the window server.

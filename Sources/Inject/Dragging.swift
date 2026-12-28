@@ -74,7 +74,12 @@ extension Commands {
         }
         func release(at point: NSPoint, _ error: Error?) {
             post(.leftMouseUp, point)
-            done(error)
+            // Once the app has had the mouse up, the pointer rests where it was let go: the cursor becomes what
+            // belongs there, as the window server would have it.
+            server.after(dragStepSeconds) {
+                VirtualMouse.deliverMove(at: point)
+                done(error)
+            }
         }
         func move(step: Int) {
             if movedWindow == nil, let asked = windowToDrag, !isInImitatedFullScreen(asked) {
