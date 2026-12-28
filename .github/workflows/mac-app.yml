@@ -48,16 +48,16 @@ jobs:
   mac:
     runs-on: [self-hosted, mac-builder]
     # Worst case: cancelling a leftover job (under 1 min) + the package job (60 min lock wait + about 15 min run) + the UI job
-    # (60 min lock wait + about 15 min run) is 1 + 75 + 75 = 151 min. Measured runs take 10 to 13 min.
+    # (60 min lock wait + about 15 min run) is 1 + 75 + 75 = 151 min. Measured runs take 10 to 13 min. This does not cover a
+    # hidden-ui job, which can wait 60 min for the build lock and another 60 min for its first copy slot: under extreme
+    # contention GitHub cancels the run before mac-run reports lock_timeout.
     timeout-minutes: 180
     strategy:
       # One failing platform must not cancel or hide the other.
       fail-fast: false
       matrix:
-        # Any other value of the platform input keeps both legs, which then fail on it in the helper script.
-        platform: >-
-          ${{ fromJSON(inputs.platform == 'macos' && '["macos"]' || inputs.platform == 'ios-sim' && '["ios-sim"]'
-          || '["macos","ios-sim"]') }}
+        # A platform input that names no leg becomes one leg of that name, which the helper script refuses.
+        platform: ${{ fromJSON(inputs.platform == '' && '["macos","ios-sim"]' || format('[{0}]', toJSON(inputs.platform))) }}
     env:
       PLATFORM: ${{ matrix.platform }}
       PROJECT_SUBDIR: ${{ inputs.project-subdir }}
@@ -66,7 +66,6 @@ jobs:
       WORKSPACE_FILE: ${{ inputs.workspace-file }}
       UI_TESTS: ${{ inputs.ui-tests }}
       MACOS_UI_KIND: ${{ inputs.macos-ui-kind }}
-      PLATFORM_INPUT: ${{ inputs.platform }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -179,28 +178,30 @@ jobs:
             return "$job_exit"
           }
 
+          # Prints the value at key path $2 of the JSON $1; fails when there is none.
+          json_value() {
+            printf '%s' "$1" | /usr/bin/plutil -extract "$2" raw -o - -
+          }
+
           # Prints `FAILED <target>/<test>: <message>` for each entry of summary.failures in the results of job $1. The
           # message is put on one line, so that no part of it can start a line of the log.
           print_failed_tests() {
             local results_json failure_count index target test_name message
             results_json=$(mac_run results "$1") || return
-            failure_count=$(printf '%s' "$results_json" | /usr/bin/plutil -extract summary.failures raw -o - -) || return
+            failure_count=$(json_value "$results_json" summary.failures) || return
             for ((index = 0; index < failure_count; index++)); do
-              test_name=$(printf '%s' "$results_json" | /usr/bin/plutil -extract "summary.failures.$index.test" raw -o - -) \
-                || return
-              message=$(printf '%s' "$results_json" | /usr/bin/plutil -extract "summary.failures.$index.message" raw -o - -) \
-                || return
+              test_name=$(json_value "$results_json" "summary.failures.$index.test") || return
+              message=$(json_value "$results_json" "summary.failures.$index.message") || return
               # A failure may have no target.
-              target=$(printf '%s' "$results_json" | /usr/bin/plutil -extract "summary.failures.$index.target" raw -o - -) \
-                || target=
+              target=$(json_value "$results_json" "summary.failures.$index.target") || target=
               message=${message//$'\r'/ }
               printf 'FAILED %s%s: %s\n' "${target:+$target/}" "$test_name" "${message//$'\n'/ }"
             done
           }
 
-          case $PLATFORM_INPUT in
-            '' | macos | ios-sim) ;;
-            *) echo "The platform input must be empty, 'macos' or 'ios-sim', not '$PLATFORM_INPUT'" >&2; exit 64 ;;
+          case $PLATFORM in
+            macos | ios-sim) ;;
+            *) echo "The platform input must be empty, 'macos' or 'ios-sim', not '$PLATFORM'" >&2; exit 64 ;;
           esac
           case $MACOS_UI_KIND in
             '' | ui | hidden-ui) ;;
