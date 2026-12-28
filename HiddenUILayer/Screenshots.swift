@@ -48,8 +48,8 @@ extension XCUIElement {
 }
 
 /// Whether the copy's picture, which shows `canvas` of the screen, shows the element at `index` where the tree has
-/// it. It does for an element that lies wholly inside its window, sheet or popover and inside every scroll view
-/// around it: beyond those the picture holds something else. Menus and the menu bar are not drawn at their places in
+/// it. It does for an element that lies wholly inside the nearest window, sheet or popover that holds it, and inside
+/// every scroll view within that: beyond those the picture holds something else. Menus and the menu bar are not drawn at their places in
 /// the tree.
 func isShownInPicture(_ index: Int, of nodes: [HiddenElementNode], showing canvas: CGRect) -> Bool {
     func findPath(from position: Int) -> [HiddenElementNode]? {
@@ -63,8 +63,8 @@ func isShownInPicture(_ index: Int, of nodes: [HiddenElementNode], showing canva
     guard let path = findPath(from: 0)?.dropFirst(), let element = path.last,
         !path.contains(where: { menuElementTypes.contains($0.type) })
     else { return false }
-    let windowPosition = path.lastIndex { [.sheet, .dialog, .popover].contains($0.type) } ?? path.startIndex
-    // A scroll view outside a sheet or popover does not clip what that shows.
+    let windowPosition = path.lastIndex { [.window, .sheet, .dialog, .popover].contains($0.type) } ?? path.startIndex
+    // A scroll view outside a window, sheet or popover does not clip what that shows.
     let scrollViews = path[windowPosition...].dropLast().filter { $0.type == .scrollView }
     let visible = scrollViews.reduce(path[windowPosition].frame.intersection(canvas)) { $0.intersection($1.frame) }
     // Half a point, for frames that are not whole points.

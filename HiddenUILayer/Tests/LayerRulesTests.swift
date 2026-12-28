@@ -120,6 +120,22 @@ struct LayerRulesTests {
         #expect(!isShown(5))
     }
 
+    @Test func judgesAnElementOfAChildWindowByThatWindow() {
+        let canvas = CGRect(x: 0, y: 0, width: 500, height: 500)
+        let nodes = [
+            HiddenElementNode(type: .application, children: [1]),
+            HiddenElementNode(type: .window, frame: CGRect(x: 0, y: 0, width: 200, height: 200), children: [2]),
+            // A panel, which the tree nests under its parent window, and which reaches outside it.
+            HiddenElementNode(type: .window, frame: CGRect(x: 150, y: 150, width: 200, height: 200), children: [3, 4]),
+            HiddenElementNode(type: .button, frame: CGRect(x: 250, y: 250, width: 50, height: 50)),
+            // Inside the parent window, but cut by the panel.
+            HiddenElementNode(type: .button, frame: CGRect(x: 130, y: 160, width: 50, height: 50)),
+        ]
+
+        #expect(isShownInPicture(3, of: nodes, showing: canvas))
+        #expect(!isShownInPicture(4, of: nodes, showing: canvas))
+    }
+
     @Test func showsNoElementWithoutASizeAndNoneOutsideThePicture() {
         let nodes = [
             HiddenElementNode(type: .application, children: [1]),
