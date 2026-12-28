@@ -22,6 +22,37 @@ import Testing
     #expect(heard == [2, 2, 2, 2])
 }
 
+/// The window server tells a window that opens under the Mac's pointer that the pointer came in. AppKit hands such an
+/// event to the tracking area without sending it to the app, so the test posts one and reads what the owner heard.
+@MainActor
+@Test func anEnterEventThatIsNotTheHarnesssOwnReachesNoTrackingArea() throws {
+    let app = NSApplication.shared
+    RealMouse.block()
+    let owner = EnterCounter()
+    let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: owner)
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: .borderless, backing: .buffered,
+        defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView?.addTrackingArea(area)
+
+    app.postEvent(try #require(NSEvent.enterExitEvent(
+        with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: area.hash, userData: nil)),
+        atStart: false)
+    let until = Date(timeIntervalSinceNow: 0.3)
+    while let event = app.nextEvent(matching: .any, until: until, inMode: .default, dequeue: true) {
+        app.sendEvent(event)
+    }
+
+    #expect(owner.enterCount == 0)
+}
+
+private final class EnterCounter: NSResponder {
+    var enterCount = 0
+    override func mouseEntered(with event: NSEvent) { enterCount += 1 }
+}
+
 @MainActor
 private func makePointerEvents(numbered number: Int) throws -> [NSEvent] {
     let moved = NSEvent.mouseEvent(
