@@ -17,9 +17,14 @@ import Testing
         try ProofRecords(directory: directory, harness: harness, macOS: macOS)
     }
 
+    /// A start that proves nothing anew, on what is recorded.
+    private func conclude(_ macOS: MacOSRelease, unfinished: String? = nil) throws -> ProofOutcome {
+        try records(macOS).proveSetup(block: { _ in }, menus: { unfinished })
+    }
+
     private func pass(_ macOS: MacOSRelease) throws -> ProofOutcome {
         try records(macOS).recordMenuProof(problem: nil)
-        let outcome = try records(macOS).conclude()
+        let outcome = try conclude(macOS)
         try records(macOS).recordPassedRelease()
         return outcome
     }
@@ -57,7 +62,7 @@ import Testing
         try records(new).recordMenuProof(problem: "missing NSMenuTrackingSession.startMonitoringEvents:")
 
         for _ in 1...2 {
-            let outcome = try records(new).conclude()
+            let outcome = try conclude(new)
             try records(new).recordPassedRelease()
             #expect(outcome.drawsMenuStandIns)
             #expect(outcome.note?.contains("(missing NSMenuTrackingSession.startMonitoringEvents:). Tell the owner.") == true)
@@ -71,17 +76,44 @@ import Testing
         _ = try pass(old)
         try records(new).recordMenuProof(problem: nil)
 
-        #expect(try records(new).conclude().note != nil)
-        #expect(try records(new).conclude().note != nil)
+        #expect(try conclude(new).note != nil)
+        #expect(try conclude(new).note != nil)
     }
 
     @Test func withoutAReadableRecordMenusAreStandIns() throws {
         #expect(try records(old).drawsMenuStandIns)
-        let outcome = try records(old).conclude(unfinished: "the app had no window")
+        let outcome = try conclude(old, unfinished: "the app had no window")
         #expect(outcome.drawsMenuStandIns)
         #expect(outcome.note?.contains("did not finish on macOS 27.2.1 (26B131) (the app had no window)") == true)
         try records(old).recordPassedRelease()
         #expect(ProofRecords.findLastPassedRelease(in: directory) == nil)
+    }
+
+    @Test func aPassThatAnotherStartRecordsIsProvenWithTheHooksBeforeTheyLaunch() throws {
+        var proven: [Bool] = []
+
+        let outcome = try records(old).proveSetup(
+            block: { standIns in
+                proven.append(standIns)
+                try records(old).recordMenuProof(problem: nil)
+            },
+            menus: {
+                Issue.record("the menus were already proven")
+                return nil
+            })
+
+        #expect(proven == [true, false])
+        #expect(!outcome.drawsMenuStandIns)
+    }
+
+    @Test func aStartLaunchesOnlyWhatItProved() throws {
+        try records(old).recordMenuProof(problem: nil)
+        var proven: [Bool] = []
+
+        let outcome = try records(old).proveSetup(block: { proven.append($0) }, menus: { nil })
+
+        #expect(proven == [false])
+        #expect(!outcome.drawsMenuStandIns)
     }
 
     @Test func aFailureDoesNotReplaceAPass() throws {

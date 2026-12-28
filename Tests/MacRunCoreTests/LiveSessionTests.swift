@@ -182,6 +182,13 @@ struct LiveSessionTests {
         HARNESS PROVE block alive unknownPanel onScreenInServer=false
         """
 
+    @Test func aProofReadsOnlyTheCopyThatStartedLast() {
+        let log = "half a line\(CopyEnd.startLine)\nold\n\(CopyEnd.startLine)\nnew"
+
+        #expect(CopyEnd.lines(ofLastCopyIn: log) == [Substring(CopyEnd.startLine), "new"])
+        #expect(CopyEnd.lines(ofLastCopyIn: "no start\nline") == ["no start", "line"])
+    }
+
     @Test func acceptsAProofThatShowsTheAppsWindowAndNoOther() {
         #expect(LiveCopy.findBlockProofProblem(log: passingLog, exitStatus: "exit 0") == nil)
     }

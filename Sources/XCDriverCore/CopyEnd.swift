@@ -21,13 +21,17 @@ public enum CopyEnd {
         exit == "exit 91" || crashSignals.contains { exit == "signal \($0)" }
     }
 
+    /// What the copy that started last wrote: one log file may hold several copies.
+    public static func lines(ofLastCopyIn log: String) -> ArraySlice<Substring> {
+        let lines = log.split(separator: "\n")
+        // A suffix, because an earlier copy may have ended in the middle of a line.
+        return lines[(lines.lastIndex { $0.hasSuffix(startLine) } ?? lines.startIndex)...]
+    }
+
     /// What the caller is told, or nil when the log names no reason since the last copy started.
     public static func explanation(ofHarnessLog log: String) -> String? {
         let prefix = "HARNESS " + memoryMarker
-        let lines = log.split(separator: "\n")
-        // A suffix, because an earlier copy may have ended in the middle of a line.
-        let lastStart = lines.lastIndex { $0.hasSuffix(startLine) } ?? lines.startIndex
-        guard let line = lines[lastStart...].last(where: { $0.hasPrefix(prefix) }),
+        guard let line = lines(ofLastCopyIn: log).last(where: { $0.hasPrefix(prefix) }),
             let footprint = UInt64(line.dropFirst(prefix.count))
         else { return nil }
         return "The hidden copy of the app was ended for its memory: it held \(footprint / 1_000_000) MB, over the "

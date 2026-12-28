@@ -215,24 +215,18 @@ struct LiveCopyHost: LiveCopyHosting {
             .startAndAwaitWindow(files: files.liveCopyFiles, log: log, isAbandoned: isAbandoned)
     }
 
-    /// Proves the setup that will launch. Until the menus of this harness and macOS build have passed, the copies
-    /// run without their hooks, so a crash in those cannot stop every start; after a pass the block is proven again,
-    /// with the hooks.
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> ProofOutcome {
         let records = try readProofRecords()
-        let drawsMenuStandIns = records.drawsMenuStandIns
         try proveWatchdogOnce(
-            app, records: records, files: files, fixture: fixture, drawsMenuStandIns: drawsMenuStandIns, log: log)
-        try proveBlock(
-            app, records: records, files: files, fixture: fixture, drawsMenuStandIns: drawsMenuStandIns, log: log)
-        var unfinished: String?
-        if records.menuProof == nil {
-            unfinished = try proveMenus(app, records: records, files: files, fixture: fixture, log: log)
-            if !records.drawsMenuStandIns {
-                try proveBlock(app, records: records, files: files, fixture: fixture, drawsMenuStandIns: false, log: log)
-            }
-        }
-        return records.conclude(unfinished: unfinished)
+            app, records: records, files: files, fixture: fixture, drawsMenuStandIns: records.drawsMenuStandIns,
+            log: log)
+        return try records.proveSetup(
+            block: { drawsMenuStandIns in
+                try proveBlock(
+                    app, records: records, files: files, fixture: fixture, drawsMenuStandIns: drawsMenuStandIns,
+                    log: log)
+            },
+            menus: { try proveMenus(app, records: records, files: files, fixture: fixture, log: log) })
     }
 
     func recordPassedRelease() throws {
@@ -319,7 +313,7 @@ struct LiveCopyHost: LiveCopyHosting {
         copy.writeLine(request)
         let exitStatus = copy.waitForExit(seconds: Self.proofTimeoutSeconds) ?? LiveCopy.proofNoExit
         copy.stop(log: { _ in })
-        let log = (try? String(contentsOf: logFile, encoding: .utf8)) ?? ""
-        return (log, logFile, exitStatus)
+        let written = (try? String(contentsOf: logFile, encoding: .utf8)) ?? ""
+        return (CopyEnd.lines(ofLastCopyIn: written).joined(separator: "\n"), logFile, exitStatus)
     }
 }

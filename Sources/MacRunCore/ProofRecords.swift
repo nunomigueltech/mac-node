@@ -88,11 +88,26 @@ struct ProofRecords {
         releaseBeforeChange.map { " macOS changed from \($0) to \(macOS) since the proofs last passed." } ?? ""
     }
 
+    /// Proves the setup that will launch. Until the menus of this harness and macOS build have passed, the copies
+    /// run without their hooks, so a crash in those cannot stop every start; after a pass the block is proven again,
+    /// with the hooks. The outcome follows what was proven here: another start may record a pass at any moment.
+    func proveSetup(
+        block: (_ drawsMenuStandIns: Bool) throws -> Void, menus: () throws -> String?
+    ) rethrows -> ProofOutcome {
+        let provedStandIns = drawsMenuStandIns
+        try block(provedStandIns)
+        var unfinished: String?
+        if menuProof == nil { unfinished = try menus() }
+        let proof = provedStandIns ? menuProof : .passed
+        if provedStandIns, proof == .passed { try block(false) }
+        return conclude(proof, unfinished: unfinished)
+    }
+
     /// What the client has to hear after proofs that let copies start: a macOS change once, menus that are
     /// stand-ins at every start. `unfinished` says why the menu proof of this start found nothing out.
-    func conclude(unfinished: String? = nil) -> ProofOutcome {
+    private func conclude(_ proof: MenuProof?, unfinished: String?) -> ProofOutcome {
         let problem: String
-        switch menuProof {
+        switch proof {
         case .passed:
             return ProofOutcome(
                 note: releaseBeforeChange.map {

@@ -139,7 +139,7 @@ export async function startSession(node: MacNode, request: StartSessionRequest):
     return { ...describeStart(session), screenshot: screenshot.screenshot };
   } catch (error) {
     if (!(error instanceof MacNodeError)) throw error;
-    const message = `${error.message}. Session ${started.session_id} was started and may be running: call screenshot with it shortly, or ui_session_end to release it. ${idleReleaseAdvice}`;
+    const message = `${error.message}. Session ${started.session_id} was started and may be running: call mac_wait with it, then screenshot, or ui_session_end to release it. ${idleReleaseAdvice}`;
     return {
       session_id: started.session_id,
       state: "starting",
