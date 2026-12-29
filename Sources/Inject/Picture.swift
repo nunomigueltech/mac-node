@@ -71,7 +71,8 @@ enum Picture {
             at: NSPoint(x: 10, y: 4), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 13), .foregroundColor: NSColor.white])
     }
 
-    /// Core Animation's renderer draws the window; when it cannot, `cacheDisplay` draws the views.
+    /// Core Animation's renderer draws the window; when it cannot, `cacheDisplay` draws the views. In a Mac Catalyst
+    /// copy the views always draw what is not UIKit's, such as an alert: the renderer draws its text upside down.
     private static func draw(_ window: NSWindow, at frame: NSRect) {
         window.effectiveAppearance.performAsCurrentDrawingAppearance {
             NSColor.windowBackgroundColor.setFill()
@@ -79,7 +80,7 @@ enum Picture {
         }
         // Core Animation's renderer leaves a Mac Catalyst window empty: UIKit draws its own.
         if UIKitApp.draw(window, in: frame) {
-        } else if let image = Renderer.picture(of: window, scale: scale) {
+        } else if !UIKitApp.isCurrentProcess, let image = Renderer.picture(of: window, scale: scale) {
             NSGraphicsContext.current?.cgContext.draw(image, in: frame)
         } else if let view = window.contentView?.superview ?? window.contentView,
             let cached = view.bitmapImageRepForCachingDisplay(in: view.bounds)
