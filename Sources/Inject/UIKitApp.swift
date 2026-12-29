@@ -1,11 +1,22 @@
 import AppKit
 import ObjectiveC
+import UICore
+import XCDriverCore
 
 /// A Mac Catalyst app's UIKit side. The harness is macOS code, so UIKit is asked by name.
 @MainActor
 enum UIKitApp {
-    /// Only an app built from iOS code names the device families it runs on.
-    nonisolated static let isCurrentProcess = Bundle.main.object(forInfoDictionaryKey: "UIDeviceFamily") != nil
+    /// Whether this is the Mac Catalyst build of the harness, which `mac-run` loads into apps with iOS code only.
+    #if CATALYST
+    nonisolated static let isCurrentProcess = true
+    #else
+    nonisolated static let isCurrentProcess = false
+    #endif
+
+    /// The frame of the picture of a canvas with this frame.
+    static func pictureFrame(of canvas: Frame) -> Frame {
+        isCurrentProcess ? LightCopyLabel.pictureFrame(of: canvas) : canvas
+    }
 
     /// The windows that the app's scenes list.
     static var sceneWindows: [NSObject] {
@@ -48,46 +59,116 @@ enum UIKitApp {
     /// The UIKit windows that `window` shows.
     static func windows(in window: NSWindow) -> [NSObject] {
         guard isCurrentProcess else { return [] }
-        let all = windows
-        let hosted = all.filter { nsWindow(of: $0) === window }
-        if !hosted.isEmpty { return hosted }
-        let listed = sceneWindows
-        if window.sheetParent != nil { return all.filter { !listed.contains($0) } }
-        return catalystWindowClasses.contains(NSStringFromClass(type(of: window))) ? listed : []
+        return windows.filter { nsWindow(of: $0) === window }
     }
 
     /// Gives `text` to the text field of `window` that has the keyboard's focus; false when none of UIKit's has it.
-    static func insert(_ text: String, in window: NSWindow) -> Bool {
+    static func insert(_ text: String, in window: NSWindow?) -> Bool {
         guard let field = focusedField(in: window) else { return false }
         field.perform(NSSelectorFromString("insertText:"), with: text)
         return true
     }
 
-    /// Does what a phone's keyboard does for the key `name`, which types `characters`, in the focused field of
-    /// `window`; false when there is no such field or the keyboard has no such key.
-    static func press(_ name: String, typing characters: String, in window: NSWindow) -> Bool {
-        if name == "delete" {
-            guard let field = focusedField(in: window) else { return false }
-            field.perform(NSSelectorFromString("deleteBackward"))
-            return true
+    /// The keys a phone's keyboard does not have.
+    private static let functionKeys: Set<String> = [
+        "up", "down", "left", "right", "home", "end", "page-up", "page-down", "forward-delete",
+    ]
+
+    /// A key that the app gets as a posted event stays held in a Mac Catalyst app, and repeats. So the key `name`,
+    /// which types `characters`, is given to the focused field of `window` as a phone's keyboard gives it, or refused.
+    /// Returns false for Escape and for a shortcut with Command or Control, which are posted.
+    static func takesKey(
+        _ name: String, typing characters: String, _ modifiers: [Modifier], in window: NSWindow?
+    ) throws -> Bool {
+        guard !functionKeys.contains(name) else {
+            throw makeRefusal("a phone's keyboard has no arrow or page keys, and here one would stay held and repeat")
         }
-        let text = characters == "\r" ? "\n" : characters
-        let isTyped = text == "\n" || text == "\t" || text.count == 1 && text.unicodeScalars.allSatisfy { $0.value >= 32 }
-        return isTyped && insert(text, in: window)
+        if modifiers.contains(.cmd) || modifiers.contains(.control) { return false }
+        guard !modifiers.contains(.option) else { throw makeRefusal("a phone has no Option key") }
+        if name == "escape" { return false }
+        guard !(name == "tab" && modifiers.contains(.shift)) else {
+            throw makeRefusal("a phone's keyboard cannot go back to the previous field; click it")
+        }
+        guard let field = focusedField(in: window) else { throw makeNoFieldError() }
+        if name == "delete" {
+            field.perform(NSSelectorFromString("deleteBackward"))
+        } else {
+            field.perform(NSSelectorFromString("insertText:"), with: characters == "\r" ? "\n" : characters)
+        }
+        return true
     }
 
-    private static func focusedField(in window: NSWindow) -> NSObject? {
+    static func checkHasFocusedField(in window: NSWindow?) throws {
+        guard focusedField(in: window) != nil else { throw makeNoFieldError() }
+    }
+
+    static func makeNoFieldError() -> MacUIError {
+        makeRefusal("no text field has the keyboard's focus; click one first")
+    }
+
+    private static func makeRefusal(_ reason: String) -> MacUIError {
+        .invalidInput("Not available in a light iPhone copy: \(reason)")
+    }
+
+    /// Refuses what has no meaning on a phone, or does not work in a Mac Catalyst app.
+    static func checkWorks(_ command: DriverCommand) throws {
+        switch command {
+        // A mouse drag over text starts a tracking loop that waits for events which never come.
+        case .drag: throw makeRefusal("a drag would hang it")
+        case .hover: throw makeRefusal("a phone has no pointer to hover with")
+        case .audit: throw makeRefusal("the audit reads AppKit's elements, and this app has UIKit's")
+        case .macui(let arguments) where arguments.first == "resize": throw makeRefusal("a phone's screen has one size")
+        default: return
+        }
+    }
+
+    /// The window class of Catalyst has ordering, zoom and full screen methods of its own: blocks that are put on the
+    /// classes loaded at the time must find it.
+    static func checkWindowClassIsLoaded() {
+        guard isCurrentProcess, NSClassFromString("UINSWindow") == nil else { return }
+        say("FATAL UINSWindow is not loaded, so it cannot be blocked")
+        _exit(94)
+    }
+
+    /// UIKit must read the copy's own clipboard, never the writer's. Told by the types alone: a type of our own is
+    /// put on the private board, and UIKit's general board must name it.
+    static func checkClipboardIsPrivate() {
+        let type = "com.mac-node.harness-check"
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("", forType: NSPasteboard.PasteboardType(type))
+        let board = (NSClassFromString("UIPasteboard") as AnyObject?).flatMap { Call.object($0, "generalPasteboard") }
+        let types = board.flatMap { Call.value("pasteboardTypes", $0) as? [String] } ?? []
+        NSPasteboard.general.clearContents()
+        guard types.contains(type) else {
+            say("FATAL UIKit's clipboard is not the copy's own")
+            _exit(94)
+        }
+        say("UIKit's clipboard is the copy's own")
+    }
+
+    /// A window of a subclass, unknown by name, of the app window's own class, or nil when that class is AppKit's own.
+    /// A Mac Catalyst app's windows have ordering methods of their own, which the block must hold for.
+    static func makeUnknownRelative(of window: NSWindow?, make: (NSWindow.Type) -> NSWindow) -> NSWindow? {
+        guard isCurrentProcess, let window else { return nil }
+        let cls: AnyClass = type(of: window)
+        guard cls != NSWindow.self, cls != NSPanel.self, let pair = objc_allocateClassPair(cls, "UnknownProofRelative", 0)
+        else { return nil }
+        objc_registerClassPair(pair)
+        return (pair as? NSWindow.Type).map(make)
+    }
+
+    private static func focusedField(in window: NSWindow?) -> NSObject? {
+        guard let window else { return nil }
         func find(in view: NSObject) -> NSObject? {
             if view.responds(to: NSSelectorFromString("insertText:")),
-                view.value(forKey: "isFirstResponder") as? Bool == true { return view }
-            return (Call.object(view, "subviews") as? [NSObject] ?? []).lazy.compactMap(find).first
+                Call.value("isFirstResponder", view) as? Bool == true { return view }
+            return (Call.value("subviews", view) as? [NSObject] ?? []).lazy.compactMap(find).first
         }
         return windows(in: window).lazy.compactMap(find).first
     }
 
     static func bounds(of view: NSObject) -> CGRect {
-        guard view.responds(to: NSSelectorFromString("bounds")) else { return .zero }
-        return (view.value(forKey: "bounds") as? NSValue)?.rectValue ?? .zero
+        (Call.value("bounds", view) as? NSValue)?.rectValue ?? .zero
     }
 
     /// Draws the UIKit windows that `window` hosts into `frame` of the current context, bottom left origin. Returns

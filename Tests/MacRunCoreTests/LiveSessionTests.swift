@@ -194,6 +194,13 @@ struct LiveSessionTests {
         #expect(CopyEnd.lines(ofLastCopyIn: "no start\nline") == ["no start", "line"])
     }
 
+    @Test func aCatalystProofAlsoNeedsTheRefusedSubclassOfTheAppsWindow() {
+        let refused = passingLog + "\nHARNESS window class=UnknownProofRelative NEVER ORDERED IN"
+
+        #expect(LiveCopy.findBlockProofProblem(log: refused, exitStatus: "exit 0", isCatalyst: true) == nil)
+        #expect(LiveCopy.findBlockProofProblem(log: passingLog, exitStatus: "exit 0", isCatalyst: true) != nil)
+    }
+
     @Test func acceptsAProofThatShowsTheAppsWindowAndNoOther() {
         #expect(LiveCopy.findBlockProofProblem(log: passingLog, exitStatus: "exit 0") == nil)
     }

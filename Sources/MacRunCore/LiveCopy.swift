@@ -103,7 +103,7 @@ struct LiveCopy {
 
     /// Why the log of the block proof does not show that the harness keeps this build invisible, or nil when it does.
     /// An exit status alone says nothing: a harness that blocked nothing also ends well.
-    static func findBlockProofProblem(log: String, exitStatus: String) -> String? {
+    static func findBlockProofProblem(log: String, exitStatus: String, isCatalyst: Bool = false) -> String? {
         let lines = log.split(separator: "\n")
         let verdict = lines.last { $0.hasPrefix("HARNESS PROVE block alive") }
         let appWindow = lines.first { $0.hasPrefix("HARNESS PROVE block appWindow class=") }
@@ -116,6 +116,9 @@ struct LiveCopy {
             (verdict?.contains("onScreenInServer=false") == true, "a window of an unknown class reached the screen"),
             (log.contains("window class=Inject.UnknownProofPanel NEVER ORDERED IN"), "the unknown panel was not refused"),
             (log.contains("window class=Inject.UnknownProofWindow NEVER ORDERED IN"), "the unknown window was not refused"),
+            // A Mac Catalyst app's windows have ordering methods of their own.
+            (!isCatalyst || log.contains("window class=UnknownProofRelative NEVER ORDERED IN"),
+                "an unknown subclass of the app's window class was not tried or not refused"),
             (log.contains("shown-transparent"), "no window of the app was shown"),
             // Without the app's own window in the window server, an empty window list would pass every check.
             (appWindow?.contains("visible=true onScreenInServer=true") == true, "the app's own window was not on screen"),
@@ -297,7 +300,10 @@ struct LiveCopyHost: LiveCopyHosting {
     ) throws {
         let result = try runProof(
             "block", app, files: files, fixture: fixture, drawsMenuStandIns: drawsMenuStandIns)
-        if let problem = LiveCopy.findBlockProofProblem(log: result.log, exitStatus: result.exitStatus) {
+        let isCatalyst = try harness(for: app).lastPathComponent == LiveCopy.catalystHarnessFileName
+        if let problem = LiveCopy.findBlockProofProblem(
+            log: result.log, exitStatus: result.exitStatus, isCatalyst: isCatalyst)
+        {
             throw CommandLineError.internalFailure(
                 "No copy started, because the harness is not proven to hide this build: \(problem)."
                     + "\(records.changeSinceLastPass) " + CopyLaunch.tail(of: result.logFile))

@@ -11,6 +11,8 @@ struct Elements {
     struct Element {
         let object: NSObject
         let window: NSWindow?
+        /// Held so that the object's `accessibilityParent`, a weak reference in UIKit's elements, stays.
+        var containers: [NSObject] = []
     }
 
     var roots: [AccessibilityNode] = []
@@ -86,7 +88,7 @@ struct Elements {
             return !frame.isEmpty && !frame.contains(centre)
         }
         // AppKit's hit test does not reach into UIKit's elements.
-        if element.object is UIKitElement { return !isCutOff }
+        if let uiElement = element.object as? UIKitElement { return !isCutOff && uiElement.isUncovered(at: centre) }
         guard !isCutOff, let hit = window.accessibilityHitTest(centre) as? NSObject else { return false }
         if containers.contains(where: { $0 === hit }) { return true }
         return hit === element.object || Self.ancestors(of: hit).contains { $0 === element.object }
@@ -131,6 +133,8 @@ struct Elements {
         var elements: [Element] = []
         var standInSegments: [ObjectIdentifier: StandInPlace] = [:]
         private var seen = Set<ObjectIdentifier>()
+        /// The objects around the one being read.
+        private var containers: [NSObject] = []
 
         /// The window with its sheets and popovers as its last children.
         mutating func read(window: NSWindow) -> AccessibilityNode? {
@@ -145,7 +149,9 @@ struct Elements {
             guard depth < Self.maximumDepth, seen.insert(ObjectIdentifier(object)).inserted else { return nil }
             // A sheet is among its parent's children, and its controls are clicked in the sheet.
             let window = object as? NSWindow ?? window
-            elements.append(Element(object: object, window: window))
+            elements.append(Element(object: object, window: window, containers: containers))
+            containers.append(object)
+            defer { containers.removeLast() }
             let firstDescendant = elements.count
             var node = makeNode(object)
             let selector = NSSelectorFromString("accessibilityChildren")

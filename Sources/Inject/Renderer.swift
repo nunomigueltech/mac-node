@@ -123,6 +123,14 @@ enum Call {
         guard object.responds(to: NSSelectorFromString(name)) else { return nil }
         return object.perform(NSSelectorFromString(name))?.takeUnretainedValue() as? NSObject
     }
+
+    static func value(_ key: String, _ object: NSObject) -> Any? {
+        object.responds(to: NSSelectorFromString(key)) ? object.value(forKey: key) : nil
+    }
+
+    static func isKind(_ object: NSObject, _ className: String) -> Bool {
+        NSClassFromString(className).map { object.isKind(of: $0) } ?? false
+    }
 }
 
 /// Runs AppKit code that may throw an Objective-C exception. Returns its text, or nil when all went well.

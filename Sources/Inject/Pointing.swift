@@ -62,7 +62,7 @@ extension Commands {
         lastPoint = point
         let scrollViews = sequence(first: view, next: \.superview).compactMap { $0 as? NSScrollView }
         flushViews()
-        func origins() -> [NSPoint] { scrollOrigins(of: scrollViews) + UIKitElement.scrollOffsets(in: window) }
+        func origins() -> [NSPoint] { scrollOrigins(of: scrollViews) + UIKitElement.scrollOffsets(under: point, in: window) }
         let originsBefore = origins()
         let delta = ScrollDelta.delta(for: direction, amount: amount)
         view.scrollWheel(with: try VirtualMouse.scrollEvent(deltaX: delta.deltaX, deltaY: delta.deltaY, point, window))

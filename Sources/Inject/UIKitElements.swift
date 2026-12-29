@@ -5,18 +5,22 @@ import AppKit
 @MainActor
 final class UIKitElement: NSObject {
     private let object: NSObject
+    /// The window on the screen, and the UIKit window in it that holds the object.
+    private let window: NSWindow
+    private let uiWindow: NSObject
     private let traits: UInt64
     @objc private(set) var accessibilityRole = "AXGroup"
     @objc private(set) var accessibilityIdentifier: String?
     @objc private(set) var accessibilityLabel: String?
     @objc private(set) var accessibilityValue: String?
     @objc private(set) var accessibilityPlaceholderValue: String?
-    @objc private(set) var accessibilityFrame = NSRect.zero
+    /// Asked each time: a scroll moves the object.
+    @objc var accessibilityFrame: NSRect { Self.screenFrame(of: object, in: uiWindow, on: window) }
     @objc private(set) var isAccessibilityEnabled = true
     @objc private(set) var accessibilityChildren: [UIKitElement] = []
     @objc private(set) weak var accessibilityParent: NSObject?
     @objc var isAccessibilitySelected: Bool { traits & Trait.selected != 0 }
-    @objc var isAccessibilityFocused: Bool { Self.value("isFirstResponder", object) as? Bool ?? false }
+    @objc var isAccessibilityFocused: Bool { Call.value("isFirstResponder", object) as? Bool ?? false }
 
     /// `UIAccessibilityTraits`, whose names the harness cannot import.
     private enum Trait {
@@ -25,9 +29,11 @@ final class UIKitElement: NSObject {
         static let adjustable: UInt64 = 1 << 12, header: UInt64 = 1 << 16
     }
 
-    private init(_ object: NSObject) {
+    private init(_ object: NSObject, in uiWindow: NSObject, on window: NSWindow) {
         self.object = object
-        traits = (Self.value("accessibilityTraits", object) as? NSNumber)?.uint64Value ?? 0
+        self.uiWindow = uiWindow
+        self.window = window
+        traits = (Call.value("accessibilityTraits", object) as? NSNumber)?.uint64Value ?? 0
         super.init()
     }
 
@@ -46,7 +52,7 @@ final class UIKitElement: NSObject {
 
     /// A screen presented inside its window covers the rest of it; its view is then in the window's last one.
     private static func topViews(of uiWindow: NSObject) -> [NSObject] {
-        let views = value("subviews", uiWindow) as? [NSObject] ?? []
+        let views = Call.value("subviews", uiWindow) as? [NSObject] ?? []
         let presented = Call.object(uiWindow, "rootViewController").flatMap { Call.object($0, "presentedViewController") }
         let presentedView = presented.flatMap { Call.object($0, "viewIfLoaded") }
         let isCovered = presentedView.flatMap { Call.object($0, "window") } === uiWindow
@@ -85,21 +91,64 @@ final class UIKitElement: NSObject {
         }
     }
 
-    /// Where each scroll view of `window` is scrolled to.
-    static func scrollOffsets(in window: NSWindow) -> [NSPoint] {
-        func offsets(of view: NSObject) -> [NSPoint] {
-            let own = isKind(view, "UIScrollView") ? [(value("contentOffset", view) as? NSValue)?.pointValue ?? .zero] : []
-            return own + (value("subviews", view) as? [NSObject] ?? []).flatMap(offsets)
+    /// Whether no other view lies over the element at `point`, a point of the screen. UIKit's hit test tells; it does
+    /// not tell apart what SwiftUI draws in one view.
+    func isUncovered(at point: NSPoint) -> Bool {
+        let selector = NSSelectorFromString("hitTest:withEvent:")
+        typealias HitTest = @convention(c) (AnyObject, Selector, CGPoint, AnyObject?) -> Unmanaged<AnyObject>?
+        let bounds = UIKitApp.bounds(of: uiWindow)
+        guard uiWindow.responds(to: selector), window.frame.width > 0, window.frame.height > 0 else { return false }
+        let local = CGPoint(
+            x: (point.x - window.frame.minX) * bounds.width / window.frame.width,
+            y: (window.frame.maxY - point.y) * bounds.height / window.frame.height)
+        let hit = unsafeBitCast(uiWindow.method(for: selector), to: HitTest.self)(uiWindow, selector, local, nil)
+        guard let view = hit?.takeUnretainedValue() as? NSObject else { return false }
+        // An element that is no view lies in the view that contains it.
+        let ownView = sequence(first: object, next: { Call.value("accessibilityContainer", $0) as? NSObject })
+            .prefix(Self.maximumContainers).first { Call.isKind($0, "UIView") }
+        guard let ownView else { return false }
+        // A view that takes no touches, as a label, leaves the hit to a view around it.
+        return Self.isView(view, inside: ownView) || Self.isView(ownView, inside: view)
+    }
+
+    private static let maximumContainers = 60
+
+    private static func isView(_ view: NSObject, inside other: NSObject) -> Bool {
+        sequence(first: view, next: { Call.value("superview", $0) as? NSObject }).contains { $0 === other }
+    }
+
+    /// Where each scroll view under `point`, a point of the screen, is scrolled to.
+    static func scrollOffsets(under point: NSPoint, in window: NSWindow) -> [NSPoint] {
+        var offsets: [NSPoint] = []
+        func read(_ view: NSObject, in uiWindow: NSObject) {
+            if Call.isKind(view, "UIScrollView"), screenFrame(of: view, in: uiWindow, on: window).contains(point) {
+                offsets.append((Call.value("contentOffset", view) as? NSValue)?.pointValue ?? .zero)
+            }
+            for subview in Call.value("subviews", view) as? [NSObject] ?? [] { read(subview, in: uiWindow) }
         }
-        return UIKitApp.windows(in: window).flatMap(offsets)
+        for uiWindow in UIKitApp.windows(in: window) {
+            for view in topViews(of: uiWindow) { read(view, in: uiWindow) }
+        }
+        return offsets
     }
 
-    private static func value(_ key: String, _ object: NSObject) -> Any? {
-        object.responds(to: NSSelectorFromString(key)) ? object.value(forKey: key) : nil
-    }
-
-    private static func isKind(_ object: NSObject, _ className: String) -> Bool {
-        NSClassFromString(className).map { object.isKind(of: $0) } ?? false
+    private static func screenFrame(of object: NSObject, in uiWindow: NSObject, on window: NSWindow) -> NSRect {
+        let convert = NSSelectorFromString("convertRect:toView:")
+        let inWindow: CGRect
+        if object.responds(to: convert) {
+            typealias Convert = @convention(c) (AnyObject, Selector, CGRect, AnyObject?) -> CGRect
+            inWindow = unsafeBitCast(object.method(for: convert), to: Convert.self)(
+                object, convert, UIKitApp.bounds(of: object), nil)
+        } else {
+            // Under Catalyst an element's screen coordinates are those of its own window.
+            inWindow = (Call.value("accessibilityFrame", object) as? NSValue)?.rectValue ?? .zero
+        }
+        let bounds = UIKitApp.bounds(of: uiWindow)
+        guard bounds.width > 0, bounds.height > 0 else { return .zero }
+        let scaleX = window.frame.width / bounds.width, scaleY = window.frame.height / bounds.height
+        return NSRect(
+            x: window.frame.minX + inWindow.minX * scaleX, y: window.frame.maxY - inWindow.maxY * scaleY,
+            width: inWindow.width * scaleX, height: inWindow.height * scaleY)
     }
 
     @MainActor
@@ -120,19 +169,19 @@ final class UIKitElement: NSObject {
         /// The element of `object`, or, for one that says nothing itself, those of its children.
         mutating func elements(of object: NSObject, parent: NSObject, depth: Int) -> [UIKitElement] {
             guard depth < Self.maximumDepth, seen.insert(ObjectIdentifier(object)).inserted,
-                !(value("accessibilityElementsHidden", object) as? Bool ?? false),
-                !(value("isHidden", object) as? Bool ?? false),
-                (value("alpha", object) as? Double ?? 1) >= 0.01
+                !(Call.value("accessibilityElementsHidden", object) as? Bool ?? false),
+                !(Call.value("isHidden", object) as? Bool ?? false),
+                (Call.value("alpha", object) as? Double ?? 1) >= 0.01
             else { return [] }
-            let element = UIKitElement(object)
+            let element = UIKitElement(object, in: uiWindow, on: window)
             describe(element)
             // UIKit lists a navigation bar's button again as the views that draw it.
             guard !buttons.contains(where: element.repeats) else { return [] }
             if element.accessibilityRole == "AXButton" { buttons.append(element) }
-            let isScrollArea = isKind(object, "UIScrollView") && !isKind(object, "UITextView")
+            let isScrollArea = Call.isKind(object, "UIScrollView") && !Call.isKind(object, "UITextView")
             if isScrollArea { element.accessibilityRole = "AXScrollArea" }
-            let saysSomething = isScrollArea || (value("isAccessibilityElement", object) as? Bool ?? false)
-                || isKind(object, "UIControl") || isKind(object, "UITextView")
+            let saysSomething = isScrollArea || (Call.value("isAccessibilityElement", object) as? Bool ?? false)
+                || Call.isKind(object, "UIControl") || Call.isKind(object, "UITextView")
                 || element.accessibilityIdentifier?.isEmpty == false || element.accessibilityLabel?.isEmpty == false
             let container = saysSomething ? element : parent
             let children = Self.children(of: object).flatMap { elements(of: $0, parent: container, depth: depth + 1) }
@@ -143,58 +192,38 @@ final class UIKitElement: NSObject {
         }
 
         private static func children(of object: NSObject) -> [NSObject] {
-            var found = value("accessibilityElements", object) as? [NSObject] ?? []
+            var found = Call.value("accessibilityElements", object) as? [NSObject] ?? []
             let atIndex = NSSelectorFromString("accessibilityElementAtIndex:")
             // NSNotFound, a huge number, says that the object keeps no indexed list.
-            let count = value("accessibilityElementCount", object) as? Int ?? 0
+            let count = Call.value("accessibilityElementCount", object) as? Int ?? 0
             if found.isEmpty, object.responds(to: atIndex), count > 0, count < maximumIndexedElements {
                 typealias At = @convention(c) (AnyObject, Selector, Int) -> Unmanaged<AnyObject>?
                 let at = unsafeBitCast(object.method(for: atIndex), to: At.self)
                 found = (0..<count).compactMap { at(object, atIndex, $0)?.takeUnretainedValue() as? NSObject }
             }
-            found += value("automationElements", object) as? [NSObject] ?? []
-            return found + (value("subviews", object) as? [NSObject] ?? [])
+            found += Call.value("automationElements", object) as? [NSObject] ?? []
+            return found + (Call.value("subviews", object) as? [NSObject] ?? [])
         }
 
         private func describe(_ element: UIKitElement) {
             let object = element.object, traits = element.traits
-            let isTextField = isKind(object, "UITextField"), isTextView = isKind(object, "UITextView")
+            let isTextField = Call.isKind(object, "UITextField"), isTextView = Call.isKind(object, "UITextView")
             element.accessibilityRole = isTextField || traits & Trait.searchField != 0 ? "AXTextField"
                 : isTextView ? "AXTextArea"
-                : isKind(object, "UISwitch") ? "AXCheckBox"
+                : Call.isKind(object, "UISwitch") ? "AXCheckBox"
                 : traits & Trait.button != 0 ? "AXButton"
                 : traits & Trait.link != 0 ? "AXLink"
                 : traits & Trait.header != 0 ? "AXHeading"
                 : traits & Trait.image != 0 ? "AXImage"
                 : traits & Trait.adjustable != 0 ? "AXSlider"
                 : traits & Trait.staticText != 0 ? "AXStaticText" : "AXGroup"
-            element.accessibilityIdentifier = value("accessibilityIdentifier", object) as? String
-            element.accessibilityLabel = value("accessibilityLabel", object) as? String
+            element.accessibilityIdentifier = Call.value("accessibilityIdentifier", object) as? String
+            element.accessibilityLabel = Call.value("accessibilityLabel", object) as? String
             element.accessibilityValue = isTextField || isTextView
-                ? value("text", object) as? String : value("accessibilityValue", object) as? String
-            if isTextField { element.accessibilityPlaceholderValue = value("placeholder", object) as? String }
+                ? Call.value("text", object) as? String : Call.value("accessibilityValue", object) as? String
+            if isTextField { element.accessibilityPlaceholderValue = Call.value("placeholder", object) as? String }
             element.isAccessibilityEnabled = traits & Trait.notEnabled == 0
-                && (value("isEnabled", object) as? Bool ?? true)
-            element.accessibilityFrame = screenFrame(of: object)
-        }
-
-        private func screenFrame(of object: NSObject) -> NSRect {
-            let convert = NSSelectorFromString("convertRect:toView:")
-            let inWindow: CGRect
-            if object.responds(to: convert) {
-                typealias Convert = @convention(c) (AnyObject, Selector, CGRect, AnyObject?) -> CGRect
-                inWindow = unsafeBitCast(object.method(for: convert), to: Convert.self)(
-                    object, convert, UIKitApp.bounds(of: object), nil)
-            } else {
-                // Under Catalyst an element's screen coordinates are those of its own window.
-                inWindow = (value("accessibilityFrame", object) as? NSValue)?.rectValue ?? .zero
-            }
-            let bounds = UIKitApp.bounds(of: uiWindow)
-            guard bounds.width > 0, bounds.height > 0 else { return .zero }
-            let scaleX = window.frame.width / bounds.width, scaleY = window.frame.height / bounds.height
-            return NSRect(
-                x: window.frame.minX + inWindow.minX * scaleX, y: window.frame.maxY - inWindow.maxY * scaleY,
-                width: inWindow.width * scaleX, height: inWindow.height * scaleY)
+                && (Call.value("isEnabled", object) as? Bool ?? true)
         }
     }
 }

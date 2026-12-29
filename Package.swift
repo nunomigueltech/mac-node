@@ -23,8 +23,7 @@ let package = Package(
         .testTarget(name: "UICoreTests", dependencies: ["UICore"]),
         .target(name: "XCDriverCore", dependencies: ["UICore"]),
         .testTarget(name: "XCDriverCoreTests", dependencies: ["XCDriverCore"]),
-        // libAccessibility holds the two functions that automation.c interposes.
-        .target(name: "InjectBoot", linkerSettings: [.linkedLibrary("Accessibility")]),
+        .target(name: "InjectBoot"),
         // The proof matches the module name in the app's window class names, so it must stay "Inject".
         .target(name: "Inject", dependencies: ["InjectBoot", "UICore", "XCDriverCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
         // The harness's cursor on windows of the test's own process, which stay transparent and never become active:

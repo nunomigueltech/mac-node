@@ -216,7 +216,11 @@ func blockExits() {
     blockOtherProcesses()
     blockDesktopChanges()
     blockSharedSpelling()
-    if UIKitApp.isCurrentProcess { blockUIKitExits() }
+    if UIKitApp.isCurrentProcess {
+        blockUIKitExits()
+        // UIKit is asked once the app runs, before the first request is read.
+        DispatchQueue.main.async { MainActor.assumeIsolated { UIKitApp.checkClipboardIsPrivate() } }
+    }
     imitateFullScreen()
 }
 
@@ -354,6 +358,7 @@ let desktopChangingActions = [
 /// Replaces them for every way to them: menu, key equivalent and window button.
 @MainActor
 private func blockDesktopChanges() {
+    UIKitApp.checkWindowClassIsLoaded()
     let windowClasses = [NSWindow.self, NSPanel.self] + shownClasses.compactMap { NSClassFromString($0) }
     var unblocked: [String] = []
     for name in desktopChangingActions {
@@ -437,19 +442,18 @@ func interceptAllPopUps() {
 /// AppKit's window for an `NSAlert`, SwiftUI's alerts and confirmation dialogs among them.
 let alertWindowClass = "_NSAlertPanel"
 
-/// The windows in which a Mac Catalyst app shows its UIKit windows.
-let catalystWindowClasses: Set<String> = ["UINSWindow"]
-
 /// The block at the source. A tooltip has been seen to become visible although its alpha was forced to 0 (the window
 /// server fades it in), so forcing alpha is not enough: a window is ordered in only if its class is one the app is
 /// known to use, and then only transparent. Tooltips, drag images, menus, other system panels and unknown classes never are.
-let shownClasses: Set<String> = Set([
+let shownClasses: Set<String> = [
     alertWindowClass,
     // Drawn by this process; the words in it come from the spell server, which only reads them.
     "NSSpellingPanel",
     "NSWindow", "NSPanel", "SwiftUI.AppKitWindow", "AppKitWindow", "_NSPopoverWindow", "SwiftUI.SheetWindow",
     "SheetPresentationWindow", "SwiftUI.SheetPresentationWindow",
-]).union(catalystWindowClasses)
+    // The window in which a Mac Catalyst app shows its UIKit windows.
+    "UINSWindow",
+]
 
 nonisolated(unsafe) var classesSeen = Set<String>()
 /// NSWindow's own ordering, kept only for the one deliberate proof of the watchdog.
@@ -582,18 +586,6 @@ final class UnknownProofWindow: NSWindow {}
 
 nonisolated(unsafe) var proofFinished = false
 
-/// A window of a subclass, unknown by name, of the app window's own class, or nil when that class is AppKit's own.
-/// A Mac Catalyst app's windows have ordering methods of their own, which the block must hold for.
-@MainActor
-private func makeUnknownRelative(of window: NSWindow?, make: (NSWindow.Type) -> NSWindow) -> NSWindow? {
-    guard UIKitApp.isCurrentProcess, let window else { return nil }
-    let cls: AnyClass = Swift.type(of: window)
-    guard cls != NSWindow.self, cls != NSPanel.self, let pair = objc_allocateClassPair(cls, "UnknownProofRelative", 0)
-    else { return nil }
-    objc_registerClassPair(pair)
-    return (pair as? NSWindow.Type).map(make)
-}
-
 /// Two deliberate proofs, each with red 40-point squares in a corner. `block`: a panel and a window of classes of our
 /// own are shown every public way with alpha 1, one of them as a child of the app's window; the block must refuse both
 /// by name and keep them out of the window server. `guard`: the block is stepped around with AppKit's own saved
@@ -632,7 +624,7 @@ func proveGuard(_ mode: String) {
             if mode == "block" {
                 let panel = make(UnknownProofPanel.self), child = make(UnknownProofWindow.self)
                 proofs = [panel, child]
-                if let relative = makeUnknownRelative(of: own, make: make) {
+                if let relative = UIKitApp.makeUnknownRelative(of: own, make: make) {
                     proofs.append(relative)
                     say("PROVE diag relative \(blockReport(Swift.type(of: relative)))")
                 }

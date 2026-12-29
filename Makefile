@@ -26,7 +26,8 @@ clean-dist:
 # The XCTest session driver (scripts/build-xcdriver.sh) becomes dist/mac/xcdriver; its runner is ad-hoc signed and needs no grant.
 # libInject.dylib, the harness of live sessions, sits beside mac-run; no app build contains it.
 # libInject-catalyst.dylib is a second build of it, which also loads into Mac Catalyst apps. It has its own scratch
-# folder, so the native products are not relinked.
+# folder, so the native products are not relinked, and CATALYST defined, which adds what only such a copy needs:
+# libAccessibility holds the two functions that automation.c interposes.
 # The sources of the hidden-UI test layer sit beside it in dist/mac/hidden-ui.
 # AXe is fetched into dist/axe-fetch (fetch-axe.sh refuses an existing destination), then its payload,
 # the directory holding axe and Frameworks/, becomes dist/mac/AXe.
@@ -42,7 +43,8 @@ dist-mac:
 	/usr/bin/install -m 755 "$$bin_path/libInject.dylib" dist/mac/libInject.dylib
 	target=arm64-apple-ios26.0-macabi; \
 	set -- -c release --build-system native --product Inject --scratch-path .build/zippered \
-	    -Xswiftc -target-variant -Xswiftc $$target -Xcc -darwin-target-variant -Xcc $$target; \
+	    -Xswiftc -target-variant -Xswiftc $$target -Xcc -darwin-target-variant -Xcc $$target \
+	    -Xswiftc -DCATALYST -Xcc -DCATALYST -Xlinker -lAccessibility; \
 	swift build "$$@" && \
 	/usr/bin/install -m 755 "$$(swift build "$$@" --show-bin-path)/libInject.dylib" dist/mac/libInject-catalyst.dylib
 	codesign --force --sign - dist/mac/libInject-catalyst.dylib

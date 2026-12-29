@@ -61,10 +61,9 @@ public enum XcodebuildInvocation {
 
     public static func destination(for platform: Platform, simulatorUDID: String?) -> String {
         switch platform {
-        case .macos:
+        // A Catalyst build names no destination (see `destinationArguments`), and runs no tests.
+        case .macos, .macCatalyst:
             return "platform=macOS,arch=arm64"
-        case .macCatalyst:
-            return "platform=macOS,arch=arm64,variant=Mac Catalyst"
         case .iosSimulator:
             guard let simulatorUDID else { return "generic/platform=iOS Simulator" }
             return "id=\(simulatorUDID)"
@@ -152,6 +151,35 @@ public enum XcodebuildInvocation {
             "--scratch-path", scratchDirectory.path(percentEncoded: false),
             "--cache-path", cacheDirectory.path(percentEncoded: false),
         ]
+    }
+
+    /// The settings that a build of this context has, as JSON.
+    static func showBuildSettings(_ context: XcodebuildContext) -> [String] {
+        ["-showBuildSettings", "-json"] + context.container.xcodebuildArguments + ["-scheme", context.scheme]
+            + destinationArguments(for: context.platform) + [
+                "-derivedDataPath", context.derivedDataDirectory.path(percentEncoded: false),
+                "-clonedSourcePackagesDirPath", context.packagesDirectory.path(percentEncoded: false),
+                "-skipPackagePluginValidation",
+                "-skipMacroValidation",
+            ] + signingOverrides(for: context.platform) + architectureOverrides(for: context.platform)
+    }
+
+    /// Why the build with these settings did not produce a Mac Catalyst app, or nil when it did. A passed build alone
+    /// says nothing: were the settings of `destinationArguments` dropped, it would build a native app and leave an
+    /// older Catalyst one in place.
+    static func findCatalystBuildProblem(buildSettings: Data, appExists: (String) -> Bool) throws -> String? {
+        struct Target: Decodable { let buildSettings: [String: String] }
+        let apps = try JSONDecoder().decode([Target].self, from: buildSettings).map(\.buildSettings)
+            .filter { $0["WRAPPER_EXTENSION"] == "app" }
+        let isCatalyst = !apps.isEmpty && apps.allSatisfy { settings in
+            guard settings["EFFECTIVE_PLATFORM_NAME"] == "-maccatalyst", let directory = settings["TARGET_BUILD_DIR"],
+                let name = settings["FULL_PRODUCT_NAME"]
+            else { return false }
+            return appExists("\(directory)/\(name)")
+        }
+        guard !isCatalyst else { return nil }
+        return "The build passed but produced no Mac Catalyst app: this Xcode may no longer take SDK_VARIANT=iosmac. "
+            + "Use --platform ios-sim"
     }
 
     /// A project that does not list Mac Catalyst has no such destination, so a Catalyst build names the SDK and its

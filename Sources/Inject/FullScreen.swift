@@ -33,6 +33,7 @@ private func allowsFullScreen(_ window: NSWindow) -> Bool {
 /// Replaces `toggleFullScreen:`, which must never reach AppKit's own: that one makes a Space on the desktop.
 @MainActor
 func imitateFullScreen() {
+    UIKitApp.checkWindowClassIsLoaded()
     var unblocked: [String] = []
     for cls in [NSWindow.self, NSPanel.self] + shownClasses.compactMap({ NSClassFromString($0) }) {
         let toggle: @convention(block) (NSWindow, AnyObject?) -> Void = { window, _ in

@@ -7,9 +7,7 @@ import XCDriverCore
 enum Picture {
     private static let scale: CGFloat = 2
     private static let cornerRadius: CGFloat = 10
-    /// A Mac Catalyst app's picture gets a strip below it, so that nobody takes it for an iPhone's. Below, so that
-    /// the points of clicks and of the tree stay the same.
-    private static var labelHeight: CGFloat { UIKitApp.isCurrentProcess ? 24 : 0 }
+    private static var labelHeight: CGFloat { UIKitApp.isCurrentProcess ? LightCopyLabel.height : 0 }
 
     static var windows: [NSWindow] {
         NSApp.windows.filter { $0.isVisible && $0.frame.width > 1 && !Elements.isToolTip($0) }
@@ -69,7 +67,7 @@ enum Picture {
         let strip = NSRect(x: 0, y: 0, width: width, height: labelHeight)
         NSColor.black.setFill()
         strip.fill()
-        ("Light copy, not an iPhone" as NSString).draw(
+        (LightCopyLabel.text as NSString).draw(
             at: NSPoint(x: 10, y: 4), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 13), .foregroundColor: NSColor.white])
     }
 

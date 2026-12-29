@@ -75,7 +75,9 @@ enum Commands {
             guard let png = Picture.png() else {
                 return DriverResponse(id: request.id, error: MacUIError.invalidInput(DriverWire.noWindowMessage))
             }
-            var response = DriverResponse(id: request.id, window: canvasFrame, pngBase64: png.base64EncodedString())
+            // The picture's own size, which in a Mac Catalyst copy is the canvas and the label below it.
+            var response = DriverResponse(
+                id: request.id, window: canvasFrame.map(UIKitApp.pictureFrame), pngBase64: png.base64EncodedString())
             response.cursor = Cursor.shapeName
             return response
         }
@@ -86,7 +88,7 @@ enum Commands {
         }
         VirtualMouse.onDialogDuringGlide = { answer(DriverResponse(id: request.id, error: $0)) }
         do {
-            if UIKitApp.isCurrentProcess { try checkWorksInUIKitApp(request.command) }
+            if UIKitApp.isCurrentProcess { try UIKitApp.checkWorks(request.command) }
             switch request.command {
             case .hello:
                 waitForWindow { shown in
@@ -166,6 +168,7 @@ enum Commands {
                     answerWhenQuiet(ok)
                 case .type:
                     guard capturedMenu == nil else { throw makeOpenMenuError("text") }
+                    if UIKitApp.isCurrentProcess { try UIKitApp.checkHasFocusedField(in: server.keyWindow) }
                     type(request.text ?? "") { answerWhenQuiet(ok) }
                 case .key(let key, let modifiers):
                     guard !holdsFunction || key.name == "f" && modifiers.isEmpty else {
@@ -196,30 +199,6 @@ enum Commands {
         } catch {
             answer(DriverResponse(id: request.id, error: error))
         }
-    }
-
-    private static let functionKeys: Set<String> = [
-        "up", "down", "left", "right", "home", "end", "page-up", "page-down", "forward-delete",
-    ]
-
-    /// Refuses what has no meaning on a phone, or does not work in a Mac Catalyst app.
-    private static func checkWorksInUIKitApp(_ command: DriverCommand) throws {
-        let reason: String
-        switch command {
-        // A mouse drag over text starts a tracking loop that waits for events which never come.
-        case .drag: reason = "a drag would hang it"
-        case .hover: reason = "a phone has no pointer to hover with"
-        case .audit: reason = "the audit reads AppKit's elements, and this app has UIKit's"
-        case .provideFile: reason = "it cannot open or save files"
-        // A posted arrow key stays held in a Mac Catalyst app, and it and later keys repeat.
-        // The harness moves through its open menu itself, so there the arrows work.
-        case .macui(let arguments)
-        where capturedMenu == nil && arguments.first == "key" && arguments.contains(where: functionKeys.contains):
-            reason = "a phone's keyboard has no arrow or page keys, and here one would stay held and repeat"
-        case .macui(let arguments) where arguments.first == "resize": reason = "a phone's screen has one size"
-        default: return
-        }
-        throw MacUIError.invalidInput("Not available in a light iPhone copy: \(reason)")
     }
 
     /// Gives the main window the size, within the limits that hold when a user resizes it, and keeps its top left
@@ -508,8 +487,12 @@ enum Commands {
             // Several keys for each turn of the run loop: the app then lays out and counts once for all of them.
             for character in characters.prefix(keysPerTurn) {
                 // A Mac Catalyst app takes a posted key's release too late, and repeats the key: its text fields are
-                // given the text as a phone's keyboard gives it.
-                if let window = server.keyWindow, UIKitApp.insert(String(character), in: window) { continue }
+                // given the text as a phone's keyboard gives it, and nothing is posted.
+                if UIKitApp.isCurrentProcess {
+                    if UIKitApp.insert(String(character), in: server.keyWindow) { continue }
+                    unreportedFailures.append("\(UIKitApp.makeNoFieldError()). The rest of the text was not typed")
+                    return done()
+                }
                 let code: UInt16 = character == "\n" ? 36 : character == "\t" ? 48 : 0
                 server.type(character == "\n" ? "\r" : String(character), code: code)
             }
@@ -542,9 +525,6 @@ enum Commands {
     ) throws {
         // While a menu is open it gets the keys, not the window behind it; a shortcut still goes to the app.
         if let menu = capturedMenu, !modifiers.contains(.cmd) { return try press(key, inOpen: menu, done) }
-        // A posted Return or Delete stays held in a Mac Catalyst app and repeats; its text fields are asked instead.
-        if Set(modifiers).isSubset(of: [.shift]), let window = server.keyWindow,
-            UIKitApp.press(key.name, typing: namedKeyCharacters[key.name] ?? key.name, in: window) { return done(nil) }
         var flags = flags(of: modifiers)
         if holdsFunction { flags.insert(.function) }
         if ["up", "down", "left", "right"].contains(key.name) { flags.formUnion([.numericPad, .function]) }
@@ -555,6 +535,8 @@ enum Commands {
         let isBackTab = key.name == "tab" && flags.contains(.shift)
         let characters = isBackTab ? "\u{19}"
             : isShiftedText ? KeyChord.shiftedPunctuation[plain] ?? plain.uppercased() : plain
+        if UIKitApp.isCurrentProcess,
+            try UIKitApp.takesKey(key.name, typing: characters, modifiers, in: server.keyWindow) { return done(nil) }
         if flags.contains(.command) || flags.contains(.control) || holdsFunction {
             // A real key equivalent validates the menu first; a background app's menus can be stale.
             for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] { server.refresh(menu) }
