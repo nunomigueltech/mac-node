@@ -53,6 +53,8 @@ private let invalidCommandLines: [[String]] = [
     testArguments(kind: "unit", ["--workspace-file", "A.xcworkspace", "--project", "A.xcodeproj"]),
     testArguments(kind: "unit", ["--device", "iPhone 17"]),
     buildArguments + ["--device", "iPhone 17"],
+    testArguments(kind: "unit", platform: "mac-catalyst"),
+    testArguments(kind: "package", platform: "mac-catalyst"),
     testArguments(kind: "weird"),
     buildArguments.map { $0 == "macos" ? "tvos" : $0 },
     buildArguments.map { $0 == "build" ? "archive" : $0 },

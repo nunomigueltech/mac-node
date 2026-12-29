@@ -6,7 +6,7 @@
 #   sudo install/mac.sh authorize-key      make builder's VM key run only mac-node-dispatch
 #   sudo install/mac.sh authorize-runner   let the GitHub runners reach mac-run over ssh to localhost (CI only; once per Mac)
 #
-# Install changes: /usr/local/libexec/mac-node/ (root-owned copy of dist/mac, with libInject.dylib, hidden-ui/, AXe/ and the
+# Install changes: /usr/local/libexec/mac-node/ (root-owned copy of dist/mac, with libInject.dylib and libInject-catalyst.dylib, hidden-ui/, AXe/ and the
 # XCTest session driver in xcdriver/), the symlinks /usr/local/bin/{mac-run,mac-node-dispatch,macui}, and any missing
 # folders under /Volumes/Build.
 # authorize-key and authorize-runner change the key file that sshd reads for builder: /Users/builder/.ssh/authorized_keys
@@ -82,7 +82,7 @@ install_build() {
     built_dir=$repo_dir/dist/mac
     [ -d "$built_dir" ] || fail "$built_dir does not exist; run make dist as $SUDO_USER first"
     refuse_unsafe_clone "$repo_dir" "$built_dir"
-    for program in $programs rrsync libInject.dylib; do
+    for program in $programs rrsync libInject.dylib libInject-catalyst.dylib; do
         [ -f "$built_dir/$program" ] || fail "$built_dir/$program is missing; run make dist as $SUDO_USER first"
     done
     [ -f "$built_dir/AXe/axe" ] && [ -d "$built_dir/AXe/Frameworks" ] ||

@@ -345,6 +345,17 @@ struct SessionStartCommandTests {
         #expect(macOnIOSJob?.description.contains("ran on ios-sim, but --target mac needs macos") == true)
     }
 
+    @Test func onlyALiveSessionTakesAMacCatalystBuild() throws {
+        let fixture = try SessionCommandFixture()
+        let job = try fixture.makeJob(platform: .macCatalyst)
+        let request = try fixture.jobStore.readRequest(job)
+        let status = try fixture.jobStore.readStatus(job, now: Date())
+
+        #expect(MacRun.appJobProblem(job, status: status, request: request, target: .live) == nil)
+        #expect(MacRun.appJobProblem(job, status: status, request: request, target: .mac)?
+            .contains("ran on mac-catalyst, but --target mac needs macos") == true)
+    }
+
     @Test func rejectsAnUnknownJob() throws {
         let fixture = try SessionCommandFixture()
 

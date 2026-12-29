@@ -35,6 +35,7 @@ enum BuiltAppLocation {
             switch platform {
             case .macos: "Debug"
             case .iosSimulator: "Debug-iphonesimulator"
+            case .macCatalyst: "Debug-maccatalyst"
             }
         return derivedData.appending(path: "Build/Products/\(configurationDirectory)", directoryHint: .isDirectory)
     }
@@ -54,10 +55,10 @@ enum BuiltAppLocation {
         }
     }
 
-    /// Where the Info.plist lives: `Contents/Info.plist` in a macOS bundle, `Info.plist` in an iOS one.
+    /// Where the Info.plist lives: `Contents/Info.plist` in a macOS or Mac Catalyst bundle, `Info.plist` in an iOS one.
     static func infoPlistURL(ofApp appURL: URL, platform: Platform) -> URL {
         switch platform {
-        case .macos: appURL.appending(path: "Contents/Info.plist")
+        case .macos, .macCatalyst: appURL.appending(path: "Contents/Info.plist")
         case .iosSimulator: appURL.appending(path: "Info.plist")
         }
     }

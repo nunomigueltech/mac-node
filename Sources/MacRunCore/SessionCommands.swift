@@ -62,7 +62,7 @@ extension MacRun {
         }
         return try BuiltAppLocation.locate(
             derivedData: workspaceStore.layout(for: workspace).derivedDataDirectory,
-            platform: start.target.platform, scheme: jobRequest.scheme)
+            platform: jobRequest.platform, scheme: jobRequest.scheme)
     }
 
     /// Why the job cannot provide the app of a session for `target`, or nil when it can.
@@ -84,9 +84,9 @@ extension MacRun {
             return "App job \(id) ended with outcome \(outcome); a session needs a job that passed, "
                 + "or a unit, ui or all test job whose tests failed"
         }
-        guard request.platform == target.platform else {
+        guard target.appPlatforms.contains(request.platform) else {
             return "App job \(id) ran on \(request.platform.rawValue), but --target \(target.rawValue) "
-                + "needs \(target.platform.rawValue)"
+                + "needs \(target.appPlatforms.map(\.rawValue).joined(separator: " or "))"
         }
         return nil
     }

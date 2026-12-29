@@ -91,7 +91,7 @@ Job runners and session keepers are started from the SSH session as their own se
 5. The session ends when the agent calls `ui_session_end`, after 2 minutes without activity (`idle`), or 20 minutes after it became active (`time_limit`). The keeper checks every second. It then stops the app, deletes the session's internal folder and the simulator copy (iOS), releases the lock and writes `ended` with its `end_reason`.
 6. If the keeper dies, readers report the session as `ended` with `keeper_died`, and `reap` records it, stops the macOS app and deletes the session's internal folder.
 
-A live session (`target` `live`, Carrel Writer and its trial builds only) drives a hidden copy of the macOS Debug app instead, without the desktop, so up to eight run at once. `libInject.dylib`, installed beside `mac-run`, is loaded into the copy. It can quit and start the app again with launch arguments (the data is kept only if the app build supports `--kept-store`, and the app's settings never are). A crash leaves the session without an app until it is started again. Its pictures, and those of `hidden-ui` tests, show the mouse cursor the app asks for, and a live session's results name it ([The cursor in pictures](docs/mac-run.md#the-cursor-in-pictures)). It drags and resizes its own window, goes full screen, switches between light and dark, answers alerts and opens and saves through stand-in panels, but it has no `app_reset`, supports fewer actions and lasts longer (15 minutes idle, 2 hours in total). See [Live sessions](docs/mac-run.md#live-sessions).
+A live session (`target` `live`, Carrel Writer and its trial builds only) drives a hidden copy of the macOS Debug app instead, without the desktop, so up to eight run at once. `libInject.dylib`, installed beside `mac-run`, is loaded into the copy. It can quit and start the app again with launch arguments (the data is kept only if the app build supports `--kept-store`, and the app's settings never are). A crash leaves the session without an app until it is started again. Its pictures, and those of `hidden-ui` tests, show the mouse cursor the app asks for, and a live session's results name it ([The cursor in pictures](docs/mac-run.md#the-cursor-in-pictures)). It drags and resizes its own window, goes full screen, switches between light and dark, answers alerts and opens and saves through stand-in panels, but it has no `app_reset`, supports fewer actions and lasts longer (15 minutes idle, 2 hours in total). With the job of a `mac_build` for `mac-catalyst`, it is a light copy of the iPhone app: the iOS code on the Mac, not an iPhone, with Apple's simulator as the final check. See [Live sessions](docs/mac-run.md#live-sessions).
 
 ### Scheduled work
 
@@ -112,7 +112,7 @@ The owner runs every step. The installers are idempotent. Each is run from a clo
 
 ### Where things land
 
-- Mac: real files in `/usr/local/libexec/mac-node/` (`mac-run`, `mac-node-dispatch`, `macui`, `libInject.dylib`, `rrsync`, `AXe/`, `xcdriver/`), root-owned, with symlinks in `/usr/local/bin`. This differs from "binaries in `/usr/local/bin`" because `mac-run` finds `macui`, `rrsync`, the `AXe/` folder and the `xcdriver/` folder (the XCTest session driver) beside its real executable.
+- Mac: real files in `/usr/local/libexec/mac-node/` (`mac-run`, `mac-node-dispatch`, `macui`, `libInject.dylib`, `libInject-catalyst.dylib`, `rrsync`, `AXe/`, `xcdriver/`), root-owned, with symlinks in `/usr/local/bin`. This differs from "binaries in `/usr/local/bin`" because `mac-run` finds `macui`, `rrsync`, the `AXe/` folder and the `xcdriver/` folder (the XCTest session driver) beside its real executable.
 - VM: the code in `/usr/local/lib/mac-node`, root-owned, with small wrappers `mac-node-mcp` and `mac-test` in `/usr/local/bin`.
 
 ### On the Mac, as the admin user
@@ -124,7 +124,7 @@ make dist
 sudo install/mac.sh
 ```
 
-`make dist` builds the three Swift programs and the harness of live sessions (`libInject.dylib`), copies the sources of the hidden UI test layer into `dist/mac/hidden-ui`, configures `rrsync` to use Homebrew's rsync, builds the XCTest session driver into `dist/mac/xcdriver` (`scripts/build-xcdriver.sh`; its runner is ad-hoc signed and needs no privacy grant) and fetches the pinned AXe. `sudo install/mac.sh` copies them into `/usr/local/libexec/mac-node`, links them in `/usr/local/bin` and creates the missing folders under `/Volumes/Build`.
+`make dist` builds the three Swift programs and the harness of live sessions (`libInject.dylib`, and `libInject-catalyst.dylib` for Mac Catalyst copies), copies the sources of the hidden UI test layer into `dist/mac/hidden-ui`, configures `rrsync` to use Homebrew's rsync, builds the XCTest session driver into `dist/mac/xcdriver` (`scripts/build-xcdriver.sh`; its runner is ad-hoc signed and needs no privacy grant) and fetches the pinned AXe. `sudo install/mac.sh` copies them into `/usr/local/libexec/mac-node`, links them in `/usr/local/bin` and creates the missing folders under `/Volumes/Build`.
 
 Optionally, to keep `macui`'s grants across upgrades, sign it with your Developer ID: `security find-identity -v -p codesigning` lists the names, then `make dist SIGN_IDENTITY="Developer ID Application: Name (TEAMID)"` signs `macui` (identifier `com.mac-node.macui`, with a secure timestamp, so the Mac needs to reach Apple's timestamp server). If the keychain is locked (it is over SSH), run `security unlock-keychain` in that shell first. `make dist` fails rather than fall back to an ad-hoc signature when signing fails, and `sudo install/mac.sh` prints the signature it installed. `mac-run` and `mac-node-dispatch` stay ad-hoc signed because no grant depends on them. This is untested on this Mac until the owner's install: the certificate is in the admin's keychain, not builder's.
 
@@ -158,7 +158,7 @@ Finally, as `paseo` on the VM: `mac-test doctor`.
 | Tool | What it does |
 |---|---|
 | `mac_status` | Is the Mac reachable, who holds each resource, queue, free disk, internal disk and test stages, Xcode version, Wi-Fi, memory pressure |
-| `mac_build` | `path`, `platform` (`macos`, `ios-sim`), optional `scheme`, `device`, `clean` (see [Cleaning the build folder](docs/mac-run.md#cleaning-the-build-folder)). Syncs, queues a build, returns `job_id` |
+| `mac_build` | `path`, `platform` (`macos`, `ios-sim`, `mac-catalyst`: the app's iOS code built for a live session), optional `scheme`, `device`, `clean` (see [Cleaning the build folder](docs/mac-run.md#cleaning-the-build-folder)). Syncs, queues a build, returns `job_id` |
 | `mac_test` | As `mac_build`, plus `kind` (`package`, `unit`, `ui`, `hidden-ui`, `all`) and optional `only` and `test_timeout_seconds` (1 to 600, default 300: the time limit of each UI test; `ui`, `hidden-ui` and `all` only). `hidden-ui` is macOS and Carrel Writer only |
 | `mac_wait` | `ids` (1 to 4 job or session ids): waits until one job ends or one session is active or ended, at most 240 s (40 s for a client other than Claude Code and Codex), then up to 25 s (12 s) to fetch results. A finished job carries what `mac_results` returns; `next` lists the ids still open |
 | `mac_job` | `job_id`, `wait_seconds` (0 to 60), `include_log` (default false): state, message, outcome and timestamps; the new log lines only with `include_log` |
@@ -181,7 +181,7 @@ Only paths under `~/.paseo/worktrees`, `~/dev` and `~/projects` are synced. The 
 mac-test status
 mac-test wait <job-id> [--timeout SECONDS]
 mac-test wait-session <session-id> [--timeout SECONDS]
-mac-test build <path> --platform macos|ios-sim [--scheme S] [--device D] [--clean]
+mac-test build <path> --platform macos|ios-sim|mac-catalyst [--scheme S] [--device D] [--clean]
 mac-test test <path> --kind package|unit|ui|hidden-ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]... [--test-timeout SECONDS] [--clean]
 mac-test gc [--dry-run] [--nightly | --weekly]
 mac-test drain [--resume]

@@ -15,7 +15,7 @@ struct LiveCopySettings: Sendable {
 
 /// What a live session needs from the Mac to run the hidden copy of its app. Tests replace it so nothing starts.
 protocol LiveCopyHosting: Sendable {
-    func requireInstalledHarness() throws
+    func requireInstalledHarness(for app: SessionApp) throws
     /// Gives the copied app its own bundle id and keeps it off the Dock, and signs it again.
     func prepare(_ app: SessionApp, bundleID: String) throws -> SessionApp
     /// Proves that the harness keeps this build invisible; throws when it is not proven. The proofs' files go to `files`.
@@ -42,6 +42,14 @@ struct LiveCopy {
     /// The only app that knows the fixture and clean store arguments. Every live copy runs under its id.
     static let supportedBundleID = "com.carrelwriter"
     static let harnessFileName = "libInject.dylib"
+    /// The same harness built to load into a Mac Catalyst process. Proof records are keyed by the harness's digest,
+    /// so those of the two builds stay apart.
+    static let catalystHarnessFileName = "libInject-catalyst.dylib"
+
+    /// Only an app with iOS code names the device families it runs on.
+    static func harnessFileName(forInfoPlist entries: [String: Any]) -> String {
+        entries["UIDeviceFamily"] == nil ? harnessFileName : catalystHarnessFileName
+    }
 
     /// Whether a build with this bundle id may run as a live app: the app, or a trial build of it.
     static func supportsLive(_ appBundleID: String) -> Bool {
@@ -170,9 +178,13 @@ struct LiveCopyHost: LiveCopyHosting {
     /// Holds what the proofs found (see `ProofRecords`).
     let provenDirectory: URL
 
-    private var harness: URL { executableDirectory.appending(path: LiveCopy.harnessFileName) }
+    private func harness(for app: SessionApp) throws -> URL {
+        let entries = try readInfoPlist(of: URL(filePath: app.path))
+        return executableDirectory.appending(path: LiveCopy.harnessFileName(forInfoPlist: entries))
+    }
 
-    func requireInstalledHarness() throws {
+    func requireInstalledHarness(for app: SessionApp) throws {
+        let harness = try harness(for: app)
         guard FileManager.default.fileExists(atPath: harness.path) else {
             throw CommandLineError.internalFailure("Live apps need \(harness.path), which is not installed")
         }
@@ -194,12 +206,18 @@ struct LiveCopyHost: LiveCopyHosting {
         return prepared
     }
 
-    private func editInfoPlist(of app: URL, bundleID: String) throws {
+    private func readInfoPlist(of app: URL) throws -> [String: Any] {
         let file = BuiltAppLocation.infoPlistURL(ofApp: app, platform: .macos)
         let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil)
-        guard var entries = plist as? [String: Any] else {
+        guard let entries = plist as? [String: Any] else {
             throw CommandLineError.internalFailure("\(file.path) is not a dictionary")
         }
+        return entries
+    }
+
+    private func editInfoPlist(of app: URL, bundleID: String) throws {
+        let file = BuiltAppLocation.infoPlistURL(ofApp: app, platform: .macos)
+        var entries = try readInfoPlist(of: app)
         entries["CFBundleIdentifier"] = bundleID
         entries["LSBackgroundOnly"] = true
         try PropertyListSerialization.data(fromPropertyList: entries, format: .xml, options: 0)
@@ -225,7 +243,7 @@ struct LiveCopyHost: LiveCopyHosting {
     }
 
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> ProofOutcome {
-        let records = try readProofRecords()
+        let records = try readProofRecords(harness: harness(for: app))
         try proveWatchdogOnce(
             app, records: records, files: files, fixture: fixture, drawsMenuStandIns: records.drawsMenuStandIns,
             log: log)
@@ -238,18 +256,20 @@ struct LiveCopyHost: LiveCopyHosting {
             menus: { try proveMenus(app, records: records, files: files, fixture: fixture, log: log) })
     }
 
+    /// The record of the passed macOS is one for both harness builds.
     func recordPassedRelease() throws {
-        try readProofRecords().recordPassedRelease()
+        let native = executableDirectory.appending(path: LiveCopy.harnessFileName)
+        try readProofRecords(harness: native).recordPassedRelease()
     }
 
-    private func readProofRecords() throws -> ProofRecords {
+    private func readProofRecords(harness: URL) throws -> ProofRecords {
         try ProofRecords(directory: provenDirectory, harness: harness)
     }
 
-    private func makeLaunch(_ app: SessionApp, settings: LiveCopySettings, proof: String? = nil) -> CopyLaunch {
+    private func makeLaunch(_ app: SessionApp, settings: LiveCopySettings, proof: String? = nil) throws -> CopyLaunch {
         CopyLaunch(
             executable: URL(filePath: app.path).appending(path: "Contents/MacOS/\(app.executableName)"),
-            arguments: settings.arguments, harness: harness,
+            arguments: settings.arguments, harness: try harness(for: app),
             limitSeconds: Int(SessionLimits.Timeouts.of(.live).durationSeconds + Self.harnessLimitMarginSeconds),
             proof: proof, emptiesPreferences: settings.emptiesPreferences,
             drawsMenuStandIns: settings.drawsMenuStandIns, systemAppearance: settings.systemAppearance)
@@ -315,7 +335,7 @@ struct LiveCopyHost: LiveCopyHosting {
         let settings = LiveCopySettings(
             arguments: CopyLaunch.arguments(fixture: fixture), emptiesPreferences: true,
             drawsMenuStandIns: drawsMenuStandIns)
-        let launch = makeLaunch(app, settings: settings, proof: mode)
+        let launch = try makeLaunch(app, settings: settings, proof: mode)
         let copy = try launch.spawn(files: proofFiles)
         // The app's own window has to be up, so that a child window is tried on it.
         let request = try DriverJSON.encode(LiveRequest(id: "proof", command: .hello))

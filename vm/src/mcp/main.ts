@@ -35,12 +35,12 @@ const followJobAdvice = "then call mac_wait with it, and again while the result 
 const retryAdvice =
   'If the result says the Mac is unreachable or the workspace is busy, that is not a build or test failure: wait and retry, or do other work. Jobs keep running on the Mac if the connection drops.';
 
-const platformSchema = z.enum(["macos", "ios-sim"]);
+const platformSchema = z.enum(["macos", "ios-sim", "mac-catalyst"]);
 const jobIdSchema = z.string().describe("The job_id returned by mac_build or mac_test.");
 
 const startJobShape = {
   path: z.string().describe(pathDescription),
-  platform: platformSchema.describe("macos builds for the Mac itself; ios-sim builds for the iOS simulator."),
+  platform: platformSchema.describe("macos builds for the Mac itself; ios-sim builds for the iOS simulator; mac-catalyst builds the app's iOS code as a light copy for a live session, which is not an iPhone (mac_build only; Apple's simulator is the final check)."),
   scheme: z.string().optional().describe("Xcode scheme; omit to let the Mac choose."),
   device: z.string().optional().describe("ios-sim only: \"iphone\" (default) or \"ipad\" for the standard simulators, or any simulator model name the Mac supports, e.g. \"iPhone 16e\". Each run gets its own copy of the device, deleted afterwards."),
   clean: z.boolean().optional().describe("Default false. Removes this workspace's DerivedData on the Mac before the job builds, for when stale build products break a build. It forces a full rebuild, so it is not for routine runs."),

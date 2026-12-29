@@ -335,14 +335,14 @@ extension JobExecution {
 
     private func testResourceLocks() -> [NamedLock] {
         switch request.platform {
-        case .macos: [locks.lock(for: .macDesktop)]
+        case .macos, .macCatalyst: [locks.lock(for: .macDesktop)]
         case .iosSimulator: Resource.simSlots.map { locks.lock(for: $0) }
         }
     }
 
     private func chooseDestination(holding testLock: HeldLock) throws -> TestDestination {
         switch request.platform {
-        case .macos:
+        case .macos, .macCatalyst:
             let argument = XcodebuildInvocation.destination(for: .macos, simulatorUDID: nil)
             return TestDestination(argument: argument)
         case .iosSimulator:

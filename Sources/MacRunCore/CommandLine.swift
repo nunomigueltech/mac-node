@@ -238,6 +238,11 @@ enum CommandParser {
             guard let kind = request.kind else {
                 throw CommandLineError.usage("Missing --kind for --action test; use package, unit, ui, hidden-ui or all")
             }
+            if request.platform == .macCatalyst {
+                throw CommandLineError.invalidInput(
+                    "--platform mac-catalyst only builds; it runs no tests. Use --action build and a live session, "
+                        + "or test with --platform ios-sim")
+            }
             if kind == .package { try rejectPackageTestOptions(of: request) }
             if kind == .hiddenUI && request.platform != .macos {
                 throw CommandLineError.invalidInput("--kind hidden-ui runs on macOS only; use --platform macos")
@@ -250,7 +255,7 @@ enum CommandParser {
             throw CommandLineError.invalidInput("--test-timeout only applies to --kind ui, hidden-ui or all; remove it")
         }
         if request.device != nil && request.platform != .iosSimulator {
-            throw CommandLineError.invalidInput("--device only applies to --platform ios-sim; remove it for macos")
+            throw CommandLineError.invalidInput("--device only applies to --platform ios-sim; remove it for \(request.platform.rawValue)")
         }
     }
 
@@ -369,7 +374,7 @@ enum Usage {
         """
 
     static let submit = """
-        usage: mac-run submit --workspace <id> --action build|test --platform macos|ios-sim
+        usage: mac-run submit --workspace <id> --action build|test --platform macos|ios-sim|mac-catalyst
                               [--kind package|unit|ui|hidden-ui|all] [--subdir <relative path>]
                               [--workspace-file <relative path> | --project <relative path>]
                               [--scheme <name>] [--device <name>] [--only <Target[/Class[/method]]>]...
@@ -379,6 +384,7 @@ enum Usage {
         --kind is required for --action test and not allowed for build. --kind package needs
         --platform macos and none of --workspace-file, --project, --scheme, --device, --only.
         --kind hidden-ui runs the UI tests against hidden copies of the app, off the desktop (macOS, com.carrelwriter).
+        --platform mac-catalyst only allows --action build: the app's iOS code built to run on the Mac, for a live session.
         --device needs --platform ios-sim. --test-timeout is the per-test time limit in seconds for
         --kind ui, hidden-ui and all (default 300). --clean moves the workspace's DerivedData to the trash before the job builds.
         Default --client agent, default --lock-wait-seconds 3600.

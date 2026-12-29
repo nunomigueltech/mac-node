@@ -28,7 +28,7 @@ public enum XcodebuildInvocation {
 
     public static func signingOverrides(for platform: Platform) -> [String] {
         switch platform {
-        case .macos:
+        case .macos, .macCatalyst:
             return [
                 "CODE_SIGN_IDENTITY=-", "CODE_SIGN_STYLE=Manual",
                 "DEVELOPMENT_TEAM=", "PROVISIONING_PROFILE_SPECIFIER=",
@@ -45,7 +45,7 @@ public enum XcodebuildInvocation {
     /// info; crash logs of these runs lack line numbers.
     static func debugInfoOverrides(for platform: Platform) -> [String] {
         switch platform {
-        case .macos: ["GCC_GENERATE_DEBUGGING_SYMBOLS=NO"]
+        case .macos, .macCatalyst: ["GCC_GENERATE_DEBUGGING_SYMBOLS=NO"]
         case .iosSimulator: []
         }
     }
@@ -55,7 +55,7 @@ public enum XcodebuildInvocation {
     static func architectureOverrides(for platform: Platform) -> [String] {
         switch platform {
         case .macos: []
-        case .iosSimulator: ["ARCHS=arm64"]
+        case .iosSimulator, .macCatalyst: ["ARCHS=arm64"]
         }
     }
 
@@ -63,6 +63,8 @@ public enum XcodebuildInvocation {
         switch platform {
         case .macos:
             return "platform=macOS,arch=arm64"
+        case .macCatalyst:
+            return "platform=macOS,arch=arm64,variant=Mac Catalyst"
         case .iosSimulator:
             guard let simulatorUDID else { return "generic/platform=iOS Simulator" }
             return "id=\(simulatorUDID)"
@@ -152,12 +154,28 @@ public enum XcodebuildInvocation {
         ]
     }
 
+    /// A project that does not list Mac Catalyst has no such destination, so a Catalyst build names the SDK and its
+    /// variant and passes what Xcode would set for a project that supports it. No project file changes. `SDK_VARIANT`
+    /// is not a documented setting: if an Xcode update drops it, the product lands in `Debug` as a native macOS app.
+    private static func destinationArguments(for platform: Platform) -> [String] {
+        switch platform {
+        case .macos, .iosSimulator:
+            ["-destination", destination(for: platform, simulatorUDID: nil)]
+        case .macCatalyst:
+            [
+                "-sdk", "macosx", "SDK_VARIANT=iosmac", "SUPPORTS_MACCATALYST=YES",
+                "INFOPLIST_KEY_UIApplicationSceneManifest_Generation=YES",
+                "INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents=YES",
+            ]
+        }
+    }
+
     private static func buildArguments(
         action: String, _ context: XcodebuildContext, resultBundle: URL
     ) -> [String] {
         [action] + context.container.xcodebuildArguments + [
             "-scheme", context.scheme,
-            "-destination", destination(for: context.platform, simulatorUDID: nil),
+        ] + destinationArguments(for: context.platform) + [
             "-derivedDataPath", context.derivedDataDirectory.path(percentEncoded: false),
             "-clonedSourcePackagesDirPath", context.packagesDirectory.path(percentEncoded: false),
             "-resultBundlePath", resultBundle.path(percentEncoded: false),

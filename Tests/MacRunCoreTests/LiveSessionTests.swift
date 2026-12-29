@@ -110,6 +110,11 @@ struct LiveSessionTests {
         #expect(!LiveCopy.supportsLive(bundleID))
     }
 
+    @Test func picksTheCatalystHarnessForAnAppWithIOSCode() {
+        #expect(LiveCopy.harnessFileName(forInfoPlist: ["UIDeviceFamily": [2]]) == "libInject-catalyst.dylib")
+        #expect(LiveCopy.harnessFileName(forInfoPlist: [:]) == "libInject.dylib")
+    }
+
     @Test func takesASharedSlotAfterItsOwnAndNamesTheCopyFromFive() throws {
         let environment = try SessionTestEnvironment()
         let others = try Resource.liveSlots.map {

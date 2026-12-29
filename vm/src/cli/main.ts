@@ -79,13 +79,13 @@ const waitSessionPollSeconds = 30;
 const defaultWaitTimeoutSeconds = 3600;
 const maxWaitTimeoutSeconds = 7200;
 
-const platforms = ["macos", "ios-sim"] as const;
+const platforms = ["macos", "ios-sim", "mac-catalyst"] as const;
 const testKinds = ["package", "unit", "ui", "hidden-ui", "all"] as const;
 const usage = `Usage:
   mac-test status
   mac-test wait <job-id> [--timeout SECONDS]
   mac-test wait-session <session-id> [--timeout SECONDS]
-  mac-test build <path> --platform macos|ios-sim [--scheme S] [--device D] [--clean]
+  mac-test build <path> --platform macos|ios-sim|mac-catalyst [--scheme S] [--device D] [--clean]
   mac-test test <path> --kind package|unit|ui|hidden-ui|all --platform macos|ios-sim [--scheme S] [--device D] [--only X]... [--test-timeout SECONDS] [--clean]
   mac-test gc [--dry-run] [--nightly | --weekly]
   mac-test drain [--resume]
@@ -93,6 +93,7 @@ const usage = `Usage:
   mac-test doctor [--interactive]
   mac-test --help
 
+--platform mac-catalyst (build only): the app's iOS code built to run on the Mac, for a live session. It is a light copy, not an iPhone; Apple's simulator is the final check.
 --device (ios-sim): iphone (default), ipad, or a simulator model name such as "iPhone 16e"; each run uses its own copy, deleted afterwards.
 --clean (build and test): remove this workspace's DerivedData on the Mac before the job builds, for when stale build products break a build; it forces a full rebuild, so do not use it routinely.
 --kind hidden-ui (macOS, Carrel Writer only): UI tests against hidden copies of the app, without the desktop. Run a test that is not supported there with --kind ui.

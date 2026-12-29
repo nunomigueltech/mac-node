@@ -51,6 +51,11 @@ enum SessionTarget: String, Codable, Sendable, CaseIterable {
         case .ios: .iosSimulator
         }
     }
+
+    /// The platforms of the app jobs a session of this target can run. A live copy also takes a Catalyst build.
+    var appPlatforms: [Platform] {
+        self == .live ? [platform, .macCatalyst] : [platform]
+    }
 }
 
 enum SessionState: String, Codable, Sendable {

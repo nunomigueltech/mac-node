@@ -86,7 +86,7 @@ Output:
 ### `submit`
 
 ```
-submit --workspace <id> --action build|test --platform macos|ios-sim
+submit --workspace <id> --action build|test --platform macos|ios-sim|mac-catalyst
        [--kind package|unit|ui|hidden-ui|all] [--subdir <rel>]
        [--workspace-file <rel> | --project <rel>] [--scheme S] [--device D]
        [--only <Target[/Class[/method]]>]... [--include-performance]
@@ -97,7 +97,7 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 | --- | --- | --- | --- |
 | `--workspace` | yes | | 16 hex digits of an existing workspace, else 65 |
 | `--action` | yes | | `build` or `test` |
-| `--platform` | yes | | `macos` or `ios-sim` |
+| `--platform` | yes | | `macos`, `ios-sim` or `mac-catalyst`. `mac-catalyst` builds an app's iOS code to run on the Mac, for a [live session](#live-sessions); it allows `--action build` only (`test` is 65) |
 | `--kind` | for `test` | | `package`, `unit`, `ui`, `hidden-ui`, `all`. Rejected (65) for `build`; missing for `test` is a usage error (64) |
 | `--subdir` | no | `src/` itself | relative path inside `src/` that is the project (or package) directory |
 | `--workspace-file` | no | autodetected | relative to `src/` (not to `--subdir`); mutually exclusive with `--project` |
@@ -375,7 +375,7 @@ Output:
 | `--fixture` | no | empty store | only with `--target live` (65 otherwise): the name of the app's prepared data. A letter or digit, then letters, digits, `.`, `_`, `-` |
 | `--client` | no | `agent` | `agent` or `ci` |
 
-The app job must be terminal with outcome `passed`, or `tests_failed` for a test job of kind `unit`, `ui` or `all` (a failed test run still builds the app). A `package` test job builds no app and is refused. Its platform must match the target: `macos` for `mac` and `live`, `ios-sim` for `ios`. Anything else is 65 with a message saying what is wrong. The app is the one the job's workspace last built (see UI sessions, The app); no app there is 65 `No app in <dir>; build it with mac_build first`.
+The app job must be terminal with outcome `passed`, or `tests_failed` for a test job of kind `unit`, `ui` or `all` (a failed test run still builds the app). A `package` test job builds no app and is refused. Its platform must match the target: `macos` for `mac`, `macos` or `mac-catalyst` for `live`, `ios-sim` for `ios`. Anything else is 65 with a message saying what is wrong. The app is the one the job's workspace last built (see UI sessions, The app); no app there is 65 `No app in <dir>; build it with mac_build first`.
 
 While the Mac is draining (see `drain`) session-start exits 75 before it looks at the job. Otherwise it sweeps dead sessions (see UI sessions), creates the session as `starting`, starts the keeper and returns at once. It does not wait for the keeper: whether the resource could be taken and the app launched is learned by polling `session`. If the keeper cannot be started the session is set to `ended` / `start_failed` and session-start exits 70.
 
@@ -749,6 +749,8 @@ On macOS, every launch of the app in a session prepares the desktop first and wa
 
 A live session (`--target live`) drives a hidden copy of the macOS Debug app of Carrel Writer (`com.carrelwriter`, or one of its trial builds). The copy does not use the desktop, so up to eight live sessions run at once, also beside desktop work. Its app is called a live app in what agents read. Use `mac` (the desktop) for what it cannot do.
 
+- **Light iPhone copy.** With the job of a `mac-catalyst` build, the copy runs the app's iOS code (`#if os(iOS)`) as a Mac Catalyst app. It is not an iPhone: it has the iPad idiom, mouse input, and no phone keyboard or notch. An agent looks at iOS screens in it quickly and checks the result on the iOS simulator (`--target ios`), which stays the final check. It takes the same slots and is proven the same way as a native copy, with the harness `libInject-catalyst.dylib`, whose proof records are its own. Which harness a copy gets follows from the app: one with `UIDeviceFamily` in its `Info.plist` has iOS code.
+
 - **Slots.** A session holds one [hidden copy slot](#hidden-copy-slots) for its whole life, one of `live-slot-1` to `-4` or else of `shared-slot-1` to `-4`, and waits for one in line like any other resource. The copy in `live-slot-N` has the bundle id `com.carrelwriter.live-N` and the one in `shared-slot-N` `com.carrelwriter.live-(4+N)`, so each slot has its own app container. The container stays between sessions.
 - **Trial builds.** An app with bundle id `com.carrelwriter.trial.<name>` (`<name>`: small letters, digits and `-`) runs as `com.carrelwriter.live-N` like the app itself, so it gets no container of its own. What a trial build does only under its own id (its kept sample book, erasing itself) is inert, and its link to the helper app is blocked. Files a trial writes to Application Support stay in the slot's container.
 - **Copy.** The keeper copies the app into the session's internal folder, gives it the bundle id of the slot, sets `LSBackgroundOnly` and signs it again (ad hoc, with the app's own entitlements; an app without entitlements is `start_failed`).
@@ -876,7 +878,7 @@ A job that waits for a resource a session holds sets its message to `Waiting for
 
 ### The app
 
-`session-start` finds the app in the job's workspace, in `<workspace>/DerivedData/Build/Products/Debug` (macOS) or `.../Debug-iphonesimulator` (iOS): the `*.app` directories there, ignoring names ending in `-Runner.app` (UI test runners). One candidate is used. Several: the one named `<scheme>.app` when the job's request has a scheme, otherwise 65 listing the candidates. Its bundle identifier and executable name are read from `Contents/Info.plist` (macOS) or `Info.plist` (iOS). macOS: the keeper then copies the app to `<internal>/app/<Name>.app` with Homebrew `rsync -a --delete` (the copy mechanism of The test stage) and the session runs that copy: the copy's path is the app path in `state.json`, in every `macui` call and in the dead-session sweep's check that the executable is inside the app. If the copy fails, the session ends with `start_failed` and a message naming the app's path and the destination. A later build in the workspace therefore does not replace the app under a running session: build again and start a new session after changing the code. iOS: the session installs the workspace's current product from the workspace, as before; a build that runs in the workspace meanwhile can replace it before the install. A session does not take the workspace lock.
+`session-start` finds the app in the job's workspace, in `<workspace>/DerivedData/Build/Products/Debug` (macOS), `.../Debug-maccatalyst` (Mac Catalyst) or `.../Debug-iphonesimulator` (iOS), by the job's platform: the `*.app` directories there, ignoring names ending in `-Runner.app` (UI test runners). One candidate is used. Several: the one named `<scheme>.app` when the job's request has a scheme, otherwise 65 listing the candidates. Its bundle identifier and executable name are read from `Contents/Info.plist` (macOS, Mac Catalyst) or `Info.plist` (iOS). macOS and Mac Catalyst: the keeper then copies the app to `<internal>/app/<Name>.app` with Homebrew `rsync -a --delete` (the copy mechanism of The test stage) and the session runs that copy: the copy's path is the app path in `state.json`, in every `macui` call and in the dead-session sweep's check that the executable is inside the app. If the copy fails, the session ends with `start_failed` and a message naming the app's path and the destination. A later build in the workspace therefore does not replace the app under a running session: build again and start a new session after changing the code. iOS: the session installs the workspace's current product from the workspace, as before; a build that runs in the workspace meanwhile can replace it before the install. A session does not take the workspace lock.
 
 ### The session's internal folder
 
@@ -1059,7 +1061,8 @@ Locks are flock files under `locks/` (the kernel drops them when a process dies)
 - An iOS test job holds its sim slot for the whole test phase, and runs on a simulator copy that the pool creates after the slot is taken and removes before the slot is released (see Simulator pool).
 - `build-for-testing` on `macos` (every test kind, so the workspace's test builds stay incremental with each other) also passes `GCC_GENERATE_DEBUGGING_SYMBOLS=NO`, so the products carry no debug map. Otherwise the UI test runner, which runs from the internal stage, would read the object files in `DerivedData` on `/Volumes/Build` to symbolicate the call stack of a failure, and macOS would show a removable-volume prompt that nobody answers. Failure files and lines in the results come from the paths XCTest records, not from debug info. As a result crash logs of macOS UI test runs lack line numbers. iOS test builds and `--action build` do not get the setting.
 - `ios-sim` builds and test builds pass `ARCHS=arm64` on the command line, so nothing is built for x86_64. No project setting is changed. A project that sets `EXCLUDED_ARCHS=arm64` for the simulator has no architecture left to build.
-- xcodebuild runs with signing overridden: macOS ad-hoc (`CODE_SIGN_IDENTITY=-`, manual style, empty team and provisioning profile), iOS simulator `CODE_SIGNING_ALLOWED=NO`.
+- xcodebuild runs with signing overridden: macOS ad-hoc (`CODE_SIGN_IDENTITY=-`, manual style, empty team and provisioning profile), iOS simulator `CODE_SIGNING_ALLOWED=NO`. Mac Catalyst signs as macOS does.
+- A `mac-catalyst` build passes no `-destination`, because a project that does not list Mac Catalyst has none. It passes `-sdk macosx SDK_VARIANT=iosmac SUPPORTS_MACCATALYST=YES INFOPLIST_KEY_UIApplicationSceneManifest_Generation=YES INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents=YES ARCHS=arm64`; no project setting is changed, and the app's sources must compile for Catalyst. `SDK_VARIANT` is not a documented command-line setting: if an Xcode update drops it, the product is a native macOS app in `Debug`, and `session-start` finds no app of this build in `Debug-maccatalyst`.
 
 ## Desktop preparation
 

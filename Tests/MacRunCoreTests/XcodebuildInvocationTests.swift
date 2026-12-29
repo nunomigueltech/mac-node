@@ -42,6 +42,15 @@ import Testing
             action: "build", destination: "generic/platform=iOS Simulator", signing: ["CODE_SIGNING_ALLOWED=NO"]) + ["ARCHS=arm64"])
     }
 
+    @Test func buildsForMacCatalystByNamingTheSDKInsteadOfADestination() {
+        let arguments = XcodebuildInvocation.build(makeContext(platform: .macCatalyst), resultBundle: resultBundle)
+
+        #expect(!arguments.contains("-destination"))
+        #expect(arguments.contains("SDK_VARIANT=iosmac"))
+        #expect(arguments.contains("SUPPORTS_MACCATALYST=YES"))
+        #expect(Array(arguments.suffix(macSigning.count + 1)) == macSigning + ["ARCHS=arm64"])
+    }
+
     @Test func buildsForTestingOnMacOS() {
         let arguments = XcodebuildInvocation.buildForTesting(makeContext(platform: .macos), resultBundle: resultBundle)
 

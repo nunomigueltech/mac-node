@@ -12,7 +12,7 @@ export function isTerminalState(state: JobState): boolean {
 }
 export type JobOutcome = "passed" | "tests_failed" | "build_failed" | "lock_timeout" | "cancelled" | "error";
 export type Action = "build" | "test";
-export type Platform = "macos" | "ios-sim";
+export type Platform = "macos" | "ios-sim" | "mac-catalyst";
 export type TestKind = "package" | "unit" | "ui" | "hidden-ui" | "all";
 export type ClientName = "agent" | "ci";
 
