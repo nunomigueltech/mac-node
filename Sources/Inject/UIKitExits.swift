@@ -28,7 +28,7 @@ func blockUIKitExits() {
     }
     func refuse(_ what: String) {
         say("BLOCKED \(what)")
-        unreportedFailures.append("The app asked for \(what), which a light iPhone copy cannot show")
+        unreportedFailures.append("The app tried \(what), which a light iPhone copy does not allow")
     }
 
     typealias Opened = @convention(block) (Bool) -> Void
@@ -52,7 +52,7 @@ func blockUIKitExits() {
         let original = unsafeBitCast(method_getImplementation(method), to: Present.self)
         put("UIViewController", present, { (parent: AnyObject, shown: NSObject, animated: Bool, done: AnyObject?) in
             if let outside = MainActor.assumeIsolated({ findOutsideScreen(in: shown) }) {
-                return MainActor.assumeIsolated { refuse("the screen \(outside)") }
+                return MainActor.assumeIsolated { refuse("to show the screen \(outside)") }
             }
             original(parent, NSSelectorFromString(present), shown, animated, done)
         } as @convention(block) (AnyObject, NSObject, Bool, AnyObject?) -> Void)
@@ -69,7 +69,7 @@ func blockUIKitExits() {
         let original = unsafeBitCast(method_getImplementation(method), to: AddChild.self)
         put("UIViewController", addChild, { (parent: AnyObject, child: NSObject) in
             if let outside = MainActor.assumeIsolated({ findOutsideScreen(in: child) }) {
-                return MainActor.assumeIsolated { refuse("the screen \(outside)") }
+                return MainActor.assumeIsolated { refuse("to show the screen \(outside)") }
             }
             original(parent, NSSelectorFromString(addChild), child)
         } as @convention(block) (AnyObject, NSObject) -> Void)

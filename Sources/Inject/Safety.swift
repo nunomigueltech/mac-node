@@ -382,7 +382,7 @@ private func blockDesktopChanges() {
 /// web search, sharing, Writing Tools, speech, AutoFill, dictation, the character viewer and Help.
 let otherProcessActions = [
     "_rvMenuItemAction", "_searchWithGoogleFromMenu:", "_performStandardShareMenuItem:", "showWritingTools:",
-    "startSpeaking:", "stopSpeaking:", "_translate:", "_lookup:", "_share:",
+    "startSpeaking:", "stopSpeaking:", "_translate:", "_lookup:", "_share:", "captureTextFromCamera:",
     "_handleInsertFromContactsCommand:", "_handleInsertFromPasswordsCommand:",
     "_handleInsertFromCreditCardsCommand:", "startDictation:", "orderFrontCharacterPalette:", "showHelp:",
 ]

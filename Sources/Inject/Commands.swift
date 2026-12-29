@@ -661,6 +661,9 @@ enum Commands {
             if here === NSApp.servicesMenu { return false }
             menu = here.supermenu
         }
+        // A Mac Catalyst app's AutoFill items share their action with the app's own, so their identifiers tell them.
+        let identifier = item.identifier?.rawValue ?? ""
+        guard identifier != "com.apple.menu.autofill", !identifier.hasPrefix("com.apple.action.insert.") else { return false }
         guard let action = item.action.map(NSStringFromSelector) else { return true }
         return !desktopChangingActions.contains(action) && !otherProcessActions.contains(action)
             && !sharedSpellingActions.contains(action) && !choosesNoSpellingLanguage(item)
