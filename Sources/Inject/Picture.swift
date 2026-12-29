@@ -7,6 +7,9 @@ import XCDriverCore
 enum Picture {
     private static let scale: CGFloat = 2
     private static let cornerRadius: CGFloat = 10
+    /// A Mac Catalyst app's picture gets a strip below it, so that nobody takes it for an iPhone's. Below, so that
+    /// the points of clicks and of the tree stay the same.
+    private static var labelHeight: CGFloat { UIKitApp.isCurrentProcess ? 24 : 0 }
 
     static var windows: [NSWindow] {
         NSApp.windows.filter { $0.isVisible && $0.frame.width > 1 && !Elements.isToolTip($0) }
@@ -37,18 +40,22 @@ enum Picture {
         // and keeps both in a cache that grows until the memory guard ends the copy.
         guard canvas.width > 0,
             let bitmap = Renderer.bitmap(
-                width: Int((canvas.width * scale).rounded()), height: Int((canvas.height * scale).rounded()))
+                width: Int((canvas.width * scale).rounded()), height: Int(((canvas.height + labelHeight) * scale).rounded()))
         else { return nil }
         let context = NSGraphicsContext(cgContext: bitmap, flipped: false)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = context
         context.imageInterpolation = .high
         NSAffineTransform(transform: AffineTransform(scale: scale)).concat()
+        if labelHeight > 0 { drawLabel(width: canvas.width) }
+        bitmap.translateBy(x: 0, y: labelHeight)
         NSColor(white: 0.5, alpha: 1).setFill()
         NSRect(origin: .zero, size: canvas.size).fill()
         for window in windows { draw(window, at: window.frame.offsetBy(dx: -canvas.minX, dy: -canvas.minY)) }
         if capturedMenu != nil {
-            if let problem = drawSystemMenus(into: bitmap, canvas: canvas) {
+            // Core Animation's renderer draws the text of a Mac Catalyst app's menus upside down.
+            let problem = UIKitApp.isCurrentProcess ? "a Mac Catalyst app" : drawSystemMenus(into: bitmap, canvas: canvas)
+            if let problem {
                 say("menu drawn by the harness: \(problem)")
                 menuAppearance.performAsCurrentDrawingAppearance { drawOpenMenus(in: canvas.size) }
             }
@@ -58,13 +65,23 @@ enum Picture {
         return bitmap.makeImage()
     }
 
+    private static func drawLabel(width: CGFloat) {
+        let strip = NSRect(x: 0, y: 0, width: width, height: labelHeight)
+        NSColor.black.setFill()
+        strip.fill()
+        ("Light copy, not an iPhone" as NSString).draw(
+            at: NSPoint(x: 10, y: 4), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 13), .foregroundColor: NSColor.white])
+    }
+
     /// Core Animation's renderer draws the window; when it cannot, `cacheDisplay` draws the views.
     private static func draw(_ window: NSWindow, at frame: NSRect) {
         window.effectiveAppearance.performAsCurrentDrawingAppearance {
             NSColor.windowBackgroundColor.setFill()
             NSBezierPath(roundedRect: frame, xRadius: cornerRadius, yRadius: cornerRadius).fill()
         }
-        if let image = Renderer.picture(of: window, scale: scale) {
+        // Core Animation's renderer leaves a Mac Catalyst window empty: UIKit draws its own.
+        if UIKitApp.draw(window, in: frame) {
+        } else if let image = Renderer.picture(of: window, scale: scale) {
             NSGraphicsContext.current?.cgContext.draw(image, in: frame)
         } else if let view = window.contentView?.superview ?? window.contentView,
             let cached = view.bitmapImageRepForCachingDisplay(in: view.bounds)

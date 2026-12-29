@@ -62,13 +62,14 @@ extension Commands {
         lastPoint = point
         let scrollViews = sequence(first: view, next: \.superview).compactMap { $0 as? NSScrollView }
         flushViews()
-        let originsBefore = scrollOrigins(of: scrollViews)
+        func origins() -> [NSPoint] { scrollOrigins(of: scrollViews) + UIKitElement.scrollOffsets(in: window) }
+        let originsBefore = origins()
         let delta = ScrollDelta.delta(for: direction, amount: amount)
         view.scrollWheel(with: try VirtualMouse.scrollEvent(deltaX: delta.deltaX, deltaY: delta.deltaY, point, window))
         // Some views move later, with an animation or after other work on the main thread.
         let deadline = Date(timeIntervalSinceNow: scrollStartSeconds)
         func waitForMovement() {
-            if scrollOrigins(of: scrollViews) != originsBefore { return done(nil) }
+            if origins() != originsBefore { return done(nil) }
             guard Date() < deadline else {
                 return done(MacUIError.invalidInput("No scroll view at that point scrolled \(direction.rawValue): "
                     + "it is at its end, or nothing there scrolls that way"))

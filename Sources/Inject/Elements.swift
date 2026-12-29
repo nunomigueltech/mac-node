@@ -85,6 +85,8 @@ struct Elements {
             let frame = Server.shared.frame(of: container)
             return !frame.isEmpty && !frame.contains(centre)
         }
+        // AppKit's hit test does not reach into UIKit's elements.
+        if element.object is UIKitElement { return !isCutOff }
         guard !isCutOff, let hit = window.accessibilityHitTest(centre) as? NSObject else { return false }
         if containers.contains(where: { $0 === hit }) { return true }
         return hit === element.object || Self.ancestors(of: hit).contains { $0 === element.object }
@@ -147,7 +149,8 @@ struct Elements {
             let firstDescendant = elements.count
             var node = makeNode(object)
             let selector = NSSelectorFromString("accessibilityChildren")
-            var children = object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() as? [Any] ?? [] : []
+            var children: [Any] = (object as? NSWindow).flatMap(UIKitElement.elements(in:))
+                ?? (object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() as? [Any] ?? [] : [])
             // A list in a hidden window does not always list its rows to accessibility. A row already read is skipped.
             if let table = object as? NSTableView {
                 children += (Range(table.rows(in: table.visibleRect)) ?? 0..<0).compactMap {

@@ -205,6 +205,7 @@ final class Server {
 
     /// XCUITest scrolls an element into view before it clicks it.
     func reveal(_ object: NSObject, in window: NSWindow) {
+        if let element = object as? UIKitElement { return element.reveal() }
         let parent = NSSelectorFromString("accessibilityParent")
         var current: NSObject? = object
         var depth = 0

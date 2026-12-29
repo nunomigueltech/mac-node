@@ -68,6 +68,22 @@ The **small red square** that may flash at the bottom left of the Mac's screen i
 | `_resizeDirectionForMouseLocation:`, `_shouldStartWindowDragForEvent:` | Where a drag resizes or moves the window | A resize drag does nothing, or `A live app cannot tell on this macOS whether this drag moves the window` | Error for that drag |
 | `_securityScopedURL`, `_securityScopedURLs` on `NSSavePanel` | The panel stand-ins' answers to SwiftUI | SwiftUI's file import or export gets no URL | None; `missing NSSavePanel ...` in the log |
 
+### Mac Catalyst apps (`UIKitApp.swift`, `UIKitElements.swift`, `UIKitExits.swift`, `InjectBoot/automation.c`)
+
+A live app built from iOS code is a Mac Catalyst app. The harness is macOS code and asks UIKit by name.
+
+| Part | What it does | If it breaks | Fallback |
+|---|---|---|---|
+| Window class `UINSWindow`, ordered in transparent | The app's own windows | `window class=... NEVER ORDERED IN`, and the block proof fails | None, stops |
+| `hostWindowForUIWindow:` on the application delegate, `attachedWindow` on its answer | Ties a UIKit window to the Mac window that shows it | A sheet or a second window is missing from the picture or the tree | None |
+| `drawViewHierarchyInRect:afterScreenUpdates:` and `UIGraphicsPushContext` (public, but called from macOS code) | Draw the window: Core Animation's renderer leaves it empty | An empty window in the picture | Core Animation's renderer |
+| `_AXSAutomationEnabled` and `_AXSApplicationAccessibilityEnabled` in `libAccessibility`, interposed | SwiftUI builds the elements of a scroll view's content only for an automation client | The harness does not link, or `ui_tree` lacks what scroll views hold | None |
+| `automationElements` (public), listed beside `accessibilityElements` and subviews | The walk of the elements | Elements are missing from `ui_tree` | None |
+| `UIViewController` `presentViewController:animated:completion:` (public), filtered by the screen's class; `UIApplication` `openURL:`; `UIPrintInteractionController`; `UITextChecker` `learnWord:` (all public, replaced) | Keep the copy from opening links, the share sheet, document and photo pickers, Look Up and printing, and from teaching the dictionary | `FATAL UIKit ways out not blocked`. A screen of another class is not caught: the window block covers only what would be a window of this process | None, stops |
+| Menu actions `_translate:`, `_lookup:`, `_share:` | Refused menu items, told by their action | The item is offered as available | None |
+
+`UIPasteboard` reads the same board as `NSPasteboard`, which the harness replaces, so it needs no block of its own.
+
 ### Light and dark (`SystemAppearance.swift`)
 
 | Part | What it does | If it breaks | Fallback |
