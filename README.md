@@ -250,13 +250,16 @@ The caller's `on.paths` lists cannot use expressions: set the literal `apple/**`
 
 **To add an instance**, the owner runs these on the Mac. `n` is the number of the new instance (the second one is 2), and `<owner>/<repo>` is the client repository (never mac-node). Set `n` in each shell, because the blocks run in different ones. `gh` must be installed on the Mac and logged in with access to the repository's runners. The token goes from `gh` through a pipe into the environment of `config.sh` (`ACTIONS_RUNNER_INPUT_TOKEN`), so nobody copies it and it appears in no command line.
 
-As the admin user (`rhif`). It changes nothing when the folder already exists:
+As the admin user (`rhif`). It changes nothing when the folder already exists or cannot be checked. A runner that has updated itself has `bin` and `externals` as links to folders of its own, so the block copies what those two names lead to, and not the links, which would make the new instance run the first one's program:
 
 ```
 n=3
+old=/Users/builder/actions-runner
 new=/Users/builder/actions-runner-$n
-if sudo -u builder -H test -e "$new"; then echo "$new already exists; nothing was changed"; else
-  sudo -u builder -H rsync -a --exclude=_work --exclude=_diag '--exclude=.runner*' '--exclude=.credentials*' --exclude=.service --exclude=svc.sh /Users/builder/actions-runner/ "$new/" &&
+if ! sudo -u builder -H sh -c '[ ! -e "$1" ]' sh "$new"; then echo "$new already exists, or it could not be checked; nothing was changed"; else
+  sudo -u builder -H rsync -a --exclude=_work --exclude=_diag '--exclude=.runner*' '--exclude=.credentials*' --exclude=.service --exclude=svc.sh --exclude=/bin '--exclude=/bin.*' --exclude=/externals '--exclude=/externals.*' "$old/" "$new/" &&
+  sudo -u builder -H rsync -a "$old/bin/" "$new/bin/" &&
+  sudo -u builder -H rsync -a "$old/externals/" "$new/externals/" &&
   gh api -X POST repos/<owner>/<repo>/actions/runners/registration-token --jq .token | sudo -u builder -H sh -c 'IFS= read -r ACTIONS_RUNNER_INPUT_TOKEN && export ACTIONS_RUNNER_INPUT_TOKEN && cd "/Users/builder/actions-runner-$1" && ./config.sh --unattended --url https://github.com/<owner>/<repo> --name "$(hostname -s)-$1" --labels mac-builder' sh "$n"
 fi
 ```
@@ -273,7 +276,7 @@ cd /Users/builder/actions-runner-$n &&
 
 The runner then shows as idle in the repository's Settings, Actions, Runners.
 
-If the registration fails, the first block then says `already exists; nothing was changed`. In that case run only its `gh api ... | sudo ...` line again, with `n` set.
+If the registration fails, the first block then says that the folder already exists. In that case run only its `gh api ... | sudo ...` line again, with `n` set.
 
 If `config.sh` says the runner is already configured, do not run `./config.sh remove` in the copy, because it acts on the configuration copied from the first runner. Instead, delete the copied `.runner*` files from the new folder and run the registration step again (its `gh api ... | sudo ...` line): `sudo -u builder -H rm -f "/Users/builder/actions-runner-${n:?set n}/.runner" "/Users/builder/actions-runner-${n:?set n}/.runner_migrated"`.
 
@@ -304,7 +307,7 @@ Three systemd timers on the VM (units in `install/systemd`) call `mac-test`, whi
 
 | Timer | When | Command | What it does |
 |---|---|---|---|
-| `mac-node-reap` | 5 minutes after boot, then every 10 minutes | `mac-test reap` | Ends UI sessions whose keeper died and removes stale simulator copies |
+| `mac-node-reap` | 5 minutes after boot, then every 10 minutes | `mac-test reap` | Ends UI sessions whose keeper died, stops builds left by a runner that died and removes stale simulator copies |
 | `mac-node-gc-nightly` | every day at 03:00 | `mac-test gc --nightly` | The regular rules plus the wipe of the CI `DerivedData` folders |
 | `mac-node-gc-weekly` | Sundays at 04:00 | `mac-test gc --weekly` | The regular rules plus the package wipe and the crash-log and Xcode-leftover reports |
 

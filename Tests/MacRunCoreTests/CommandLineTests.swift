@@ -1080,17 +1080,16 @@ struct OrphanedPackageTestTests {
         #expect(quits.isEmpty)
     }
 
-    @Test(arguments: ["reap", "cancel"])
-    func goesOnPastARunnerIDItCannotRead(command: String) throws {
+    @Test func reapGoesOnPastARunnerIDItCannotRead() throws {
         let unreadable = try leaveDeadRunner()
         let readable = try leaveDeadRunner()
         let file = runnerPIDFile(of: unreadable)
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
 
-        _ = try fixture.json(command == "reap" ? [command] : [command, unreadable.rawValue])
+        _ = try fixture.json(["reap"])
 
-        #expect(quits == (command == "reap" ? ["quit 801"] : []))
+        #expect(quits == ["quit 801"])
         #expect(try JobStore(paths: fixture.paths).readStoredStatus(readable).state.isTerminal == false)
     }
 

@@ -137,7 +137,7 @@ At the limit, on a cancel and when the runner gets SIGTERM, `mac-run` [stops](#s
 
 Not found, so left running: a process that made a session of its own, lost its parent within a second (before a look), and names no such path; one that something else started for the build, such as an app a run script opened with `open`; and what is left of a script that keeps starting new processes, which can outlast the three rounds of stopping. A compile that ends in time stops nothing.
 
-`cancel` and `reap` stop what a runner that was killed or died left: the processes in its session and what they started. Between the runner's death and that call, the build goes on although the lock is free. They do it once: the id in `runner.pid` can go to another process once the session is empty, so the file is emptied when nothing is left, and a file written before the last boot is ignored. A `runner.pid` that cannot be read is reported and the other jobs are still handled.
+`cancel` and `reap` stop what a runner that was killed or died left: the processes in its session and what they started. Between the runner's death and that call, the build goes on although the lock is free. They do it once: the id in `runner.pid` can go to another process once the session is empty, so the file is emptied when nothing is left, and a file written before the last boot is ignored. A `runner.pid` that cannot be read is reported and the other jobs are still handled. When a process survives the sweep, `cancel` still marks the job, and `reap` then skips it.
 
 #### Stopping processes
 
