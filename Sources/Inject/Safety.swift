@@ -218,6 +218,7 @@ func blockExits() {
     blockSharedSpelling()
     if UIKitApp.isCurrentProcess {
         blockUIKitExits()
+        UIKitApp.givePhoneSizeToNewScenes()
         // UIKit is asked once the app runs, before the first request is read.
         DispatchQueue.main.async { MainActor.assumeIsolated { UIKitApp.checkClipboardIsPrivate() } }
     }

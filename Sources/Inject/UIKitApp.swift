@@ -13,6 +13,70 @@ enum UIKitApp {
     nonisolated static let isCurrentProcess = false
     #endif
 
+    /// The screen of an iPhone 17 Pro, in UIKit's points: the size of every scene of a light copy.
+    private static let phoneSize = CGSize(width: 402, height: 874)
+    private static let sizeWaitSeconds: TimeInterval = 5
+
+    private static var scenes: [NSObject] {
+        guard let application = NSClassFromString("UIApplication") as AnyObject?,
+            let shared = Call.object(application, "sharedApplication"),
+            let scenes = Call.object(shared, "connectedScenes") as? NSSet
+        else { return [] }
+        return scenes.allObjects.compactMap { $0 as? NSObject }
+    }
+
+    /// Holds a scene at the phone's size. Catalyst then resizes the window, a moment later.
+    private static func givePhoneSize(to scene: NSObject) {
+        guard let restrictions = Call.object(scene, "sizeRestrictions") as? NSObject else { return }
+        for key in ["minimumSize", "maximumSize"] {
+            restrictions.setValue(NSValue(size: phoneSize), forKey: key)
+        }
+    }
+
+    /// Gives every scene the phone's size as it connects, one that the app opens later too.
+    static func givePhoneSizeToNewScenes() {
+        NotificationCenter.default.addObserver(
+            forName: NSNotification.Name("UISceneWillConnectNotification"), object: nil, queue: .main
+        ) { notification in
+            MainActor.assumeIsolated {
+                if let scene = notification.object as? NSObject { givePhoneSize(to: scene) }
+            }
+        }
+    }
+
+    /// Waits until every window of the app has the phone's size and its compact width. `done` gets what is wrong when
+    /// that is not reached, and nil at once in a copy that is not a Mac Catalyst app.
+    static func waitForPhoneSize(_ done: @escaping @MainActor (String?) -> Void) {
+        guard isCurrentProcess else { return done(nil) }
+        let end = Date(timeIntervalSinceNow: sizeWaitSeconds)
+        func poll() {
+            scenes.forEach(givePhoneSize)
+            let windows = sceneWindows
+            // Catalyst shows 77 points of its window for 100 of UIKit's, in whole points: a side can be one over.
+            let isPhoneSized = !windows.isEmpty && windows.allSatisfy { window in
+                let size = bounds(of: window).size
+                return abs(size.width - phoneSize.width) <= 1 && abs(size.height - phoneSize.height) <= 1
+            }
+            let isCompact = windows.allSatisfy { window in
+                Call.value("traitCollection", window).flatMap { $0 as? NSObject }
+                    .flatMap { Call.value("horizontalSizeClass", $0) as? Int } == 1
+            }
+            if isPhoneSized, isCompact {
+                say("window \(Int(phoneSize.width))x\(Int(phoneSize.height)) points, compact width")
+                return done(nil)
+            }
+            guard Date() < end else {
+                let reached = windows.map { "\(bounds(of: $0).width)x\(bounds(of: $0).height)" }.joined(separator: ", ")
+                return done(
+                    "The light iPhone copy's window did not get the phone's size, \(Int(phoneSize.width))x"
+                        + "\(Int(phoneSize.height)) points with a compact width: it has "
+                        + "\(reached.isEmpty ? "no window" : reached)\(isCompact ? "" : ", not compact")")
+            }
+            Server.shared.after(0.05, poll)
+        }
+        poll()
+    }
+
     /// The frame of the picture of a canvas with this frame.
     static func pictureFrame(of canvas: Frame) -> Frame {
         isCurrentProcess ? LightCopyLabel.pictureFrame(of: canvas) : canvas
@@ -20,12 +84,7 @@ enum UIKitApp {
 
     /// The windows that the app's scenes list.
     static var sceneWindows: [NSObject] {
-        guard let application = NSClassFromString("UIApplication") as AnyObject?,
-            let shared = Call.object(application, "sharedApplication"),
-            let scenes = Call.object(shared, "connectedScenes") as? NSSet
-        else { return [] }
-        return scenes.allObjects.compactMap { $0 as? NSObject }
-            .flatMap { (Call.object($0, "windows") as? [NSObject]) ?? [] }
+        scenes.flatMap { (Call.object($0, "windows") as? [NSObject]) ?? [] }
     }
 
     /// Those and the windows of presented screens: under Catalyst a sheet is in a window that no scene lists.

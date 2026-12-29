@@ -91,7 +91,7 @@ struct Elements {
             return !frame.isEmpty && !frame.contains(centre)
         }
         // AppKit's hit test does not reach into UIKit's elements.
-        if let uiElement = element.object as? UIKitElement { return !isCutOff && uiElement.isUncovered(at: centre) }
+        if let uiElement = element.object as? UIKitElement { return !isCutOff && uiElement.canBeClicked(at: centre) }
         guard !isCutOff, let hit = window.accessibilityHitTest(centre) as? NSObject else { return false }
         if containers.contains(where: { $0 === hit }) { return true }
         return hit === element.object || Self.ancestors(of: hit).contains { $0 === element.object }

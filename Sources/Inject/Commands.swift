@@ -59,7 +59,7 @@ enum Commands {
             }
             server.after(0.05, tick)
         }
-        func ok() -> DriverResponse { DriverResponse(id: request.id, window: canvasFrame) }
+        func ok() -> DriverResponse { DriverResponse(id: request.id, window: pictureFrame) }
         /// The answer to `hello`.
         func describeStartedCopy() -> DriverResponse {
             let databases = Harness.openDatabases()
@@ -75,9 +75,7 @@ enum Commands {
             guard let png = Picture.png() else {
                 return DriverResponse(id: request.id, error: MacUIError.invalidInput(DriverWire.noWindowMessage))
             }
-            // The picture's own size, which in a Mac Catalyst copy is the canvas and the label below it.
-            var response = DriverResponse(
-                id: request.id, window: canvasFrame.map(UIKitApp.pictureFrame), pngBase64: png.base64EncodedString())
+            var response = DriverResponse(id: request.id, window: pictureFrame, pngBase64: png.base64EncodedString())
             response.cursor = Cursor.shapeName
             return response
         }
@@ -95,8 +93,11 @@ enum Commands {
                     guard shown else {
                         return answer(DriverResponse(id: request.id, exitCode: 70, message: "The app opened no window"))
                     }
-                    Harness.switchOnAccessibility()
-                    server.after(0.3) { waitForOpenDatabase { answerWhenQuiet(describeStartedCopy) } }
+                    UIKitApp.waitForPhoneSize { problem in
+                        if let problem { return answer(DriverResponse(id: request.id, exitCode: 70, message: problem)) }
+                        Harness.switchOnAccessibility()
+                        server.after(0.3) { waitForOpenDatabase { answerWhenQuiet(describeStartedCopy) } }
+                    }
                 }
             case .quit:
                 answer(ok())
@@ -124,7 +125,7 @@ enum Commands {
                 try setSystemAppearance(mode)
                 answerWhenQuiet(ok)
             case .menuList(let path):
-                answer(DriverResponse(id: request.id, window: canvasFrame, menu: try listMenu(path)))
+                answer(DriverResponse(id: request.id, window: pictureFrame, menu: try listMenu(path)))
             case .audit(let types):
                 // A copy that crashes during an audit leaves the first line without the second.
                 say("AUDIT started")
@@ -158,7 +159,7 @@ enum Commands {
                 case .tree(let maxDepth):
                     let elements = Elements.read()
                     var response = DriverResponse(
-                        id: request.id, window: canvasFrame, tree: elements.roots.map { $0.truncated(toDepth: maxDepth) })
+                        id: request.id, window: pictureFrame, tree: elements.roots.map { $0.truncated(toDepth: maxDepth) })
                     response.facts = elements.facts()
                     answer(response)
                 case .press(let query):
@@ -225,9 +226,10 @@ enum Commands {
         return window
     }
 
-    private static var canvasFrame: Frame? {
+    /// The frame of the whole picture: the canvas, and in a Mac Catalyst copy the label below it.
+    private static var pictureFrame: Frame? {
         let canvas = Picture.canvas
-        return canvas.width > 0 ? Elements.topLeftFrame(of: canvas) : nil
+        return canvas.width > 0 ? UIKitApp.pictureFrame(of: Elements.topLeftFrame(of: canvas)) : nil
     }
 
     private static func waitForWindow(_ done: @escaping (Bool) -> Void) {
@@ -309,6 +311,10 @@ enum Commands {
         let point = Elements.pointerTarget(of: element.object, in: frame)
         guard VirtualMouse.topWindow(at: point) === element.window else {
             throw MacUIError.invalidInput("The element with \(query.description) is covered by another window or is off screen")
+        }
+        if let uiElement = element.object as? UIKitElement, !uiElement.canBeClicked(at: point) {
+            throw MacUIError.invalidInput(
+                "The element with \(query.description) is covered by a bar or another view, or is scrolled out of sight")
         }
         return point
     }

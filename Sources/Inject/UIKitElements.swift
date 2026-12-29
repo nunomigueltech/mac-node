@@ -66,16 +66,39 @@ final class UIKitElement: NSObject {
             && button.accessibilityFrame.insetBy(dx: -1, dy: -1).contains(accessibilityFrame)
     }
 
+    /// The elements of the scroll views around this one, the innermost first.
+    private var scrollAreas: [UIKitElement] {
+        sequence(first: self, next: { $0.accessibilityParent as? UIKitElement }).dropFirst()
+            .filter { $0.accessibilityRole == "AXScrollArea" }
+    }
+
+    /// The part of a scroll view, on the screen, that its adjusted content inset leaves clear of the bars over it.
+    private var clearArea: NSRect {
+        let selector = NSSelectorFromString("adjustedContentInset")
+        let frame = accessibilityFrame, width = UIKitApp.bounds(of: object).width
+        guard object.responds(to: selector), width > 0 else { return frame }
+        typealias Inset = @convention(c) (AnyObject, Selector) -> NSEdgeInsets
+        let inset = unsafeBitCast(object.method(for: selector), to: Inset.self)(object, selector)
+        let scale = frame.width / width
+        return NSRect(
+            x: frame.minX + inset.left * scale, y: frame.minY + inset.bottom * scale,
+            width: frame.width - (inset.left + inset.right) * scale,
+            height: frame.height - (inset.top + inset.bottom) * scale)
+    }
+
+    /// Whether a click at `point`, a point of the screen, gets to the element: no bar of a scroll view and no other
+    /// view lies over it there.
+    func canBeClicked(at point: NSPoint) -> Bool {
+        scrollAreas.allSatisfy { $0.clearArea.contains(point) } && isUncovered(at: point)
+    }
+
     /// Scrolls the scroll views around the element until it shows, as XCUITest does before a click.
     func reveal() {
         let selector = NSSelectorFromString("scrollRectToVisible:animated:")
         typealias Reveal = @convention(c) (AnyObject, Selector, CGRect, Bool) -> Void
-        var parent = accessibilityParent
-        while let container = parent as? UIKitElement {
-            parent = container.accessibilityParent
-            let centre = NSPoint(x: accessibilityFrame.midX, y: accessibilityFrame.midY)
-            guard container.accessibilityRole == "AXScrollArea", container.object.responds(to: selector),
-                !container.accessibilityFrame.contains(centre)
+        for container in scrollAreas {
+            // All of it: a click at the very edge of the window does not get to a view.
+            guard container.object.responds(to: selector), !container.clearArea.contains(accessibilityFrame)
             else { continue }
             let bounds = UIKitApp.bounds(of: container.object)
             let scale = container.accessibilityFrame.width / max(bounds.width, 1)
@@ -93,7 +116,7 @@ final class UIKitElement: NSObject {
 
     /// Whether no other view lies over the element at `point`, a point of the screen. UIKit's hit test tells; it does
     /// not tell apart what SwiftUI draws in one view.
-    func isUncovered(at point: NSPoint) -> Bool {
+    private func isUncovered(at point: NSPoint) -> Bool {
         let selector = NSSelectorFromString("hitTest:withEvent:")
         typealias HitTest = @convention(c) (AnyObject, Selector, CGPoint, AnyObject?) -> Unmanaged<AnyObject>?
         let bounds = UIKitApp.bounds(of: uiWindow)
