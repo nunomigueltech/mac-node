@@ -307,6 +307,9 @@ private struct Harness {
     let events = EventLog()
     let desktop: FakeDesktop
 
+    /// The session the runner leads, for the fake desktop.
+    static let runnerSessionID: Int32 = 700
+
     var locks: LockTable { LockTable(paths: paths) }
 
     /// With `isDeviceSetInsideAllowedRoot` false the pool's device set lives next to its allowed root, not in it.
@@ -315,6 +318,7 @@ private struct Harness {
         isDeviceSetInsideAllowedRoot: Bool = true,
         freeBytes: Int = 100 * 1_000_000_000,
         desktopApps: [DesktopApp] = [],
+        compileTimeLimit: TimeInterval = compileTimeLimitSeconds,
         appendBehavior: @escaping @Sendable (_ arguments: [String], _ harness: HarnessPaths) -> Int32 = { _, _ in 0 },
         now: @escaping @Sendable () -> Date = { Date() }
     ) throws {
@@ -342,7 +346,8 @@ private struct Harness {
         runner = JobRunner(
             paths: paths, tools: tools, now: now, lockPollInterval: 0.02,
             simulatorPoolConfiguration: poolConfiguration, desktop: desktop.preparation,
-            readFreeBytes: { _ in freeBytes }, memoryCheckInterval: 0.01)
+            readFreeBytes: { _ in freeBytes }, processCheckInterval: 0.01,
+            compileTimeLimit: compileTimeLimit, sessionID: Self.runnerSessionID)
 
         try FileManager.default.createDirectory(
             at: layout.sourceDirectory.appending(path: "Fixture.xcodeproj"), withIntermediateDirectories: true)
@@ -565,6 +570,46 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         #expect(status.state == .cancelled)
         #expect(status.outcome == .cancelled)
         #expect(harness.tools.calls.isEmpty)
+    }
+
+    enum CompileEnding { case atTheLimit, cancelled }
+
+    @Test(arguments: [CompileEnding.atTheLimit, .cancelled])
+    func aHungCompileIsStoppedBeforeTheBuildLockIsReleased(ending: CompileEnding) throws {
+        let cancel = DeferredAction()
+        let stopped = Observations()
+        let fake = DeferredAction()
+        let harness = try Harness(compileTimeLimit: ending == .atTheLimit ? 0.05 : 60) { arguments, _ in
+            if arguments.first == "build" {
+                cancel.run()
+                fake.run()
+            }
+            return 0
+        }
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let child = RunningProcess(name: "sleep", pid: 801, executablePath: "/bin/sleep", startedAt: 1)
+        let other = RunningProcess(name: "sleep", pid: 901, executablePath: "/bin/sleep", startedAt: 1)
+        harness.desktop.setProcesses([child, other])
+        harness.desktop.setSessionIDs([801: Harness.runnerSessionID, 901: 750])
+        harness.desktop.setQuitObserver { [locks = harness.locks] _ in
+            let isBuildHeld = LockAcquisition.currentHolder(of: locks.lock(for: .build)) != nil
+            stopped.note(isBuildHeld ? "under the build lock" : "without the build lock")
+        }
+        // The compile hangs until its child is asked to quit.
+        fake.action = { [events = harness.events] in
+            let deadline = Date().addingTimeInterval(2)
+            while Date() < deadline && !events.events.contains("quit 801") { Thread.sleep(forTimeInterval: 0.01) }
+        }
+        let id = try harness.submit()
+        if ending == .cancelled { cancel.action = { [store = harness.store] in try? store.requestCancel(id) } }
+
+        let exitCode = harness.runner.run(id)
+
+        #expect(exitCode == (ending == .atTheLimit ? 2 : 5))
+        #expect(try harness.status(of: id).message == (ending == .atTheLimit ? "The build was stopped after 0 minutes" : "Cancelled"))
+        #expect(harness.events.events.filter { $0.hasPrefix("quit") } == ["quit 801"])
+        #expect(stopped.facts == ["under the build lock"])
+        #expect(LockAcquisition.currentHolder(of: harness.locks.lock(for: .build)) == nil)
     }
 
     @Test func subdirectoryEscapingTheSourceTreeFailsTheJob() throws {

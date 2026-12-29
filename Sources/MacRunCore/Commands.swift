@@ -1,4 +1,5 @@
 import Foundation
+import LiveCopyCore
 
 /// How the subcommands start and signal a job's runner process. Tests replace it so no process is spawned.
 struct JobLaunching: Sendable {
@@ -301,8 +302,9 @@ struct MacRun {
             }
             return false
         }
-        // A runner that was killed, now or before, stopped none of its SwiftPM tests.
+        // A runner that was killed, now or before, stopped none of its processes.
         if !jobStore.isRunnerAlive(id) {
+            try stopProcessesOfDeadRunner(id)
             let request = try jobStore.readRequest(id)
             if request.kind == .package || request.kind == .hiddenUI,
                 let workspaceID = WorkspaceID(validating: request.workspaceID)
@@ -438,11 +440,29 @@ struct MacRun {
 
     private func reap() throws -> ReapOutput {
         let endedSessions = try makeDeadSessionSweeper().sweepAll()
+        for jobID in try jobStore.listJobIDs() where isUnfinished(jobID) && !jobStore.isRunnerAlive(jobID) {
+            try stopProcessesOfDeadRunner(jobID)
+        }
         // Before `simctl`, which can hang while an orphan fills the memory.
         stopOrphanedScratchTests()
         let removedSimulatorCopies = try simulatorPool.removeStaleCopies()
         return ReapOutput(
             endedSessions: endedSessions.map(\.rawValue), removedSimulatorCopies: removedSimulatorCopies)
+    }
+
+    private func isUnfinished(_ id: JobID) -> Bool {
+        // A job being created has its directory before its files.
+        (try? jobStore.readStoredStatus(id))?.state.isTerminal == false
+    }
+
+    /// Stops what is left in the session that a runner led, such as a build. While one of those processes lives, no
+    /// other process gets the runner's id, so a live process with that id means the id is no longer the runner's.
+    private func stopProcessesOfDeadRunner(_ id: JobID) throws {
+        guard let runnerPID = try DetachedProcess.readProcessID(from: jobStore.files(for: id).runnerPID),
+            !desktop.readProcesses().contains(where: { $0.pid == runnerPID })
+        else { return }
+        var processes = JobProcesses(desktop: desktop, sessionID: runnerPID, directories: [])
+        processes.stop(origin: "left by job \(id)") { reportOnStandardError("mac-run: \($0)") }
     }
 
     // MARK: helpers

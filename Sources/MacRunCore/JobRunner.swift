@@ -67,6 +67,9 @@ struct SystemTools: ToolRunning {
     }
 }
 
+/// The most one compile under the build lock may take. The slowest good build measured took 100 s.
+let compileTimeLimitSeconds: TimeInterval = 300
+
 /// Runs one queued job: takes its locks in a fixed order, runs the Xcode tools and records the outcome
 /// in the job's files, which are all that clients read.
 public struct JobRunner: Sendable {
@@ -79,12 +82,16 @@ public struct JobRunner: Sendable {
     let simulatorPoolConfiguration: SimulatorPoolConfiguration
     let readFreeBytes: @Sendable (URL) throws -> Int
     let desktop: DesktopPreparation
-    let memoryCheckInterval: TimeInterval
+    let processCheckInterval: TimeInterval
+    let compileTimeLimit: TimeInterval
+    /// The session this runner leads, which every process of its job is in; nil when it leads none.
+    let sessionID: Int32?
 
     public init(paths: MacTestPaths) {
         self.init(
             paths: paths, tools: SystemTools(), now: { Date() }, lockPollInterval: 1,
-            simulatorPoolConfiguration: .production, desktop: .live)
+            simulatorPoolConfiguration: .production, desktop: .live,
+            sessionID: getsid(0) == getpid() ? getpid() : nil)
     }
 
     init(
@@ -95,7 +102,9 @@ public struct JobRunner: Sendable {
         simulatorPoolConfiguration: SimulatorPoolConfiguration,
         desktop: DesktopPreparation,
         readFreeBytes: @escaping @Sendable (URL) throws -> Int = GarbageCollector.readFreeDiskBytes(of:),
-        memoryCheckInterval: TimeInterval = 1
+        processCheckInterval: TimeInterval = 1,
+        compileTimeLimit: TimeInterval = compileTimeLimitSeconds,
+        sessionID: Int32? = nil
     ) {
         self.paths = paths
         self.tools = tools
@@ -104,7 +113,9 @@ public struct JobRunner: Sendable {
         self.simulatorPoolConfiguration = simulatorPoolConfiguration
         self.readFreeBytes = readFreeBytes
         self.desktop = desktop
-        self.memoryCheckInterval = memoryCheckInterval
+        self.processCheckInterval = processCheckInterval
+        self.compileTimeLimit = compileTimeLimit
+        self.sessionID = sessionID
     }
 
     /// Never throws. Returns the job's exit code, or 70 without touching the job's status
@@ -287,7 +298,9 @@ final class JobExecution {
     let simulatorPoolConfiguration: SimulatorPoolConfiguration
     let readFreeBytes: @Sendable (URL) throws -> Int
     let desktop: DesktopPreparation
-    let memoryCheckInterval: TimeInterval
+    let processCheckInterval: TimeInterval
+    let compileTimeLimit: TimeInterval
+    let sessionID: Int32?
 
     private var lastWaitingMessage: String?
     private var lastWaitingLogDate: Date?
@@ -305,7 +318,9 @@ final class JobExecution {
         self.simulatorPoolConfiguration = runner.simulatorPoolConfiguration
         self.readFreeBytes = runner.readFreeBytes
         self.desktop = runner.desktop
-        self.memoryCheckInterval = runner.memoryCheckInterval
+        self.processCheckInterval = runner.processCheckInterval
+        self.compileTimeLimit = runner.compileTimeLimit
+        self.sessionID = runner.sessionID
         self.store = JobStore(paths: runner.paths)
         self.workspaces = WorkspaceStore(paths: runner.paths)
         self.locks = LockTable(paths: runner.paths)
@@ -472,15 +487,26 @@ final class JobExecution {
 
     // MARK: - Running tools
 
+    /// Runs a compile, under the build lock. At the time limit, on a cancel or on SIGTERM every process of the job
+    /// is stopped before this returns, so none outlives the lock.
+    func runCompile(_ executablePath: String, _ arguments: [String], in directory: URL) throws -> Int32 {
+        let compileGuard = CompileGuard(
+            processes: JobProcesses(desktop: desktop, sessionID: sessionID, directories: [layout.derivedDataDirectory]),
+            timeLimit: compileTimeLimit, interval: processCheckInterval,
+            isStopRequested: { [store, id, termination] in store.isCancelRequested(id) || termination.wasRequested })
+        return try runLogged(executablePath, arguments, in: directory, compileGuard: compileGuard)
+    }
+
     /// Appends the tool's output to the job log, or to `outputFile`, and returns its exit status. A cancel wins
-    /// over the memory limit of `memoryGuard`, which wins over the time limit.
+    /// over the memory limit of `memoryGuard` and the time limit of `compileGuard`, which win over `timeoutSeconds`.
     func runLogged(
         _ executablePath: String, _ arguments: [String], in directory: URL?, timeoutSeconds: TimeInterval? = nil,
-        memoryGuard: TestMemoryGuard? = nil, outputFile: URL? = nil
+        memoryGuard: TestMemoryGuard? = nil, compileGuard: CompileGuard? = nil, outputFile: URL? = nil
     ) throws -> Int32 {
         let toolName = URL(filePath: executablePath).lastPathComponent
         log("Running \(toolName) \(arguments.first ?? "")")
         memoryGuard?.start()
+        compileGuard?.start()
         let exitStatus = Result {
             try tools.runAppendingOutput(
                 executablePath,
@@ -492,17 +518,24 @@ final class JobExecution {
                 onLaunch: { [termination] in
                     termination.childDidLaunch(processID: $0)
                     memoryGuard?.toolDidLaunch(processID: $0)
+                    compileGuard?.toolDidLaunch(processID: $0)
                 }
             )
         }
         let breach = memoryGuard?.stop()
+        let compileStop = compileGuard?.stop()
         termination.childDidExit()
         breach?.stopLines.forEach(log)
+        compileStop?.stopLines.forEach(log)
         try throwIfInterrupted()
         if let breach {
             let wholeLog = attempt("read the job log") { try store.readLog(id, fromOffset: 0, maxBytes: Int.max).text }
             throw JobVerdict(
                 outcome: .testsFailed, message: breach.message(runningTest: wholeLog.flatMap(TestMemoryGuard.runningTest)))
+        }
+        if compileStop?.isOverTimeLimit == true {
+            let minutes = Int(compileTimeLimit / 60)
+            throw JobVerdict(outcome: .buildFailed, message: "The build was stopped after \(minutes) minutes")
         }
         return try exitStatus.get()
     }

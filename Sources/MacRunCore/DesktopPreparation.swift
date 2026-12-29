@@ -71,6 +71,8 @@ struct DesktopPreparation: Sendable {
     var readFootprintBytes: @Sendable (Int32) -> UInt64?
     /// nil when the process is gone.
     var readParentPID: @Sendable (Int32) -> Int32?
+    /// The session of the process, which it keeps when its parent ends; nil when the process is gone.
+    var readSessionID: @Sendable (Int32) -> Int32?
 
     /// Fails when a system dialog or the out-of-memory window is on screen: it swallows clicks meant for the
     /// app, and mac-node must not answer it. Never clicks or dismisses anything.
@@ -110,7 +112,7 @@ struct DesktopPreparation: Sendable {
     /// `quitGraceSeconds`, then forces the rest. Never fails.
     func stopProcesses(inside directory: URL, keeping keptDirectories: [URL] = [], log: (String) -> Void) {
         let resolved = { (url: URL) in url.resolvingSymlinksInPath().path(percentEncoded: false) }
-        quitThenForce(from: directory, log: log) {
+        quitThenForce(origin: "still running from \(directory.lastPathComponent)", log: log) {
             let kept = keptDirectories.flatMap { Self.chooseProcessesToStop(from: readProcesses(), insideDirectory: resolved($0)) }
             return Self.chooseProcessesToStop(from: readProcesses(), insideDirectory: resolved(directory))
                 .filter { process in !kept.contains { $0.pid == process.pid } }
@@ -121,7 +123,7 @@ struct DesktopPreparation: Sendable {
     /// runs from Xcode and loads a bundle there. Signals those processes only, not their children. Never fails.
     func stopProcesses(launchedWith directory: URL, log: (String) -> Void) {
         let directoryPrefix = Self.directoryPrefix(directory)
-        quitThenForce(from: directory, log: log) {
+        quitThenForce(origin: "still running from \(directory.lastPathComponent)", log: log) {
             readProcesses().filter { process in
                 readLaunchArguments(process.pid).contains { $0.contains(directoryPrefix) }
             }
@@ -130,14 +132,14 @@ struct DesktopPreparation: Sendable {
 
     /// Asks each process `findProcesses` returns to quit, waits up to `quitGraceSeconds`, then kills those it
     /// still returns, so that a process that has since taken the id of one of them is left alone.
-    private func quitThenForce(from directory: URL, log: (String) -> Void, findProcesses: () -> [RunningProcess]) {
+    func quitThenForce(origin: String, log: (String) -> Void, findProcesses: () -> [RunningProcess]) {
         let leftRunning = findProcesses()
         guard !leftRunning.isEmpty else { return }
         leftRunning.forEach { requestQuit($0.pid) }
         waitWhile(Self.quitGraceSeconds) { leftRunning.contains { isProcessRunning($0.pid) } }
         let survivors = Set(forceStop(leftRunning, findProcesses: findProcesses))
         for process in leftRunning {
-            log("\(Self.describeStop(of: process, survivors: survivors)), still running from \(directory.lastPathComponent)")
+            log("\(Self.describeStop(of: process, survivors: survivors)), \(origin)")
         }
     }
 
@@ -148,11 +150,15 @@ struct DesktopPreparation: Sendable {
 
     /// Those of `processes` that `ancestorPID` started, directly or through others.
     func findDescendants(of ancestorPID: Int32, among processes: [RunningProcess]) -> [RunningProcess] {
+        findDescendants(ofAny: [ancestorPID], among: processes)
+    }
+
+    func findDescendants(ofAny ancestorPIDs: Set<Int32>, among processes: [RunningProcess]) -> [RunningProcess] {
         processes.filter { process in
             var visitedPIDs: Set<Int32> = []
             var parentPID = readParentPID(process.pid)
             while let pid = parentPID, pid > 1, visitedPIDs.insert(pid).inserted {
-                if pid == ancestorPID { return true }
+                if ancestorPIDs.contains(pid) { return true }
                 parentPID = readParentPID(pid)
             }
             return false
@@ -305,7 +311,11 @@ extension DesktopPreparation {
         forceQuit: { kill($0, SIGKILL) },
         isProcessRunning: { kill($0, 0) == 0 || errno != ESRCH },
         readFootprintBytes: readPhysicalFootprint,
-        readParentPID: { readBSDInfo(of: $0).map { Int32(bitPattern: $0.pbi_ppid) } })
+        readParentPID: { readBSDInfo(of: $0).map { Int32(bitPattern: $0.pbi_ppid) } },
+        readSessionID: { pid in
+            let sessionID = getsid(pid)
+            return sessionID > 0 ? sessionID : nil
+        })
 
     private static func readPhysicalFootprint(of pid: Int32) -> UInt64? {
         var usage = rusage_info_v4()

@@ -50,6 +50,15 @@ public enum XcodebuildInvocation {
         }
     }
 
+    /// The Mac and its simulators are arm64, so a simulator build needs no x86_64 half. It is set for the build
+    /// only, never in the project.
+    static func architectureOverrides(for platform: Platform) -> [String] {
+        switch platform {
+        case .macos: []
+        case .iosSimulator: ["ARCHS=arm64"]
+        }
+    }
+
     public static func destination(for platform: Platform, simulatorUDID: String?) -> String {
         switch platform {
         case .macos:
@@ -154,6 +163,6 @@ public enum XcodebuildInvocation {
             "-resultBundlePath", resultBundle.path(percentEncoded: false),
             "-skipPackagePluginValidation",
             "-skipMacroValidation",
-        ] + signingOverrides(for: context.platform)
+        ] + signingOverrides(for: context.platform) + architectureOverrides(for: context.platform)
     }
 }

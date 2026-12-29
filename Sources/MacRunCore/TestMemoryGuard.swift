@@ -171,7 +171,7 @@ extension JobExecution {
     ) -> TestMemoryGuard {
         TestMemoryGuard(
             desktop: desktop, directories: directories, simulatorUDID: simulatorUDID,
-            isWatchingTestDaemon: isWatchingTestDaemon, interval: memoryCheckInterval)
+            isWatchingTestDaemon: isWatchingTestDaemon, interval: processCheckInterval)
     }
 
     /// testmanagerd lives on from one job to the next, so one that is over the limit before this job's tests start
