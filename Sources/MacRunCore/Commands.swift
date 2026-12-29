@@ -291,7 +291,11 @@ struct MacRun {
             let isRunnerAlive = jobStore.isRunnerAlive(id)
             status = try jobStore.readStoredStatus(id)
             if !isRunnerAlive {
-                if !status.state.isTerminal { status = try markCancelledWithoutRunner(id) }
+                if !status.state.isTerminal {
+                    // Before the job is marked: `reap` skips a job that has ended.
+                    stopProcessesOfDeadRunner(id)
+                    status = try markCancelledWithoutRunner(id)
+                }
                 return true
             }
             if status.state.isTerminal { return true }
@@ -301,8 +305,9 @@ struct MacRun {
             }
             return false
         }
-        // A runner that was killed, now or before, stopped none of its SwiftPM tests.
+        // A runner that was killed, now or before, stopped none of its processes.
         if !jobStore.isRunnerAlive(id) {
+            stopProcessesOfDeadRunner(id)
             let request = try jobStore.readRequest(id)
             if request.kind == .package || request.kind == .hiddenUI,
                 let workspaceID = WorkspaceID(validating: request.workspaceID)
@@ -438,6 +443,7 @@ struct MacRun {
 
     private func reap() throws -> ReapOutput {
         let endedSessions = try makeDeadSessionSweeper().sweepAll()
+        try stopProcessesOfDeadRunners()
         // Before `simctl`, which can hang while an orphan fills the memory.
         stopOrphanedScratchTests()
         let removedSimulatorCopies = try simulatorPool.removeStaleCopies()

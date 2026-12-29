@@ -119,7 +119,7 @@ extension JobExecution {
     }
 
     private func buildOrThrowFailure(_ arguments: [String], _ project: XcodeProject, _ resultBundle: URL) throws {
-        let exitStatus = try runLogged(XcodebuildInvocation.xcodebuildPath, arguments, in: project.directory)
+        let exitStatus = try runCompile(XcodebuildInvocation.xcodebuildPath, arguments, in: project.directory)
         guard exitStatus != 0 else { return }
         throw makeBuildFailure(resultBundle: resultBundle)
     }

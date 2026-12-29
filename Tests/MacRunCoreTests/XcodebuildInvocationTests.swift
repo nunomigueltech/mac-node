@@ -39,7 +39,7 @@ import Testing
         let arguments = XcodebuildInvocation.build(makeContext(platform: .iosSimulator), resultBundle: resultBundle)
 
         #expect(arguments == expectedBuild(
-            action: "build", destination: "generic/platform=iOS Simulator", signing: ["CODE_SIGNING_ALLOWED=NO"]))
+            action: "build", destination: "generic/platform=iOS Simulator", signing: ["CODE_SIGNING_ALLOWED=NO"]) + ["ARCHS=arm64"])
     }
 
     @Test func buildsForTestingOnMacOS() {
@@ -56,7 +56,7 @@ import Testing
 
         #expect(arguments == expectedBuild(
             action: "build-for-testing", destination: "generic/platform=iOS Simulator",
-            signing: ["CODE_SIGNING_ALLOWED=NO"]))
+            signing: ["CODE_SIGNING_ALLOWED=NO"]) + ["ARCHS=arm64"])
     }
 
     @Test func destinationUsesSimulatorUDIDWhenGiven() {

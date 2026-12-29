@@ -35,7 +35,7 @@ extension JobExecution {
             let arguments = XcodebuildInvocation.swiftBuildTests(
                 packageDirectory: packageDirectory, scratchDirectory: scratchDirectory,
                 cacheDirectory: paths.swiftPMCacheDirectory)
-            guard try runLogged(XcodebuildInvocation.xcrunPath, arguments, in: packageDirectory) == 0 else {
+            guard try runCompile(XcodebuildInvocation.xcrunPath, arguments, in: packageDirectory) == 0 else {
                 throw JobVerdict(outcome: .buildFailed, message: "The package did not build")
             }
         }

@@ -248,25 +248,56 @@ Before it copies the checkout, the reusable workflow cancels any job of its work
 
 The caller's `on.paths` lists cannot use expressions: set the literal `apple/**` in both lists to the folder that `project-subdir` names.
 
-To add instance 2, the owner runs these on the Mac, as the admin user (`rhif`), with `<owner>/<repo>` the client repository (never mac-node). `gh` must be installed there and logged in with access to the repository's runners. The registration token goes from `gh` through a pipe into the environment of `config.sh` (`ACTIONS_RUNNER_INPUT_TOKEN`), so nobody copies it and it appears in no command line.
+**To add an instance**, the owner runs these on the Mac. `n` is the number of the new instance (the second one is 2), and `<owner>/<repo>` is the client repository (never mac-node). Set `n` in each shell, because the blocks run in different ones. `gh` must be installed on the Mac and logged in with access to the repository's runners. The token goes from `gh` through a pipe into the environment of `config.sh` (`ACTIONS_RUNNER_INPUT_TOKEN`), so nobody copies it and it appears in no command line.
+
+As the admin user (`rhif`). It changes nothing when the folder already exists or cannot be checked. A runner that has updated itself has `bin` and `externals` as links to folders of its own, so the block copies what those two names lead to, and not the links, which would make the new instance run the first one's program:
 
 ```
-sudo -u builder -H rsync -a --exclude=_work --exclude=_diag '--exclude=.runner*' '--exclude=.credentials*' --exclude=.service /Users/builder/actions-runner/ /Users/builder/actions-runner-2/
-gh api -X POST repos/<owner>/<repo>/actions/runners/registration-token --jq .token | sudo -u builder -H sh -c 'IFS= read -r ACTIONS_RUNNER_INPUT_TOKEN && export ACTIONS_RUNNER_INPUT_TOKEN && cd /Users/builder/actions-runner-2 && ./config.sh --unattended --url https://github.com/<owner>/<repo> --name "$(hostname -s)-2" --labels mac-builder'
+n=3
+old=/Users/builder/actions-runner
+new=/Users/builder/actions-runner-$n
+if ! sudo -u builder -H sh -c '[ ! -e "$1" ]' sh "$new"; then echo "$new already exists, or it could not be checked; nothing was changed"; else
+  sudo -u builder -H rsync -a --exclude=_work --exclude=_diag '--exclude=.runner*' '--exclude=.credentials*' --exclude=.service --exclude=svc.sh --exclude=/bin '--exclude=/bin.*' --exclude=/externals '--exclude=/externals.*' "$old/" "$new/" &&
+  sudo -u builder -H rsync -a "$old/bin/" "$new/bin/" &&
+  sudo -u builder -H rsync -a "$old/externals/" "$new/externals/" &&
+  gh api -X POST repos/<owner>/<repo>/actions/runners/registration-token --jq .token | sudo -u builder -H sh -c 'IFS= read -r ACTIONS_RUNNER_INPUT_TOKEN && export ACTIONS_RUNNER_INPUT_TOKEN && cd "/Users/builder/actions-runner-$1" && ./config.sh --unattended --url https://github.com/<owner>/<repo> --name "$(hostname -s)-$1" --labels mac-builder' sh "$n"
+fi
 ```
 
 Then, in builder's Terminal over Screen Sharing (launchd's GUI domain needs builder's own session):
 
 ```
-cd /Users/builder/actions-runner-2
-./svc.sh install
-./svc.sh start
-./svc.sh status
+n=3
+cd /Users/builder/actions-runner-$n &&
+  ./svc.sh install &&
+  ./svc.sh start &&
+  ./svc.sh status
 ```
 
 The runner then shows as idle in the repository's Settings, Actions, Runners.
 
-If `config.sh` says the runner is already configured, do not run `./config.sh remove` in the copy, because it acts on the configuration copied from the first runner. Instead, delete the copied `.runner*` files from the new folder and run the registration step again: `sudo -u builder -H rm -f /Users/builder/actions-runner-2/.runner /Users/builder/actions-runner-2/.runner_migrated`.
+If the registration fails, the first block then says that the folder already exists. In that case run only its `gh api ... | sudo ...` line again, with `n` set.
+
+If `config.sh` says the runner is already configured, do not run `./config.sh remove` in the copy, because it acts on the configuration copied from the first runner. Instead, delete the copied `.runner*` files from the new folder and run the registration step again (its `gh api ... | sudo ...` line): `sudo -u builder -H rm -f "/Users/builder/actions-runner-${n:?set n}/.runner" "/Users/builder/actions-runner-${n:?set n}/.runner_migrated"`.
+
+**To take an instance away**, wait until it shows as idle in Settings, Actions, Runners. First, in builder's Terminal over Screen Sharing, remove its service (this stops it first; `config.sh remove` fails with `Uninstall service first` while the service is installed):
+
+```
+n=3
+cd /Users/builder/actions-runner-$n && ./svc.sh uninstall
+```
+
+Then, as the admin user. It unregisters the runner and, only when that worked, deletes its folder:
+
+```
+n=3
+gh api -X POST repos/<owner>/<repo>/actions/runners/remove-token --jq .token | sudo -u builder -H sh -c 'IFS= read -r ACTIONS_RUNNER_INPUT_TOKEN && export ACTIONS_RUNNER_INPUT_TOKEN && cd "/Users/builder/actions-runner-$1" && ./config.sh remove' sh "$n" &&
+  sudo -u builder -H rm -rf "/Users/builder/actions-runner-${n:?set n}"
+```
+
+Its CI workspace on `/Volumes/Build` goes by itself with the 7-day rule of `gc`.
+
+All instances share one build at a time, two simulator slots, two package slots, the one desktop and the 20 GB stage limit, so a further instance shortens the queue but makes tests slower. Each instance takes about 600 MB on the internal disk.
 
 The reusable workflow single-quotes every argument, because dispatch splits the command line again and refuses unquoted shell metacharacters.
 
@@ -276,7 +307,7 @@ Three systemd timers on the VM (units in `install/systemd`) call `mac-test`, whi
 
 | Timer | When | Command | What it does |
 |---|---|---|---|
-| `mac-node-reap` | 5 minutes after boot, then every 10 minutes | `mac-test reap` | Ends UI sessions whose keeper died and removes stale simulator copies |
+| `mac-node-reap` | 5 minutes after boot, then every 10 minutes | `mac-test reap` | Ends UI sessions whose keeper died, stops builds left by a runner that died and removes stale simulator copies |
 | `mac-node-gc-nightly` | every day at 03:00 | `mac-test gc --nightly` | The regular rules plus the wipe of the CI `DerivedData` folders |
 | `mac-node-gc-weekly` | Sundays at 04:00 | `mac-test gc --weekly` | The regular rules plus the package wipe and the crash-log and Xcode-leftover reports |
 

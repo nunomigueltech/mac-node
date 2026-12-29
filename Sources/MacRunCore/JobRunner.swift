@@ -79,12 +79,15 @@ public struct JobRunner: Sendable {
     let simulatorPoolConfiguration: SimulatorPoolConfiguration
     let readFreeBytes: @Sendable (URL) throws -> Int
     let desktop: DesktopPreparation
-    let memoryCheckInterval: TimeInterval
+    let processCheckInterval: TimeInterval
+    /// The session this runner leads, which every process of its job is in; nil when it leads none.
+    let sessionID: Int32?
 
     public init(paths: MacTestPaths) {
         self.init(
             paths: paths, tools: SystemTools(), now: { Date() }, lockPollInterval: 1,
-            simulatorPoolConfiguration: .production, desktop: .live)
+            simulatorPoolConfiguration: .production, desktop: .live,
+            sessionID: getsid(0) == getpid() ? getpid() : nil)
     }
 
     init(
@@ -95,7 +98,8 @@ public struct JobRunner: Sendable {
         simulatorPoolConfiguration: SimulatorPoolConfiguration,
         desktop: DesktopPreparation,
         readFreeBytes: @escaping @Sendable (URL) throws -> Int = GarbageCollector.readFreeDiskBytes(of:),
-        memoryCheckInterval: TimeInterval = 1
+        processCheckInterval: TimeInterval = 1,
+        sessionID: Int32? = nil
     ) {
         self.paths = paths
         self.tools = tools
@@ -104,7 +108,8 @@ public struct JobRunner: Sendable {
         self.simulatorPoolConfiguration = simulatorPoolConfiguration
         self.readFreeBytes = readFreeBytes
         self.desktop = desktop
-        self.memoryCheckInterval = memoryCheckInterval
+        self.processCheckInterval = processCheckInterval
+        self.sessionID = sessionID
     }
 
     /// Never throws. Returns the job's exit code, or 70 without touching the job's status
@@ -287,7 +292,8 @@ final class JobExecution {
     let simulatorPoolConfiguration: SimulatorPoolConfiguration
     let readFreeBytes: @Sendable (URL) throws -> Int
     let desktop: DesktopPreparation
-    let memoryCheckInterval: TimeInterval
+    let processCheckInterval: TimeInterval
+    let sessionID: Int32?
 
     private var lastWaitingMessage: String?
     private var lastWaitingLogDate: Date?
@@ -305,7 +311,8 @@ final class JobExecution {
         self.simulatorPoolConfiguration = runner.simulatorPoolConfiguration
         self.readFreeBytes = runner.readFreeBytes
         self.desktop = runner.desktop
-        self.memoryCheckInterval = runner.memoryCheckInterval
+        self.processCheckInterval = runner.processCheckInterval
+        self.sessionID = runner.sessionID
         self.store = JobStore(paths: runner.paths)
         self.workspaces = WorkspaceStore(paths: runner.paths)
         self.locks = LockTable(paths: runner.paths)
@@ -473,10 +480,10 @@ final class JobExecution {
     // MARK: - Running tools
 
     /// Appends the tool's output to the job log, or to `outputFile`, and returns its exit status. A cancel wins
-    /// over the memory limit of `memoryGuard`, which wins over the time limit.
+    /// over the memory limit of `memoryGuard`, which wins over the time limit. `compileGuard` learns the tool's id.
     func runLogged(
         _ executablePath: String, _ arguments: [String], in directory: URL?, timeoutSeconds: TimeInterval? = nil,
-        memoryGuard: TestMemoryGuard? = nil, outputFile: URL? = nil
+        memoryGuard: TestMemoryGuard? = nil, compileGuard: CompileGuard? = nil, outputFile: URL? = nil
     ) throws -> Int32 {
         let toolName = URL(filePath: executablePath).lastPathComponent
         log("Running \(toolName) \(arguments.first ?? "")")
@@ -492,11 +499,13 @@ final class JobExecution {
                 onLaunch: { [termination] in
                     termination.childDidLaunch(processID: $0)
                     memoryGuard?.toolDidLaunch(processID: $0)
+                    compileGuard?.toolDidLaunch(processID: $0)
                 }
             )
         }
-        let breach = memoryGuard?.stop()
+        // Before anything that takes time, so that a SIGTERM meanwhile is not sent to the id of a tool that has ended.
         termination.childDidExit()
+        let breach = memoryGuard?.stop()
         breach?.stopLines.forEach(log)
         try throwIfInterrupted()
         if let breach {

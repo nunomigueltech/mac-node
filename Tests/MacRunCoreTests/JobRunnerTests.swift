@@ -38,6 +38,7 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
     private var enumerationAction: (() -> Void)?
     private var numberOfTestRunThatThrows: Int?
     private var isPackageTestRunTimingOut = false
+    private var isCompileTimingOut = false
 
     init(schemes: [String], simulatorDataDirectory: URL, appendBehavior: @escaping AppendBehavior) {
         self.schemes = schemes
@@ -91,6 +92,11 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
     /// Makes `swift test` run past its time limit.
     func makePackageTestRunTimeOut() {
         stateLock.withLock { isPackageTestRunTimingOut = true }
+    }
+
+    /// Makes each compile run past its time limit, if it was given one.
+    func makeCompileTimeOut() {
+        stateLock.withLock { isCompileTimingOut = true }
     }
 
     var calls: [ToolCall] { stateLock.withLock { recordedCalls } }
@@ -150,7 +156,14 @@ private final class FakeTools: ToolRunning, @unchecked Sendable {
         if isPackageTestRun(arguments) && stateLock.withLock({ isPackageTestRunTimingOut }) {
             throw ProcessRunnerError.timedOut(executablePath: executablePath, arguments: arguments, seconds: timeoutSeconds ?? 0)
         }
+        if let timeoutSeconds, isCompile(arguments), stateLock.withLock({ isCompileTimingOut }) {
+            throw ProcessRunnerError.timedOut(executablePath: executablePath, arguments: arguments, seconds: timeoutSeconds)
+        }
         return exitStatus
+    }
+
+    private func isCompile(_ arguments: [String]) -> Bool {
+        arguments.first == "build" || arguments.first == "build-for-testing" || arguments.starts(with: ["swift", "build"])
     }
 
     private func isTestRunThatThrows() -> Bool {
@@ -307,6 +320,9 @@ private struct Harness {
     let events = EventLog()
     let desktop: FakeDesktop
 
+    /// The session the runner leads, for the fake desktop.
+    static let runnerSessionID: Int32 = 700
+
     var locks: LockTable { LockTable(paths: paths) }
 
     /// With `isDeviceSetInsideAllowedRoot` false the pool's device set lives next to its allowed root, not in it.
@@ -342,7 +358,8 @@ private struct Harness {
         runner = JobRunner(
             paths: paths, tools: tools, now: now, lockPollInterval: 0.02,
             simulatorPoolConfiguration: poolConfiguration, desktop: desktop.preparation,
-            readFreeBytes: { _ in freeBytes }, memoryCheckInterval: 0.01)
+            readFreeBytes: { _ in freeBytes }, processCheckInterval: 0.01,
+            sessionID: Self.runnerSessionID)
 
         try FileManager.default.createDirectory(
             at: layout.sourceDirectory.appending(path: "Fixture.xcodeproj"), withIntermediateDirectories: true)
@@ -565,6 +582,96 @@ private func isBuildForTesting(_ arguments: [String]) -> Bool { arguments.first 
         #expect(status.state == .cancelled)
         #expect(status.outcome == .cancelled)
         #expect(harness.tools.calls.isEmpty)
+    }
+
+    private static let stoppedBuildMessage = "The build was stopped after 5 minutes. You can submit the job again."
+
+    enum CompileEnding { case atTheLimit, cancelled, cancelledAtTheLimit }
+
+    @Test(arguments: [CompileEnding.atTheLimit, .cancelled, .cancelledAtTheLimit])
+    func aHungCompileIsStoppedBeforeTheBuildLockIsReleased(ending: CompileEnding) throws {
+        let cancel = DeferredAction()
+        let stopped = Observations()
+        let hang = DeferredAction()
+        let harness = try Harness { arguments, _ in
+            if arguments.first == "build" {
+                cancel.run()
+                hang.run()
+            }
+            return 0
+        }
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        let child = RunningProcess(name: "sleep", pid: 801, executablePath: "/bin/sleep", startedAt: 1)
+        let other = RunningProcess(name: "sleep", pid: 901, executablePath: "/bin/sleep", startedAt: 1)
+        harness.desktop.setProcesses([child, other])
+        harness.desktop.setSessionIDs([801: Harness.runnerSessionID, 901: 750])
+        harness.desktop.setQuitObserver { [locks = harness.locks] _ in
+            let isBuildHeld = LockAcquisition.currentHolder(of: locks.lock(for: .build)) != nil
+            stopped.note(isBuildHeld ? "under the build lock" : "without the build lock")
+        }
+        if ending != .cancelled { harness.tools.makeCompileTimeOut() }
+        // The compile hangs until its child is asked to quit.
+        if ending == .cancelled {
+            hang.action = { [events = harness.events] in
+                let deadline = Date().addingTimeInterval(2)
+                while Date() < deadline && !events.events.contains("quit 801") { Thread.sleep(forTimeInterval: 0.01) }
+            }
+        }
+        let id = try harness.submit()
+        if ending != .atTheLimit { cancel.action = { [store = harness.store] in try? store.requestCancel(id) } }
+
+        let exitCode = harness.runner.run(id)
+
+        let isCancelled = ending != .atTheLimit
+        #expect(exitCode == (isCancelled ? 5 : 2))
+        #expect(try harness.status(of: id).message == (isCancelled ? "Cancelled" : Self.stoppedBuildMessage))
+        #expect(harness.events.events.filter { $0.hasPrefix("quit") } == ["quit 801"])
+        #expect(stopped.facts == ["under the build lock"])
+        #expect(LockAcquisition.currentHolder(of: harness.locks.lock(for: .build)) == nil)
+    }
+
+    @Test func aPackageCompileHasTheTimeLimit() throws {
+        let harness = try Harness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        try harness.addPackageManifest()
+        harness.tools.makeCompileTimeOut()
+        let id = try harness.submit(action: .test, kind: .package)
+
+        #expect(harness.runner.run(id) == 2)
+
+        #expect(try harness.status(of: id).message == Self.stoppedBuildMessage)
+        #expect(harness.tools.calls(startingWith: "swift").map(\.timeoutSeconds) == [300])
+    }
+
+    @Test func theCompileOfTheHiddenUITestsHasTheTimeLimit() throws {
+        let harness = try Harness()
+        defer { try? FileManager.default.removeItem(at: harness.root) }
+        try harness.paths.createDirectories()
+        let layer = harness.root.appending(path: "layer", directoryHint: .isDirectory)
+        for folder in HiddenUIPlan.layerModules + [HiddenUIPlan.layerTestFolder] {
+            try FileManager.default.createDirectory(at: layer.appending(path: folder), withIntermediateDirectories: true)
+        }
+        let source = harness.layout.sourceDirectory.appending(path: "Test.swift")
+        try Data("import XCTest\n".utf8).write(to: source)
+        let listDirectory = harness.layout.derivedDataDirectory.appending(
+            path: "Build/Intermediates.noindex/App.build/Debug/UITests.build/Objects-normal/arm64")
+        try FileManager.default.createDirectory(at: listDirectory, withIntermediateDirectories: true)
+        try Data(source.path.utf8).write(to: listDirectory.appending(path: "UITests.SwiftFileList"))
+        harness.tools.makeCompileTimeOut()
+        let id = try harness.submit(action: .test, kind: .hiddenUI)
+        let execution = JobExecution(
+            id: id, request: try harness.store.readRequest(id), workspaceID: harness.workspaceID,
+            runner: harness.runner)
+        let buildDirectory = harness.layout.derivedDataDirectory.appending(path: "HiddenUI")
+
+        let error = #expect(throws: JobVerdict.self) {
+            _ = try execution.buildHiddenUITests(
+                targets: ["UITests"], configurationFolder: "Debug", layer: layer,
+                package: buildDirectory.appending(path: "package"), scratch: buildDirectory.appending(path: "build"))
+        }
+
+        #expect(error?.message == Self.stoppedBuildMessage)
+        #expect(harness.tools.calls(startingWith: "swift").map(\.timeoutSeconds) == [300])
     }
 
     @Test func subdirectoryEscapingTheSourceTreeFailsTheJob() throws {
@@ -1500,7 +1607,7 @@ private func uiTestsJSON(_ tests: [(name: String, failureMessage: String?)]) -> 
         #expect(harness.runner.run(id) == 1)
 
         #expect(try harness.status(of: id).message == "Package tests were stopped after 10 minutes")
-        #expect(harness.tools.calls(startingWith: "swift").map(\.timeoutSeconds) == [nil, 600])
+        #expect(harness.tools.calls(startingWith: "swift").map(\.timeoutSeconds) == [300, 600])
     }
 
     @Test func aCancelWinsOverThePackageTestTimeLimit() throws {

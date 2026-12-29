@@ -123,7 +123,7 @@ extension JobExecution {
 
     // MARK: Building
 
-    private func buildHiddenUITests(
+    func buildHiddenUITests(
         targets: [String], configurationFolder: String, layer: URL, package: URL, scratch: URL
     ) throws -> (bundles: [String: URL], tests: [HiddenTest]) {
         try holdingBuildLock {
@@ -136,7 +136,7 @@ extension JobExecution {
                 // No debug map, which would send a test process from the stage to the build volume. No warnings and no
                 // colours: the client's tests against the layer give megabytes of them in the job's log.
                 + ["-Xswiftc", "-gnone", "-Xswiftc", "-suppress-warnings", "-Xswiftc", "-no-color-diagnostics"]
-            guard try runLogged(XcodebuildInvocation.xcrunPath, arguments, in: package) == 0 else {
+            guard try runCompile(XcodebuildInvocation.xcrunPath, arguments, in: package) == 0 else {
                 throw JobVerdict(
                     outcome: .buildFailed,
                     message: "The UI tests did not compile for hidden copies: they use something the test layer does "
