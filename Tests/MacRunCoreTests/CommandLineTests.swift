@@ -1025,20 +1025,73 @@ struct OrphanedPackageTestTests {
         return try JobStore(paths: fixture.paths).create(request, now: fixedNow)
     }
 
-    @Test(arguments: ["reap", "cancel"])
-    func stopsWhatIsLeftInTheSessionOfADeadRunner(command: String) throws {
-        let workspace = try fixture.initializeWorkspace()
-        let id = try createJob(of: .unit, in: workspace)
-        try Data("700".utf8).write(to: JobStore(paths: fixture.paths).files(for: id).runnerPID)
+    /// A job whose runner, process 700, died and left an xcodebuild in its session, beside one of another session.
+    private func leaveDeadRunner() throws -> JobID {
+        let id = try createJob(of: .unit, in: try fixture.initializeWorkspace())
+        try Data("700".utf8).write(to: runnerPIDFile(of: id))
+        leaveBuildProcesses()
+        return id
+    }
+
+    private func leaveBuildProcesses() {
         desktop.setProcesses([
             RunningProcess(name: "xcodebuild", pid: 801, executablePath: "/usr/bin/xcodebuild", startedAt: 1),
             RunningProcess(name: "xcodebuild", pid: 901, executablePath: "/usr/bin/xcodebuild", startedAt: 1),
         ])
         desktop.setSessionIDs([801: 700, 901: 750])
+    }
+
+    private func runnerPIDFile(of id: JobID) -> URL {
+        JobStore(paths: fixture.paths).files(for: id).runnerPID
+    }
+
+    private var quits: [String] { events.events.filter { $0.hasPrefix("quit") } }
+
+    @Test(arguments: ["reap", "cancel"])
+    func stopsWhatIsLeftInTheSessionOfADeadRunnerBeforeTheJobEnds(command: String) throws {
+        let id = try leaveDeadRunner()
+        let store = JobStore(paths: fixture.paths)
+        desktop.setQuitObserver { [events] _ in
+            if (try? store.readStoredStatus(id))?.state.isTerminal == true { events.append("job had ended") }
+        }
 
         _ = try fixture.json(command == "reap" ? [command] : [command, id.rawValue])
 
-        #expect(events.events.filter { $0.hasPrefix("quit") } == ["quit 801"])
+        #expect(quits == ["quit 801"])
+        #expect(!events.events.contains("job had ended"))
+    }
+
+    @Test func sweepsADeadRunnerOnce() throws {
+        _ = try leaveDeadRunner()
+        _ = try fixture.json(["reap"])
+        leaveBuildProcesses()
+
+        _ = try fixture.json(["reap"])
+
+        #expect(quits == ["quit 801"])
+    }
+
+    @Test func ignoresARunnerIDWrittenBeforeTheLastBoot() throws {
+        _ = try leaveDeadRunner()
+        desktop.setBootTime(Date().addingTimeInterval(60))
+
+        _ = try fixture.json(["reap"])
+
+        #expect(quits.isEmpty)
+    }
+
+    @Test(arguments: ["reap", "cancel"])
+    func goesOnPastARunnerIDItCannotRead(command: String) throws {
+        let unreadable = try leaveDeadRunner()
+        let readable = try leaveDeadRunner()
+        let file = runnerPIDFile(of: unreadable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+
+        _ = try fixture.json(command == "reap" ? [command] : [command, unreadable.rawValue])
+
+        #expect(quits == (command == "reap" ? ["quit 801"] : []))
+        #expect(try JobStore(paths: fixture.paths).readStoredStatus(readable).state.isTerminal == false)
     }
 
     @Test func reapStopsTheTestProcessesOfAWorkspaceNoJobHolds() throws {

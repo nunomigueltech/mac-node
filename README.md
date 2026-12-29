@@ -256,7 +256,7 @@ As the admin user (`rhif`). It changes nothing when the folder already exists:
 n=3
 new=/Users/builder/actions-runner-$n
 if sudo -u builder -H test -e "$new"; then echo "$new already exists; nothing was changed"; else
-  sudo -u builder -H rsync -a --exclude=_work --exclude=_diag '--exclude=.runner*' '--exclude=.credentials*' --exclude=.service /Users/builder/actions-runner/ "$new/" &&
+  sudo -u builder -H rsync -a --exclude=_work --exclude=_diag '--exclude=.runner*' '--exclude=.credentials*' --exclude=.service --exclude=svc.sh /Users/builder/actions-runner/ "$new/" &&
   gh api -X POST repos/<owner>/<repo>/actions/runners/registration-token --jq .token | sudo -u builder -H sh -c 'IFS= read -r ACTIONS_RUNNER_INPUT_TOKEN && export ACTIONS_RUNNER_INPUT_TOKEN && cd "/Users/builder/actions-runner-$1" && ./config.sh --unattended --url https://github.com/<owner>/<repo> --name "$(hostname -s)-$1" --labels mac-builder' sh "$n"
 fi
 ```
@@ -273,20 +273,22 @@ cd /Users/builder/actions-runner-$n &&
 
 The runner then shows as idle in the repository's Settings, Actions, Runners.
 
+If the registration fails, the first block then says `already exists; nothing was changed`. In that case run only its `gh api ... | sudo ...` line again, with `n` set.
+
 If `config.sh` says the runner is already configured, do not run `./config.sh remove` in the copy, because it acts on the configuration copied from the first runner. Instead, delete the copied `.runner*` files from the new folder and run the registration step again (its `gh api ... | sudo ...` line): `sudo -u builder -H rm -f "/Users/builder/actions-runner-${n:?set n}/.runner" "/Users/builder/actions-runner-${n:?set n}/.runner_migrated"`.
 
 **To take an instance away**, wait until it shows as idle in Settings, Actions, Runners. First, in builder's Terminal over Screen Sharing, remove its service (this stops it first; `config.sh remove` fails with `Uninstall service first` while the service is installed):
 
 ```
 n=3
-cd /Users/builder/actions-runner-${n:?set n} && ./svc.sh uninstall
+cd /Users/builder/actions-runner-$n && ./svc.sh uninstall
 ```
 
 Then, as the admin user. It unregisters the runner and, only when that worked, deletes its folder:
 
 ```
 n=3
-gh api -X POST repos/<owner>/<repo>/actions/runners/remove-token --jq .token | sudo -u builder -H sh -c 'IFS= read -r ACTIONS_RUNNER_INPUT_TOKEN && export ACTIONS_RUNNER_INPUT_TOKEN && cd "/Users/builder/actions-runner-$1" && ./config.sh remove' sh "${n:?set n}" &&
+gh api -X POST repos/<owner>/<repo>/actions/runners/remove-token --jq .token | sudo -u builder -H sh -c 'IFS= read -r ACTIONS_RUNNER_INPUT_TOKEN && export ACTIONS_RUNNER_INPUT_TOKEN && cd "/Users/builder/actions-runner-$1" && ./config.sh remove' sh "$n" &&
   sudo -u builder -H rm -rf "/Users/builder/actions-runner-${n:?set n}"
 ```
 

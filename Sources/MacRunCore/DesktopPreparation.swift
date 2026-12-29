@@ -73,6 +73,7 @@ struct DesktopPreparation: Sendable {
     var readParentPID: @Sendable (Int32) -> Int32?
     /// The session of the process, which it keeps when its parent ends; nil when the process is gone.
     var readSessionID: @Sendable (Int32) -> Int32?
+    var readBootTime: @Sendable () -> Date
 
     /// Fails when a system dialog or the out-of-memory window is on screen: it swallows clicks meant for the
     /// app, and mac-node must not answer it. Never clicks or dismisses anything.
@@ -315,7 +316,17 @@ extension DesktopPreparation {
         readSessionID: { pid in
             let sessionID = getsid(pid)
             return sessionID > 0 ? sessionID : nil
-        })
+        },
+        readBootTime: readBootTime)
+
+    /// The distant future when it cannot be read, so that no id recorded earlier is trusted.
+    private static func readBootTime() -> Date {
+        var bootTime = timeval()
+        var size = MemoryLayout<timeval>.size
+        var mib = [CTL_KERN, KERN_BOOTTIME]
+        guard sysctl(&mib, UInt32(mib.count), &bootTime, &size, nil, 0) == 0 else { return .distantFuture }
+        return Date(timeIntervalSince1970: TimeInterval(bootTime.tv_sec))
+    }
 
     private static func readPhysicalFootprint(of pid: Int32) -> UInt64? {
         var usage = rusage_info_v4()

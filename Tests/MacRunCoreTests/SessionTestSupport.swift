@@ -53,6 +53,7 @@ final class FakeDesktop: @unchecked Sendable {
     private var launchArguments: [Int32: [String]] = [:]
     private var parentPIDs: [Int32: Int32] = [:]
     private var sessionIDs: [Int32: Int32] = [:]
+    private var bootTime = Date.distantPast
     private var quitObserver: (@Sendable (Int32) -> Void)?
     private let eventLog: EventLog
 
@@ -72,6 +73,7 @@ final class FakeDesktop: @unchecked Sendable {
     func setLaunchArguments(_ arguments: [Int32: [String]]) { stateLock.withLock { launchArguments = arguments } }
     func setParentPIDs(_ parentsByPID: [Int32: Int32]) { stateLock.withLock { parentPIDs = parentsByPID } }
     func setSessionIDs(_ sessionsByPID: [Int32: Int32]) { stateLock.withLock { sessionIDs = sessionsByPID } }
+    func setBootTime(_ date: Date) { stateLock.withLock { bootTime = date } }
     /// `observer` runs when a process is asked to quit, before it leaves.
     func setQuitObserver(_ observer: @escaping @Sendable (Int32) -> Void) { stateLock.withLock { quitObserver = observer } }
     func setSystemDialogs(_ newDialogs: [SystemDialog]) { stateLock.withLock { dialogs = newDialogs } }
@@ -134,7 +136,8 @@ final class FakeDesktop: @unchecked Sendable {
             isProcessRunning: { pid in self.stateLock.withLock { self.processes.contains { $0.pid == pid } } },
             readFootprintBytes: { pid in self.stateLock.withLock { self.footprints[pid] } },
             readParentPID: { pid in self.stateLock.withLock { self.parentPIDs[pid] } },
-            readSessionID: { pid in self.stateLock.withLock { self.sessionIDs[pid] } })
+            readSessionID: { pid in self.stateLock.withLock { self.sessionIDs[pid] } },
+            readBootTime: { self.stateLock.withLock { self.bootTime } })
     }
 }
 

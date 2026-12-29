@@ -127,17 +127,17 @@ The test run has a limit of 10 minutes. After it `mac-run` kills `swift test`, a
 
 #### Compile limit
 
-Each compile that holds the `build` lock has 5 minutes: `xcodebuild build`, `build-for-testing`, `swift build --build-tests`, and each of the two builds of a `hidden-ui` job. Waiting for the lock does not count. A compile that reaches the limit ends the job `build_failed` with `The build was stopped after 5 minutes`; it can be submitted again. A cancel wins over the limit.
+Each compile that holds the `build` lock has 5 minutes: `xcodebuild build`, `build-for-testing`, `swift build --build-tests`, and each of the two builds of a `hidden-ui` job. Waiting for the lock does not count. A compile that reaches the limit ends the job `build_failed` with `The build was stopped after 5 minutes. You can submit the job again.` A cancel wins over the limit.
 
-At the limit, on a cancel and when the runner gets SIGTERM, `mac-run` [stops](#stopping-processes) every process of the build and only then releases the lock (one that cannot be stopped is logged as `Could not stop ...`). The processes of a build are:
+At the limit, on a cancel and when the runner gets SIGTERM, `mac-run` [stops](#stopping-processes) the processes of the build and only then releases the lock (one that cannot be stopped is logged as `Could not stop ...`). The processes of a build are:
 
 - those in the session that the job's runner leads, which includes a process whose parent has ended, such as what a run script started in the background,
 - those `xcodebuild` or `swift build` started, directly or through others, remembered from a look every second,
 - those with a path inside the workspace's `DerivedData` in their launch arguments or executable. As for tests, a shell or a `tail` that names it counts.
 
-Not found, so left running: a process that made a session of its own, lost its parent within a second (before a look), and names no such path; and one that something else started for the build, such as an app a run script opened with `open`. A compile that ends in time stops nothing.
+Not found, so left running: a process that made a session of its own, lost its parent within a second (before a look), and names no such path; one that something else started for the build, such as an app a run script opened with `open`; and what is left of a script that keeps starting new processes, which can outlast the three rounds of stopping. A compile that ends in time stops nothing.
 
-`cancel` and `reap` stop what a runner that was killed or died left: the processes in its session and what they started. Between the runner's death and that call, the build goes on although the lock is free.
+`cancel` and `reap` stop what a runner that was killed or died left: the processes in its session and what they started. Between the runner's death and that call, the build goes on although the lock is free. They do it once: the id in `runner.pid` can go to another process once the session is empty, so the file is emptied when nothing is left, and a file written before the last boot is ignored. A `runner.pid` that cannot be read is reported and the other jobs are still handled.
 
 #### Stopping processes
 
@@ -1058,7 +1058,7 @@ Locks are flock files under `locks/` (the kernel drops them when a process dies)
 - macOS UI and `all` test kinds run serially (no parallel testing); macOS unit tests may run in parallel. iOS simulator tests always run serially (`-parallel-testing-enabled NO`): parallel testing would clone the destination into `~/Library/Developer/XCTestDevices`, outside the simulator pool.
 - An iOS test job holds its sim slot for the whole test phase, and runs on a simulator copy that the pool creates after the slot is taken and removes before the slot is released (see Simulator pool).
 - `build-for-testing` on `macos` (every test kind, so the workspace's test builds stay incremental with each other) also passes `GCC_GENERATE_DEBUGGING_SYMBOLS=NO`, so the products carry no debug map. Otherwise the UI test runner, which runs from the internal stage, would read the object files in `DerivedData` on `/Volumes/Build` to symbolicate the call stack of a failure, and macOS would show a removable-volume prompt that nobody answers. Failure files and lines in the results come from the paths XCTest records, not from debug info. As a result crash logs of macOS UI test runs lack line numbers. iOS test builds and `--action build` do not get the setting.
-- `ios-sim` builds and test builds pass `ARCHS=arm64` on the command line, so nothing is built for x86_64. No project setting is changed.
+- `ios-sim` builds and test builds pass `ARCHS=arm64` on the command line, so nothing is built for x86_64. No project setting is changed. A project that sets `EXCLUDED_ARCHS=arm64` for the simulator has no architecture left to build.
 - xcodebuild runs with signing overridden: macOS ad-hoc (`CODE_SIGN_IDENTITY=-`, manual style, empty team and provisioning profile), iOS simulator `CODE_SIGNING_ALLOWED=NO`.
 
 ## Desktop preparation

@@ -123,7 +123,7 @@ extension JobExecution {
 
     // MARK: Building
 
-    private func buildHiddenUITests(
+    func buildHiddenUITests(
         targets: [String], configurationFolder: String, layer: URL, package: URL, scratch: URL
     ) throws -> (bundles: [String: URL], tests: [HiddenTest]) {
         try holdingBuildLock {

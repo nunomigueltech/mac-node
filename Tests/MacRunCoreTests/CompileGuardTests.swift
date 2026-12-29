@@ -15,18 +15,20 @@ import Testing
         RunningProcess(name: name, pid: pid, executablePath: "/usr/bin/\(name)", startedAt: startedAt)
     }
 
-    /// Watches the tool, process 800, of the job whose session is 700, until something is stopped or a second passes.
+    /// Watches the tool, process 800, of the job whose session is 700. Asks for the stop when `isAtTheLimit`, else
+    /// waits for one, at most a second.
     private func watch(
-        timeLimit: TimeInterval = 0.05, isStopRequested: Bool = false, afterLaunch: () -> Void = {}
-    ) -> CompileGuard.Stop {
+        isAtTheLimit: Bool = true, isStopRequested: Bool = false, afterLaunch: () -> Void = {}
+    ) -> [String] {
         let compileGuard = CompileGuard(
             processes: JobProcesses(
                 desktop: desktop.preparation, sessionID: 700, directories: [URL(filePath: "/ws/DerivedData")]),
-            timeLimit: timeLimit, interval: 0.01, isStopRequested: { isStopRequested })
+            interval: 0.01, isStopRequested: { isStopRequested })
         compileGuard.toolDidLaunch(processID: 800)
         compileGuard.start()
-        Thread.sleep(forTimeInterval: 0.03)
+        Thread.sleep(forTimeInterval: 0.1)
         afterLaunch()
+        if isAtTheLimit { compileGuard.stopBuild() }
         let deadline = Date().addingTimeInterval(1)
         while Date() < deadline && stopped.isEmpty { Thread.sleep(forTimeInterval: 0.01) }
         return compileGuard.stop()
@@ -44,22 +46,20 @@ import Testing
         desktop.setSessionIDs([800: 700, 801: 700, 802: 700, 900: 750, 901: 750, 902: 750])
     }
 
-    @Test func stopsEveryProcessOfTheJobAtTheLimitAndLeavesAnotherJobsAlone() {
+    @Test func stopsTheProcessesOfTheJobAtTheLimitAndLeavesAnotherJobsAlone() {
         setTwoBuilds()
 
-        let stop = watch()
+        let lines = watch()
 
-        #expect(stop.isOverTimeLimit)
         #expect(stopped == ["quit 800", "quit 801", "quit 802"])
-        #expect(stop.stopLines.contains("Stopped sleep (pid 802), a process of the build"))
+        #expect(lines.contains("Stopped sleep (pid 802), a process of the build"))
     }
 
-    @Test func stopsTheSameProcessesOnACancelWithoutCallingItTheLimit() {
+    @Test func stopsTheSameProcessesWhenTheJobIsToldToStop() {
         setTwoBuilds()
 
-        let stop = watch(timeLimit: 60, isStopRequested: true)
+        _ = watch(isAtTheLimit: false, isStopRequested: true)
 
-        #expect(!stop.isOverTimeLimit)
         #expect(stopped == ["quit 800", "quit 801", "quit 802"])
     }
 
@@ -68,7 +68,7 @@ import Testing
         desktop.setParentPIDs([801: 800])
         desktop.setSessionIDs([800: 700, 801: 801])
 
-        _ = watch(timeLimit: 0.3) { desktop.setParentPIDs([801: 1]) }
+        _ = watch { desktop.setParentPIDs([801: 1]) }
 
         #expect(stopped == ["quit 800", "quit 801"])
     }
@@ -85,13 +85,9 @@ import Testing
     @Test func stopsNothingWhenTheCompileEndsInTime() {
         setTwoBuilds()
 
-        let compileGuard = CompileGuard(
-            processes: JobProcesses(desktop: desktop.preparation, sessionID: 700, directories: []),
-            timeLimit: 60, interval: 0.01, isStopRequested: { false })
-        compileGuard.start()
-        Thread.sleep(forTimeInterval: 0.03)
+        let lines = watch(isAtTheLimit: false)
 
-        #expect(!compileGuard.stop().isOverTimeLimit)
+        #expect(lines.isEmpty)
         #expect(events.events.isEmpty)
     }
 }
