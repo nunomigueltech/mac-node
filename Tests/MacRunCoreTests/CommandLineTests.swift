@@ -1025,6 +1025,22 @@ struct OrphanedPackageTestTests {
         return try JobStore(paths: fixture.paths).create(request, now: fixedNow)
     }
 
+    @Test(arguments: ["reap", "cancel"])
+    func stopsWhatIsLeftInTheSessionOfADeadRunner(command: String) throws {
+        let workspace = try fixture.initializeWorkspace()
+        let id = try createJob(of: .unit, in: workspace)
+        try Data("700".utf8).write(to: JobStore(paths: fixture.paths).files(for: id).runnerPID)
+        desktop.setProcesses([
+            RunningProcess(name: "xcodebuild", pid: 801, executablePath: "/usr/bin/xcodebuild", startedAt: 1),
+            RunningProcess(name: "xcodebuild", pid: 901, executablePath: "/usr/bin/xcodebuild", startedAt: 1),
+        ])
+        desktop.setSessionIDs([801: 700, 901: 750])
+
+        _ = try fixture.json(command == "reap" ? [command] : [command, id.rawValue])
+
+        #expect(events.events.filter { $0.hasPrefix("quit") } == ["quit 801"])
+    }
+
     @Test func reapStopsTheTestProcessesOfAWorkspaceNoJobHolds() throws {
         leaveTestProcesses(in: [try fixture.initializeWorkspace()])
 

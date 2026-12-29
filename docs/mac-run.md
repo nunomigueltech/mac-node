@@ -121,9 +121,23 @@ submit --workspace <id> --action build|test --platform macos|ios-sim
 2. Under `package-slot-1` or `package-slot-2` (state `testing`), with `build` released so that other jobs can build, `swift test --skip-build` with the same `--package-path`, `--scratch-path` and `--cache-path`. It passes `--parallel` because SwiftPM writes XCTest results to `--xunit-output` only in parallel mode; Swift Testing results go to `xunit-swift-testing.xml` next to it. Without `--include-performance` it passes `--skip Performance`.
 3. A test run without an xunit file is `error` (`swift test produced no results`), and one that counts no tests is `error` (`swift test ran no tests`). Neither is `passed`.
 
-The test run has a limit of 10 minutes. After it `mac-run` kills `swift test`, and the job ends `tests_failed` with `Package tests were stopped after 10 minutes`. A cancel wins over the limit. The compile has no limit.
+The test run has a limit of 10 minutes. After it `mac-run` kills `swift test`, and the job ends `tests_failed` with `Package tests were stopped after 10 minutes`. A cancel wins over the limit. The compile has the [compile limit](#compile-limit).
 
 `swift test` does not end its test processes when it is killed. As soon as a job of any kind holds its workspace lock, after every package test run and after the test listing of a `hidden-ui` job, `mac-run` [stops](#stopping-processes) each process that has a path inside one of the workspace's scratch folders (`DerivedData/SwiftPM`, `DerivedData/HiddenUI/build`) in its launch arguments. The match is on that path alone, so a shell or a `tail` that names it is stopped too. A process that a test started, with no such path in its arguments, keeps running. When the runner itself is killed or crashes, `cancel` of a `package` or `hidden-ui` job stops them, and so does `reap`, within 10 minutes.
+
+#### Compile limit
+
+Each compile that holds the `build` lock has 5 minutes: `xcodebuild build`, `build-for-testing`, `swift build --build-tests`, and each of the two builds of a `hidden-ui` job. Waiting for the lock does not count. A compile that reaches the limit ends the job `build_failed` with `The build was stopped after 5 minutes`; it can be submitted again. A cancel wins over the limit.
+
+At the limit, on a cancel and when the runner gets SIGTERM, `mac-run` [stops](#stopping-processes) every process of the build and only then releases the lock (one that cannot be stopped is logged as `Could not stop ...`). The processes of a build are:
+
+- those in the session that the job's runner leads, which includes a process whose parent has ended, such as what a run script started in the background,
+- those `xcodebuild` or `swift build` started, directly or through others, remembered from a look every second,
+- those with a path inside the workspace's `DerivedData` in their launch arguments or executable. As for tests, a shell or a `tail` that names it counts.
+
+Not found, so left running: a process that made a session of its own, lost its parent within a second (before a look), and names no such path; and one that something else started for the build, such as an app a run script opened with `open`. A compile that ends in time stops nothing.
+
+`cancel` and `reap` stop what a runner that was killed or died left: the processes in its session and what they started. Between the runner's death and that call, the build goes on although the lock is free.
 
 #### Stopping processes
 
@@ -150,7 +164,7 @@ The output of the test listing goes to `enumeration.log` in the results folder.
 
 The test sources are compiled unchanged, but not against XCTest's UI automation: a layer installed beside `mac-run` (`hidden-ui/`, sources) declares `XCUIApplication`, `XCUIElement` and the rest, and acts on the copy through the harness. Which checks a copy can stand for is therefore decided by the layer, and `--kind ui` stays the run on the real app.
 
-1. Under the `build` lock (state `building`): `build-for-testing` in the workspace's `DerivedData`, as for `--kind ui`, then a SwiftPM package generated in `DerivedData/HiddenUI/package` (built in `DerivedData/HiddenUI/build`): the layer, and for each UI test target of the scheme the `.swift` files that Xcode compiled into it from `src/`, read from the target's `.SwiftFileList` in the intermediates of the configuration folder that this job's app was built into (such as `Debug`); the lists of builds for other platforms in the workspace are not looked at. When that folder holds several lists for a target, as after a sanitizer build or a renamed project, and they name different sources, the job ends with `error` and says to submit with `--clean`. Unchanged files are not rewritten, so the builds are incremental. Sources that use something the layer does not declare end the job `build_failed`, with the compiler's errors naming the client's files.
+1. Under the `build` lock (state `building`; each of the two builds has its own [compile limit](#compile-limit)): `build-for-testing` in the workspace's `DerivedData`, as for `--kind ui`, then a SwiftPM package generated in `DerivedData/HiddenUI/package` (built in `DerivedData/HiddenUI/build`): the layer, and for each UI test target of the scheme the `.swift` files that Xcode compiled into it from `src/`, read from the target's `.SwiftFileList` in the intermediates of the configuration folder that this job's app was built into (such as `Debug`); the lists of builds for other platforms in the workspace are not looked at. When that folder holds several lists for a target, as after a sanitizer build or a renamed project, and they name different sources, the job ends with `error` and says to submit with `--clean`. Unchanged files are not rewritten, so the builds are incremental. Sources that use something the layer does not declare end the job `build_failed`, with the compiler's errors naming the client's files.
 2. The tests are those `swift test list` names (a listing that takes over 5 minutes is stopped and ends the job with `error`), narrowed by `--only` (`Target`, `Target/Class` or `Target/Class/method`; a selector that matches nothing ends the job with `error`), without names containing `Performance` unless `--include-performance`.
 3. The test bundles, and the app once for each copy slot a test may take, under the bundle id `com.carrelwriter.uitest-1` to `-8` (5 to 8 for `shared-slot-1` to `-4`), go to the stage (`<stage>/<workspace-id>/hidden-ui/`), signed as a live session's copy is. `mac-run` then proves the harness on the staged app, once per job, as at the start of a live session (the same proofs and markers). Without the proof no test starts.
 4. State `testing`: each test is one `xctest` process with its own copy, started when its test launches the app. A launch without `--fixture=`, `--clean-store` or `--kept-store=` in its arguments is refused, so a copy never opens a real library. Each test holds one [hidden copy slot](#hidden-copy-slots) for its own duration: one of `uitest-slot-1` to `-4`, else one of `shared-slot-1` to `-4` while no live session waits for a slot. A job takes a slot beyond its first running test only while memory pressure is `normal`. Jobs do not wait in a line for slots: a job with no running test asks for one, and jobs with several then give the next free one up. A job that has just given up its last slot lets one poll pass first. A job that could run no test for `--lock-wait-seconds`, counted from when it began to wait for a slot, ends `lock_timeout`.
@@ -255,7 +269,7 @@ Output:
 
 ### `cancel <id>`
 
-A terminal job is returned unchanged and nothing else happens. Otherwise: create `cancel-requested`, send SIGTERM to the runner's process group (only while its `runner.lock` is held), then wait up to 25 s (polling 0.5 s) for a terminal state. If the job is still not terminal after 20 s and the runner lock is still held, send SIGKILL to the process group once. If the runner is not alive (its `runner.lock` is not held) and the job is still not terminal, `mac-run` writes status `cancelled` (outcome `cancelled`, exit code 5, message "Cancelled before the runner finished") and a `result.json`. When the runner of a package job is gone at the end of `cancel`, the leftover package test processes of that job's workspace are stopped, unless another job holds the workspace.
+A terminal job is returned unchanged and nothing else happens. Otherwise: create `cancel-requested`, send SIGTERM to the runner's process group (only while its `runner.lock` is held), then wait up to 25 s (polling 0.5 s) for a terminal state. If the job is still not terminal after 20 s and the runner lock is still held, send SIGKILL to the process group once. If the runner is not alive (its `runner.lock` is not held) and the job is still not terminal, `mac-run` writes status `cancelled` (outcome `cancelled`, exit code 5, message "Cancelled before the runner finished") and a `result.json`. When the runner is gone at the end of `cancel`, what is left in its session is stopped (see [Compile limit](#compile-limit)). Then, for a package or `hidden-ui` job, the leftover package test processes of that job's workspace are stopped, unless another job holds the workspace.
 
 Output (the state when the command returns, which may still be non-terminal after 25 s):
 
@@ -636,8 +650,9 @@ The only thing `drain --resume` removes is the one file `<root>/drain`, with `un
 Housekeeping the VM runs every 10 minutes. It takes no options.
 
 1. Sweeps dead sessions of every session (see UI sessions, Dead sessions): marks each one whose keeper died as `ended` / `keeper_died`, stops its macOS app when it is certainly the session's and deletes its folder on the internal disk.
-2. [Stops](#stopping-processes) the package test processes of every workspace that no job holds, holding its workspace lock meanwhile; what it stops goes to standard error. A workspace that cannot be swept is reported there and the others are still swept. Processes of a running job are never touched. This comes before the simulators because `simctl` can hang while a leftover process fills the memory.
-3. Removes stale simulator copies (see Simulator pool, Stale copies). This runs `simctl`, like an iOS checkout does; a stuck simulator service makes `reap` exit 70 after steps 1 and 2.
+2. Stops what is left in the session of each runner that died before its job ended (see [Compile limit](#compile-limit)).
+3. [Stops](#stopping-processes) the package test processes of every workspace that no job holds, holding its workspace lock meanwhile; what it stops goes to standard error. A workspace that cannot be swept is reported there and the others are still swept. Processes of a running job are never touched. This comes before the simulators because `simctl` can hang while a leftover process fills the memory.
+4. Removes stale simulator copies (see Simulator pool, Stale copies). This runs `simctl`, like an iOS checkout does; a stuck simulator service makes `reap` exit 70 after steps 1 to 3.
 
 ```json
 { "sessions_ended": ["20260131-141000-d4e5f6"], "simulator_copies_removed": ["mac-node copy sim-slot-1 job 20260131-140309-a1b2c3"] }
@@ -696,7 +711,7 @@ Started by `session-start` only; refused by dispatch. It is the session keeper (
 | --- | --- | --- |
 | `passed` | 0 | Build or tests succeeded |
 | `tests_failed` | 1 | Tests ran and at least one failed, or package tests passed their time limit |
-| `build_failed` | 2 | The build failed |
+| `build_failed` | 2 | The build failed, or passed the [compile limit](#compile-limit) |
 | `lock_timeout` | 3 | A lock was not acquired within `lock_wait_seconds` |
 | `cancelled` | 5 | Cancelled |
 | `error` | 70 | Anything else went wrong |
@@ -1043,6 +1058,7 @@ Locks are flock files under `locks/` (the kernel drops them when a process dies)
 - macOS UI and `all` test kinds run serially (no parallel testing); macOS unit tests may run in parallel. iOS simulator tests always run serially (`-parallel-testing-enabled NO`): parallel testing would clone the destination into `~/Library/Developer/XCTestDevices`, outside the simulator pool.
 - An iOS test job holds its sim slot for the whole test phase, and runs on a simulator copy that the pool creates after the slot is taken and removes before the slot is released (see Simulator pool).
 - `build-for-testing` on `macos` (every test kind, so the workspace's test builds stay incremental with each other) also passes `GCC_GENERATE_DEBUGGING_SYMBOLS=NO`, so the products carry no debug map. Otherwise the UI test runner, which runs from the internal stage, would read the object files in `DerivedData` on `/Volumes/Build` to symbolicate the call stack of a failure, and macOS would show a removable-volume prompt that nobody answers. Failure files and lines in the results come from the paths XCTest records, not from debug info. As a result crash logs of macOS UI test runs lack line numbers. iOS test builds and `--action build` do not get the setting.
+- `ios-sim` builds and test builds pass `ARCHS=arm64` on the command line, so nothing is built for x86_64. No project setting is changed.
 - xcodebuild runs with signing overridden: macOS ad-hoc (`CODE_SIGN_IDENTITY=-`, manual style, empty team and provisioning profile), iOS simulator `CODE_SIGNING_ALLOWED=NO`.
 
 ## Desktop preparation
