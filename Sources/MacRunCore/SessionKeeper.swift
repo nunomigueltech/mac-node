@@ -87,7 +87,7 @@ struct SessionKeeper {
             case .macui, nil: try appControl.requireMacUIPermissions()
             }
         case .ios: try appControl.requireInstalledAXe()
-        case .live: try liveCopies.requireInstalledHarness()
+        case .live: try liveCopies.requireInstalledHarness(for: session.status.app)
         }
         let resource = try takeResource(for: session)
         emptyDriverTemporaryFolder(of: session)

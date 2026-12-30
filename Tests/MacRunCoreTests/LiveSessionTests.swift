@@ -110,6 +110,11 @@ struct LiveSessionTests {
         #expect(!LiveCopy.supportsLive(bundleID))
     }
 
+    @Test func picksTheCatalystHarnessForAnAppWithIOSCode() {
+        #expect(LiveCopy.harnessFileName(forInfoPlist: ["UIDeviceFamily": [2]]) == "libInject-catalyst.dylib")
+        #expect(LiveCopy.harnessFileName(forInfoPlist: [:]) == "libInject.dylib")
+    }
+
     @Test func takesASharedSlotAfterItsOwnAndNamesTheCopyFromFive() throws {
         let environment = try SessionTestEnvironment()
         let others = try Resource.liveSlots.map {
@@ -187,6 +192,13 @@ struct LiveSessionTests {
 
         #expect(CopyEnd.lines(ofLastCopyIn: log) == [Substring(CopyEnd.startLine), "new"])
         #expect(CopyEnd.lines(ofLastCopyIn: "no start\nline") == ["no start", "line"])
+    }
+
+    @Test func aCatalystProofAlsoNeedsTheRefusedSubclassOfTheAppsWindow() {
+        let refused = passingLog + "\nHARNESS window class=UnknownProofRelative NEVER ORDERED IN"
+
+        #expect(LiveCopy.findBlockProofProblem(log: refused, exitStatus: "exit 0", isCatalyst: true) == nil)
+        #expect(LiveCopy.findBlockProofProblem(log: passingLog, exitStatus: "exit 0", isCatalyst: true) != nil)
     }
 
     @Test func acceptsAProofThatShowsTheAppsWindowAndNoOther() {

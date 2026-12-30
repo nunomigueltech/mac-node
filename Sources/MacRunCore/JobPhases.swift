@@ -114,8 +114,19 @@ extension JobExecution {
 
             let resultBundle = resultsDirectory.appending(path: "build.xcresult")
             try buildOrThrowFailure(XcodebuildInvocation.build(project.context, resultBundle: resultBundle), project, resultBundle)
+            if request.platform == .macCatalyst { try checkBuiltCatalystApp(of: project) }
             return JobVerdict(outcome: .passed, message: "Build succeeded")
         }
+    }
+
+    private func checkBuiltCatalystApp(of project: XcodeProject) throws {
+        let settings = try captureOutput(
+            XcodebuildInvocation.xcodebuildPath, XcodebuildInvocation.showBuildSettings(project.context),
+            in: project.directory)
+        let problem = try XcodebuildInvocation.findCatalystBuildProblem(buildSettings: settings) {
+            FileManager.default.fileExists(atPath: $0)
+        }
+        if let problem { throw JobVerdict(outcome: .buildFailed, message: problem) }
     }
 
     private func buildOrThrowFailure(_ arguments: [String], _ project: XcodeProject, _ resultBundle: URL) throws {
@@ -335,14 +346,14 @@ extension JobExecution {
 
     private func testResourceLocks() -> [NamedLock] {
         switch request.platform {
-        case .macos: [locks.lock(for: .macDesktop)]
+        case .macos, .macCatalyst: [locks.lock(for: .macDesktop)]
         case .iosSimulator: Resource.simSlots.map { locks.lock(for: $0) }
         }
     }
 
     private func chooseDestination(holding testLock: HeldLock) throws -> TestDestination {
         switch request.platform {
-        case .macos:
+        case .macos, .macCatalyst:
             let argument = XcodebuildInvocation.destination(for: .macos, simulatorUDID: nil)
             return TestDestination(argument: argument)
         case .iosSimulator:

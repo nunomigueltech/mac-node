@@ -59,7 +59,7 @@ enum Commands {
             }
             server.after(0.05, tick)
         }
-        func ok() -> DriverResponse { DriverResponse(id: request.id, window: canvasFrame) }
+        func ok() -> DriverResponse { DriverResponse(id: request.id, window: pictureFrame) }
         /// The answer to `hello`.
         func describeStartedCopy() -> DriverResponse {
             let databases = Harness.openDatabases()
@@ -75,7 +75,7 @@ enum Commands {
             guard let png = Picture.png() else {
                 return DriverResponse(id: request.id, error: MacUIError.invalidInput(DriverWire.noWindowMessage))
             }
-            var response = DriverResponse(id: request.id, window: canvasFrame, pngBase64: png.base64EncodedString())
+            var response = DriverResponse(id: request.id, window: pictureFrame, pngBase64: png.base64EncodedString())
             response.cursor = Cursor.shapeName
             return response
         }
@@ -86,14 +86,18 @@ enum Commands {
         }
         VirtualMouse.onDialogDuringGlide = { answer(DriverResponse(id: request.id, error: $0)) }
         do {
+            if UIKitApp.isCurrentProcess { try UIKitApp.checkWorks(request.command) }
             switch request.command {
             case .hello:
                 waitForWindow { shown in
                     guard shown else {
                         return answer(DriverResponse(id: request.id, exitCode: 70, message: "The app opened no window"))
                     }
-                    Harness.switchOnAccessibility()
-                    server.after(0.3) { waitForOpenDatabase { answerWhenQuiet(describeStartedCopy) } }
+                    UIKitApp.waitForPhoneSize { problem in
+                        if let problem { return answer(DriverResponse(id: request.id, exitCode: 70, message: problem)) }
+                        Harness.switchOnAccessibility()
+                        server.after(0.3) { waitForOpenDatabase { answerWhenQuiet(describeStartedCopy) } }
+                    }
                 }
             case .quit:
                 answer(ok())
@@ -121,7 +125,7 @@ enum Commands {
                 try setSystemAppearance(mode)
                 answerWhenQuiet(ok)
             case .menuList(let path):
-                answer(DriverResponse(id: request.id, window: canvasFrame, menu: try listMenu(path)))
+                answer(DriverResponse(id: request.id, window: pictureFrame, menu: try listMenu(path)))
             case .audit(let types):
                 // A copy that crashes during an audit leaves the first line without the second.
                 say("AUDIT started")
@@ -155,7 +159,7 @@ enum Commands {
                 case .tree(let maxDepth):
                     let elements = Elements.read()
                     var response = DriverResponse(
-                        id: request.id, window: canvasFrame, tree: elements.roots.map { $0.truncated(toDepth: maxDepth) })
+                        id: request.id, window: pictureFrame, tree: elements.roots.map { $0.truncated(toDepth: maxDepth) })
                     response.facts = elements.facts()
                     answer(response)
                 case .press(let query):
@@ -165,6 +169,7 @@ enum Commands {
                     answerWhenQuiet(ok)
                 case .type:
                     guard capturedMenu == nil else { throw makeOpenMenuError("text") }
+                    if UIKitApp.isCurrentProcess { try UIKitApp.checkHasFocusedField(in: server.keyWindow) }
                     type(request.text ?? "") { answerWhenQuiet(ok) }
                 case .key(let key, let modifiers):
                     guard !holdsFunction || key.name == "f" && modifiers.isEmpty else {
@@ -221,9 +226,10 @@ enum Commands {
         return window
     }
 
-    private static var canvasFrame: Frame? {
+    /// The frame of the whole picture: the canvas, and in a Mac Catalyst copy the label below it.
+    private static var pictureFrame: Frame? {
         let canvas = Picture.canvas
-        return canvas.width > 0 ? Elements.topLeftFrame(of: canvas) : nil
+        return canvas.width > 0 ? UIKitApp.pictureFrame(of: Elements.topLeftFrame(of: canvas)) : nil
     }
 
     private static func waitForWindow(_ done: @escaping (Bool) -> Void) {
@@ -305,6 +311,10 @@ enum Commands {
         let point = Elements.pointerTarget(of: element.object, in: frame)
         guard VirtualMouse.topWindow(at: point) === element.window else {
             throw MacUIError.invalidInput("The element with \(query.description) is covered by another window or is off screen")
+        }
+        if let uiElement = element.object as? UIKitElement, !uiElement.canBeClicked(at: point) {
+            throw MacUIError.invalidInput(
+                "The element with \(query.description) is covered by a bar or another view, or is scrolled out of sight")
         }
         return point
     }
@@ -482,6 +492,13 @@ enum Commands {
             if characters.isEmpty { return done() }
             // Several keys for each turn of the run loop: the app then lays out and counts once for all of them.
             for character in characters.prefix(keysPerTurn) {
+                // A Mac Catalyst app takes a posted key's release too late, and repeats the key: its text fields are
+                // given the text as a phone's keyboard gives it, and nothing is posted.
+                if UIKitApp.isCurrentProcess {
+                    if UIKitApp.insert(String(character), in: server.keyWindow) { continue }
+                    unreportedFailures.append("\(UIKitApp.makeNoFieldError()). The rest of the text was not typed")
+                    return done()
+                }
                 let code: UInt16 = character == "\n" ? 36 : character == "\t" ? 48 : 0
                 server.type(character == "\n" ? "\r" : String(character), code: code)
             }
@@ -524,6 +541,8 @@ enum Commands {
         let isBackTab = key.name == "tab" && flags.contains(.shift)
         let characters = isBackTab ? "\u{19}"
             : isShiftedText ? KeyChord.shiftedPunctuation[plain] ?? plain.uppercased() : plain
+        if UIKitApp.isCurrentProcess,
+            try UIKitApp.takesKey(key.name, typing: characters, modifiers, in: server.keyWindow) { return done(nil) }
         if flags.contains(.command) || flags.contains(.control) || holdsFunction {
             // A real key equivalent validates the menu first; a background app's menus can be stale.
             for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] { server.refresh(menu) }
@@ -648,6 +667,9 @@ enum Commands {
             if here === NSApp.servicesMenu { return false }
             menu = here.supermenu
         }
+        // A Mac Catalyst app's AutoFill items share their action with the app's own, so their identifiers tell them.
+        let identifier = item.identifier?.rawValue ?? ""
+        guard identifier != "com.apple.menu.autofill", !identifier.hasPrefix("com.apple.action.insert.") else { return false }
         guard let action = item.action.map(NSStringFromSelector) else { return true }
         return !desktopChangingActions.contains(action) && !otherProcessActions.contains(action)
             && !sharedSpellingActions.contains(action) && !choosesNoSpellingLanguage(item)

@@ -8,6 +8,8 @@ public enum JobAction: String, Codable, Sendable, CaseIterable {
 public enum Platform: String, Codable, Sendable, CaseIterable {
     case macos
     case iosSimulator = "ios-sim"
+    /// The iOS code of an app, built to run on the Mac. Builds only; a live session takes its app.
+    case macCatalyst = "mac-catalyst"
 }
 
 public enum TestKind: String, Codable, Sendable, CaseIterable {

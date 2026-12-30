@@ -11,6 +11,8 @@ struct Elements {
     struct Element {
         let object: NSObject
         let window: NSWindow?
+        /// Held so that the object's `accessibilityParent`, a weak reference in UIKit's elements, stays.
+        var containers: [NSObject] = []
     }
 
     var roots: [AccessibilityNode] = []
@@ -79,12 +81,17 @@ struct Elements {
         guard frame.width > 0, frame.height > 0, VirtualMouse.topWindow(at: centre) === window else { return false }
         let containers = Self.ancestors(of: element.object)
         // A point outside a container is scrolled or cut out of it.
-        // A popover's accessibility parents go on into the window behind it, which does not cut it off.
-        let popover = containers.firstIndex { Server.shared.string("accessibilityRole", $0) == "AXPopover" }
-        let isCutOff = containers.prefix(through: popover ?? containers.count - 1).contains { container in
+        // A popover's accessibility parents go on into the window behind it, which does not cut it off. Nor does the
+        // window behind a sheet cut off what UIKit's sheet, wider than it, shows.
+        let outermost = containers.firstIndex {
+            element.object is UIKitElement ? $0 === window : Server.shared.string("accessibilityRole", $0) == "AXPopover"
+        }
+        let isCutOff = containers.prefix(through: outermost ?? containers.count - 1).contains { container in
             let frame = Server.shared.frame(of: container)
             return !frame.isEmpty && !frame.contains(centre)
         }
+        // AppKit's hit test does not reach into UIKit's elements.
+        if let uiElement = element.object as? UIKitElement { return !isCutOff && uiElement.canBeClicked(at: centre) }
         guard !isCutOff, let hit = window.accessibilityHitTest(centre) as? NSObject else { return false }
         if containers.contains(where: { $0 === hit }) { return true }
         return hit === element.object || Self.ancestors(of: hit).contains { $0 === element.object }
@@ -129,6 +136,8 @@ struct Elements {
         var elements: [Element] = []
         var standInSegments: [ObjectIdentifier: StandInPlace] = [:]
         private var seen = Set<ObjectIdentifier>()
+        /// The objects around the one being read.
+        private var containers: [NSObject] = []
 
         /// The window with its sheets and popovers as its last children.
         mutating func read(window: NSWindow) -> AccessibilityNode? {
@@ -143,11 +152,14 @@ struct Elements {
             guard depth < Self.maximumDepth, seen.insert(ObjectIdentifier(object)).inserted else { return nil }
             // A sheet is among its parent's children, and its controls are clicked in the sheet.
             let window = object as? NSWindow ?? window
-            elements.append(Element(object: object, window: window))
+            elements.append(Element(object: object, window: window, containers: containers))
+            containers.append(object)
+            defer { containers.removeLast() }
             let firstDescendant = elements.count
             var node = makeNode(object)
             let selector = NSSelectorFromString("accessibilityChildren")
-            var children = object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() as? [Any] ?? [] : []
+            var children: [Any] = (object as? NSWindow).flatMap(UIKitElement.elements(in:))
+                ?? (object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() as? [Any] ?? [] : [])
             // A list in a hidden window does not always list its rows to accessibility. A row already read is skipped.
             if let table = object as? NSTableView {
                 children += (Range(table.rows(in: table.visibleRect)) ?? 0..<0).compactMap {

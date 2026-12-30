@@ -42,6 +42,35 @@ import Testing
             action: "build", destination: "generic/platform=iOS Simulator", signing: ["CODE_SIGNING_ALLOWED=NO"]) + ["ARCHS=arm64"])
     }
 
+    @Test func buildsForMacCatalystByNamingTheSDKInsteadOfADestination() {
+        let arguments = XcodebuildInvocation.build(makeContext(platform: .macCatalyst), resultBundle: resultBundle)
+
+        #expect(!arguments.contains("-destination"))
+        #expect(arguments.contains("SDK_VARIANT=iosmac"))
+        #expect(arguments.contains("SUPPORTS_MACCATALYST=YES"))
+        #expect(Array(arguments.suffix(macSigning.count + 1)) == macSigning + ["ARCHS=arm64"])
+    }
+
+    @Test(arguments: [
+        ("-maccatalyst", true, true),
+        // The settings that make a Catalyst build were dropped: an older Catalyst product must not be taken.
+        ("", true, false),
+        ("-maccatalyst", false, false),
+    ])
+    func aCatalystBuildNeedsItsOwnCatalystApp(platformSuffix: String, hasApp: Bool, isAccepted: Bool) throws {
+        let settings = """
+            [{"buildSettings": {"WRAPPER_EXTENSION": "app", "EFFECTIVE_PLATFORM_NAME": "\(platformSuffix)",
+              "TARGET_BUILD_DIR": "/Products/Debug\(platformSuffix)", "FULL_PRODUCT_NAME": "App.app"}},
+             {"buildSettings": {"WRAPPER_EXTENSION": "framework"}}]
+            """
+
+        let problem = try XcodebuildInvocation.findCatalystBuildProblem(buildSettings: Data(settings.utf8)) {
+            hasApp && $0 == "/Products/Debug\(platformSuffix)/App.app"
+        }
+
+        #expect((problem == nil) == isAccepted)
+    }
+
     @Test func buildsForTestingOnMacOS() {
         let arguments = XcodebuildInvocation.buildForTesting(makeContext(platform: .macos), resultBundle: resultBundle)
 

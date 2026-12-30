@@ -167,7 +167,7 @@ public enum TestPlanning {
     public static func runsSerially(_ kind: TestKind, platform: Platform) -> Bool {
         switch platform {
         case .iosSimulator: true
-        case .macos: kind == .ui || kind == .all
+        case .macos, .macCatalyst: kind == .ui || kind == .all
         }
     }
 

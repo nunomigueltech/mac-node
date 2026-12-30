@@ -584,7 +584,7 @@ final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
     private(set) var preparedBundleIDs: [String] = []
     private(set) var startedCopies: [Copy] = []
 
-    func requireInstalledHarness() throws {}
+    func requireInstalledHarness(for app: SessionApp) throws {}
 
     func prepare(_ app: SessionApp, bundleID: String) throws -> SessionApp {
         preparedBundleIDs.append(bundleID)

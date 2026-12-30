@@ -45,12 +45,15 @@ struct BuiltAppLocationTests {
         #expect(BuiltAppLocation.productsDirectory(derivedData: derivedData, platform: .macos).path == products)
         #expect(BuiltAppLocation.productsDirectory(derivedData: derivedData, platform: .iosSimulator).path
             == "/ws/DerivedData/Build/Products/Debug-iphonesimulator")
+        #expect(BuiltAppLocation.productsDirectory(derivedData: derivedData, platform: .macCatalyst).path
+            == "/ws/DerivedData/Build/Products/Debug-maccatalyst")
     }
 
     @Test func infoPlistLivesInContentsOnMacOnly() {
         let app = URL(filePath: "/p/Fixture.app", directoryHint: .isDirectory)
 
         #expect(BuiltAppLocation.infoPlistURL(ofApp: app, platform: .macos).path == "/p/Fixture.app/Contents/Info.plist")
+        #expect(BuiltAppLocation.infoPlistURL(ofApp: app, platform: .macCatalyst).path == "/p/Fixture.app/Contents/Info.plist")
         #expect(BuiltAppLocation.infoPlistURL(ofApp: app, platform: .iosSimulator).path == "/p/Fixture.app/Info.plist")
     }
 

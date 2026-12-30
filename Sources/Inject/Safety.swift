@@ -216,6 +216,12 @@ func blockExits() {
     blockOtherProcesses()
     blockDesktopChanges()
     blockSharedSpelling()
+    if UIKitApp.isCurrentProcess {
+        blockUIKitExits()
+        UIKitApp.givePhoneSizeToNewScenes()
+        // UIKit is asked once the app runs, before the first request is read.
+        DispatchQueue.main.async { MainActor.assumeIsolated { UIKitApp.checkClipboardIsPrivate() } }
+    }
     imitateFullScreen()
 }
 
@@ -353,6 +359,7 @@ let desktopChangingActions = [
 /// Replaces them for every way to them: menu, key equivalent and window button.
 @MainActor
 private func blockDesktopChanges() {
+    UIKitApp.checkWindowClassIsLoaded()
     let windowClasses = [NSWindow.self, NSPanel.self] + shownClasses.compactMap { NSClassFromString($0) }
     var unblocked: [String] = []
     for name in desktopChangingActions {
@@ -376,7 +383,8 @@ private func blockDesktopChanges() {
 /// web search, sharing, Writing Tools, speech, AutoFill, dictation, the character viewer and Help.
 let otherProcessActions = [
     "_rvMenuItemAction", "_searchWithGoogleFromMenu:", "_performStandardShareMenuItem:", "showWritingTools:",
-    "startSpeaking:", "stopSpeaking:", "_handleInsertFromContactsCommand:", "_handleInsertFromPasswordsCommand:",
+    "startSpeaking:", "stopSpeaking:", "_translate:", "_lookup:", "_share:", "captureTextFromCamera:",
+    "_handleInsertFromContactsCommand:", "_handleInsertFromPasswordsCommand:",
     "_handleInsertFromCreditCardsCommand:", "startDictation:", "orderFrontCharacterPalette:", "showHelp:",
 ]
 
@@ -444,6 +452,8 @@ let shownClasses: Set<String> = [
     "NSSpellingPanel",
     "NSWindow", "NSPanel", "SwiftUI.AppKitWindow", "AppKitWindow", "_NSPopoverWindow", "SwiftUI.SheetWindow",
     "SheetPresentationWindow", "SwiftUI.SheetPresentationWindow",
+    // The window in which a Mac Catalyst app shows its UIKit windows.
+    "UINSWindow",
 ]
 
 nonisolated(unsafe) var classesSeen = Set<String>()
@@ -615,6 +625,10 @@ func proveGuard(_ mode: String) {
             if mode == "block" {
                 let panel = make(UnknownProofPanel.self), child = make(UnknownProofWindow.self)
                 proofs = [panel, child]
+                if let relative = UIKitApp.makeUnknownRelative(of: own, make: make) {
+                    proofs.append(relative)
+                    say("PROVE diag relative \(blockReport(Swift.type(of: relative)))")
+                }
                 say("PROVE diag \(blockReport(UnknownProofPanel.self))")
                 for window in proofs {
                     window.orderFrontRegardless()
