@@ -753,7 +753,7 @@ A live session (`--target live`) drives a hidden copy of the macOS Debug app of 
   - **Start one.** `submit --action build --platform mac-catalyst`, then `session-start --target live --app-job <that job>`. A build that did not produce a Catalyst app fails.
   - **Size.** Every scene has the screen of an iPhone 17 Pro, 402x874 UIKit points with a compact width, from the start and after `app_launch` (UIKit rounds them to 403x875). A start that cannot reach it fails and names the size reached. The iPad idiom shows these points at 77 percent, so pictures and coordinates are about 310x673 points, plus the strip.
   - **Tree and clicks.** A row far off screen is not in the tree: scroll first. A click by identifier or label first scrolls the element clear of the bars; one that stays covered is refused.
-  - **Pictures** carry the strip `Light copy, not an iPhone` at the bottom. A sheet is wider than the window. Menus are drawn by the harness, so their looks are not the app's.
+  - **Pictures** carry the strip `Light copy, not an iPhone` at the bottom. Menus are drawn by the harness, so their looks are not the app's.
   - **Refused:** `drag`, `hover`, `audit`, `window_resize`; arrow, page, home, end and forward-delete keys; Option and fn; Shift-Tab; typing and every other plain key while no text field has the focus; and, as UIKit ways out of the copy, links, printing, sharing, document and photo pickers, mail, previews and web sign-in.
   - **Use it** for layout, flows, typing and iOS-only logic. Use the simulator for touch, the keyboard, safe areas, the looks of sheets and menus, and the final check.
 
