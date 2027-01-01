@@ -104,10 +104,9 @@ enum AccessibilityAudit {
         guard Picture.windowFrames == asked.windowFrames else {
             throw makeAuditError("a window opened, closed or moved while it ran, so its picture was out of date: audit again")
         }
-        let skipped = AuditCapture.skipped.map { rect in
+        let skipped = AuditCapture.skipped.map { rect, reason in
             let frame = Elements.topLeftFrame(of: rect)
-            return "the contrast at \(Int(frame.x)),\(Int(frame.y)) \(Int(frame.width))x\(Int(frame.height)): "
-                + "it lies outside the app's windows"
+            return "the contrast at \(Int(frame.x)),\(Int(frame.y)) \(Int(frame.width))x\(Int(frame.height)): \(reason)"
         }
         if asked.isContrastChecked,
             let problem = ContrastCheck.findProblem(
