@@ -43,7 +43,8 @@ struct ContrastCheckTests {
 
     /// Whole at an edge, outside, and no element.
     @Test(arguments: [
-        CGRect(x: 100, y: 386, width: 400, height: 14), CGRect(x: 200, y: 500, width: 50, height: 14), CGRect.zero,
+        CGRect(x: 100, y: 386, width: 400, height: 14), CGRect(x: 200, y: 386.01, width: 50, height: 14),
+        CGRect(x: 200, y: 500, width: 50, height: 14), CGRect.zero,
     ])
     func leavesAContrastFindingOnTextThatIsNotCut(elementFrame: CGRect) {
         let details = ContrastCheck.noteCutText(

@@ -1,6 +1,6 @@
-/// Whether an audit that was asked for the contrast checked it. The engine judges it on pictures that it asks for.
 import Foundation
 
+/// Whether an audit that was asked for the contrast checked it. The engine judges it on pictures that it asks for.
 public enum ContrastCheck {
     /// The engine's name of the audit type.
     public static let auditType = "testTypeContrast"
@@ -20,7 +20,9 @@ public enum ContrastCheck {
     /// `details` of a finding, with what to do when it is a contrast finding on an element that the window's picture
     /// holds only a part of: the engine judges that part alone, which may show none of its letters.
     public static func noteCutText(in details: String, type: String, elementFrame: CGRect, pictureFrame: CGRect) -> String {
-        let isCut = elementFrame.intersects(pictureFrame) && !pictureFrame.contains(elementFrame)
+        // A point of room, as a frame can be reported a fraction past an edge that it is flush with.
+        let isCut = elementFrame.intersects(pictureFrame)
+            && !pictureFrame.insetBy(dx: -1, dy: -1).contains(elementFrame)
         guard type == auditType, isCut else { return details }
         return "\(details) (this text is cut off at the window edge; scroll it into view and check again)"
     }
