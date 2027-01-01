@@ -21,8 +21,8 @@ enum AuditCapture {
     nonisolated(unsafe) static var frame = CGRect.zero
     /// The captures of this audit that should have had a picture and got none.
     nonisolated(unsafe) static var unanswered: [String] = []
-    /// The captures of this audit that the engine gets no picture for, as there is nothing or too little to judge.
-    nonisolated(unsafe) static var skipped: [(rect: CGRect, reason: String)] = []
+    /// The captures of this audit that lie outside every window, so that there is nothing to look at.
+    nonisolated(unsafe) static var skipped: [CGRect] = []
     nonisolated(unsafe) static var answered = 0
 
     static func start(with picture: CGImage, frame: CGRect) {
@@ -37,23 +37,21 @@ enum AuditCapture {
         let scale = CGFloat(picture.width) / frame.width
         // Nothing to read there, as of text scrolled out of view: the engine gets no picture and judges no contrast.
         guard frame.intersects(rect) else {
-            skipped.append((rect, "it lies outside the app's windows"))
+            skipped.append(rect)
             return nil
         }
         let pixels = CGRect(x: rect.minX - frame.minX, y: frame.maxY - rect.maxY, width: rect.width, height: rect.height)
             .applying(CGAffineTransform(scaleX: scale, y: scale)).integral
-        let cannotBeCutOut = "\(rect): it cannot be cut out of the picture"
-        guard let part = picture.cropping(to: pixels) else {
-            unanswered.append(cannotBeCutOut)
-            return nil
-        }
-        // Of text that barely reaches into a window, only the rows inside the picture are cut out.
-        guard ContrastCheck.canJudge(pictureHeight: part.height) else {
-            skipped.append((rect, "its picture is less than \(ContrastCheck.minimumPictureHeight) pixels high"))
-            return nil
-        }
-        guard let png = NSBitmapImageRep(cgImage: part).representation(using: .png, properties: [:]) else {
-            unanswered.append(cannotBeCutOut)
+            .intersection(CGRect(x: 0, y: 0, width: picture.width, height: picture.height))
+        // Of text that barely reaches into a window, only a few rows are inside the picture.
+        guard !pixels.isEmpty,
+            let rows = ContrastCheck.chooseRows(
+                shownIn: Int(pixels.minY)..<Int(pixels.maxY), pictureHeight: picture.height),
+            let part = picture.cropping(
+                to: CGRect(x: Int(pixels.minX), y: rows.lowerBound, width: Int(pixels.width), height: rows.count)),
+            let png = NSBitmapImageRep(cgImage: part).representation(using: .png, properties: [:])
+        else {
+            unanswered.append("\(rect): it cannot be cut out of the picture")
             return nil
         }
         answered += 1
