@@ -10,7 +10,6 @@ enum AccessibilityAudit {
     /// A fade can look the same twice in a row at its slow end, so a picture is at rest only after this long.
     private static let restSeconds: TimeInterval = 0.3
     private static let restLimitSeconds: TimeInterval = 2
-    private static let contrastType = "testTypeContrast"
     /// The listener and auditer of an audit that never completed: the engine still runs, and still calls them.
     private static var abandoned: [AnyObject] = []
 
@@ -29,7 +28,7 @@ enum AccessibilityAudit {
 
     static func run(types: [String], _ done: @escaping (Result<Outcome, Error>) -> Void) {
         // Only contrast is judged from the picture.
-        guard types.contains(contrastType) else { return start(types: types, done) }
+        guard types.contains(ContrastCheck.auditType) else { return start(types: types, done) }
         waitForPictureToRest(until: Date(timeIntervalSinceNow: restLimitSeconds)) { isStillChanging in
             guard isStillChanging else { return start(types: types, done) }
             let note = "any later state: the picture was still changing after \(Int(restLimitSeconds)) s, "
@@ -62,7 +61,7 @@ enum AccessibilityAudit {
                 throw makeAuditError("the app has no window to look at")
             }
             let asked = Asked(
-                isContrastChecked: types.contains(contrastType), windowFrames: Picture.windowFrames,
+                isContrastChecked: types.contains(ContrastCheck.auditType), windowFrames: Picture.windowFrames,
                 isTextShown: isTextShown())
             AuditCapture.start(with: picture, frame: Picture.canvas)
             AuditEngine.hasAskedForTarget = false
@@ -139,10 +138,13 @@ private final class AuditListener: NSObject {
         var rect = read("accessibilityFrame", of: read("axfUIElement", of: element) as? NSObject) as? NSValue
         if rect?.rectValue.isEmpty != false { rect = issue.value(forKey: "elementRect") as? NSValue }
         let frame = rect?.rectValue ?? .zero
+        let type = issue.value(forKey: "auditTestType").map { "\($0)" } ?? ""
         findings.append(AuditFinding(
-            type: issue.value(forKey: "auditTestType").map { "\($0)" } ?? "",
+            type: type,
             summary: engine.describe(issue, with: "shortDescriptionForAuditIssue:"),
-            details: engine.describe(issue, with: "longDescriptionForAuditIssue:"),
+            details: ContrastCheck.noteCutText(
+                in: engine.describe(issue, with: "longDescriptionForAuditIssue:"), type: type,
+                elementFrame: frame, pictureFrame: AuditCapture.frame),
             identifier: read("accessibilityIdentifier", of: element) as? String ?? "",
             frame: frame.isEmpty ? nil : MainActor.assumeIsolated { Elements.topLeftFrame(of: frame) }))
     }

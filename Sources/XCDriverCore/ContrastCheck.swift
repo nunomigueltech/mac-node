@@ -1,5 +1,10 @@
 /// Whether an audit that was asked for the contrast checked it. The engine judges it on pictures that it asks for.
+import Foundation
+
 public enum ContrastCheck {
+    /// The engine's name of the audit type.
+    public static let auditType = "testTypeContrast"
+
     /// The engine's loop over a lower picture never ends, and takes memory until the copy is ended.
     public static let minimumPictureHeight = 5
 
@@ -10,6 +15,14 @@ public enum ContrastCheck {
         let height = max(rows.count, minimumPictureHeight)
         let top = min(rows.lowerBound, pictureHeight - height)
         return top..<top + height
+    }
+
+    /// `details` of a finding, with what to do when it is a contrast finding on an element that the window's picture
+    /// holds only a part of: the engine judges that part alone, which may show none of its letters.
+    public static func noteCutText(in details: String, type: String, elementFrame: CGRect, pictureFrame: CGRect) -> String {
+        let isCut = elementFrame.intersects(pictureFrame) && !pictureFrame.contains(elementFrame)
+        guard type == auditType, isCut else { return details }
+        return "\(details) (this text is cut off at the window edge; scroll it into view and check again)"
     }
 
     /// Why it did not, or nil. An app that shows no text gives the engine nothing to ask for.

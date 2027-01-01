@@ -126,6 +126,7 @@ Paste this into the AGENTS.md of a repo that builds on the Mac, and adjust the l
 - In a stack, fix a failing test in the lowest pull request that has it, and do not mark the pull requests above it ready until that one is green.
 - Every new feature gets an XCUITest. Use accessibility identifiers, and a launch argument that starts the app with a clean, empty data store.
 - Every new screen's UI test runs the accessibility audit (`performAccessibilityAudit()`), and its findings are fixed in the app.
+- A contrast finding that says `this text is cut off at the window edge` may be false: scroll the text into view, or enlarge the window, and run the audit again before you change the app.
 - Always end UI sessions with `ui_session_end`.
 - After `mac_build`, `mac_test`, or a UI session in the state `waiting`, call `mac_wait`, and again with the ids in `next` while the result has it. Never use `sleep`, `mac_job` or `screenshot` to wait. This includes implementation agents.
 - Wait on CI with your harness's PR watch or a background `gh run watch <run-id> --exit-status`, never `sleep` loops.
