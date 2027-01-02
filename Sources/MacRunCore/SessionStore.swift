@@ -27,8 +27,6 @@ struct SessionFiles: Sendable {
     /// The system look a live session asked for, which every later start of its app gets. A file of its own, because
     /// UI actions set it and the keeper, which rewrites `state`, would overwrite it there.
     var systemAppearance: URL { directory.appending(path: "appearance") }
-    /// Whether the app last started with keyboard navigation on, which every later start gets unless it says otherwise.
-    var keyboardNavigation: URL { directory.appending(path: "keyboard-navigation") }
     var pushPayload: URL { directory.appending(path: "push.json") }
 
     /// The XCTest driver's folder on the internal disk: its request and stop files, its products and its logs.
@@ -62,16 +60,6 @@ extension SessionFiles {
     /// Nil until the session asks for one, and for a file that names no look.
     func readSystemAppearance() -> AppearanceMode? {
         (try? String(contentsOf: systemAppearance, encoding: .utf8)).flatMap(AppearanceMode.init(rawValue:))
-    }
-}
-
-extension SessionFiles {
-    func writeKeyboardNavigation(isOn: Bool) throws {
-        try Data(String(isOn).utf8).write(to: keyboardNavigation, options: .atomic)
-    }
-
-    func readKeyboardNavigation() -> Bool {
-        (try? String(contentsOf: keyboardNavigation, encoding: .utf8)) == String(true)
     }
 }
 

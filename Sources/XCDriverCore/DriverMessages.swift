@@ -194,13 +194,19 @@ public struct NodeFacts: Equatable, Codable, Sendable {
 }
 
 extension NodeFacts {
-    /// `roots` with the element that has the keyboard focus marked. `facts` has one entry for each of their nodes,
-    /// flattened. Of a focused element and a focused container of it, the element is the one marked. A window has
-    /// the focus when nothing in it does, so it is never marked.
-    public static func markFocus(in roots: [AccessibilityNode], facts: [NodeFacts]) -> [AccessibilityNode] {
+    /// `roots` with the element that has the keyboard focus marked. `facts` and `isInKeyWindow` have one entry for
+    /// each of their nodes, flattened. An element of the key window is preferred; of a focused element and a focused
+    /// container of it, the element is the one marked. A window or a sheet has the focus when nothing in it does, so
+    /// it is never marked.
+    public static func markFocus(
+        in roots: [AccessibilityNode], facts: [NodeFacts], isInKeyWindow: [Bool]
+    ) -> [AccessibilityNode] {
         let nodes = roots.flatMap { $0.flattened() }
-        let isFocusedElement = { facts[$0].focused && nodes[$0].role != "AXWindow" }
-        guard let focusedIndex = facts.indices.last(where: isFocusedElement) else { return roots }
+        let focusedIndexes = facts.indices.filter {
+            facts[$0].focused && nodes[$0].role != "AXWindow" && nodes[$0].role != "AXSheet"
+        }
+        guard let focusedIndex = focusedIndexes.last(where: { isInKeyWindow[$0] }) ?? focusedIndexes.last
+        else { return roots }
         var index = 0
         func mark(_ node: AccessibilityNode) -> AccessibilityNode {
             var marked = node
@@ -223,7 +229,6 @@ public enum KeyboardNavigation {
         case offInAppKit = "AppKit does not report it as on"
         case noAppKitButton = "Tab did not reach an AppKit button"
         case noSwiftUIButton = "Tab did not reach a SwiftUI button"
-        case unproven = "its check did not finish"
     }
 }
 

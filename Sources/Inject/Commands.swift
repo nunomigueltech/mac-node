@@ -162,7 +162,10 @@ enum Commands {
                 case .tree(let maxDepth):
                     let elements = Elements.read()
                     let facts = elements.facts()
-                    let roots = NodeFacts.markFocus(in: elements.roots, facts: facts)
+                    let keyWindow = server.keyWindow
+                    let roots = NodeFacts.markFocus(
+                        in: elements.roots, facts: facts,
+                        isInKeyWindow: elements.elements.map { $0.window === keyWindow })
                     var response = DriverResponse(
                         id: request.id, window: pictureFrame, tree: roots.map { $0.truncated(toDepth: maxDepth) })
                     response.facts = facts
@@ -464,7 +467,11 @@ enum Commands {
 
     /// A click on such a control would do nothing, because its action is replaced; this tells the caller why.
     private static func checkIsNotSharedSpellingControl(in window: NSWindow, at point: NSPoint) throws {
-        let hit = window.contentView?.superview?.hitTest(window.convertPoint(fromScreen: point))
+        try checkIsNotSharedSpellingControl(window.contentView?.superview?.hitTest(window.convertPoint(fromScreen: point)))
+    }
+
+    /// `hit` is the view that the click or the key goes to.
+    private static func checkIsNotSharedSpellingControl(_ hit: NSView?) throws {
         guard let control = sequence(first: hit, next: { $0?.superview }).lazy.compactMap({ $0 as? NSControl }).first,
             let action = control.action, sharedSpellingActions.contains(NSStringFromSelector(action))
         else { return }
@@ -536,6 +543,8 @@ enum Commands {
     ) throws {
         // While a menu is open it gets the keys, not the window behind it; a shortcut still goes to the app.
         if let menu = capturedMenu, !modifiers.contains(.cmd) { return try press(key, inOpen: menu, done) }
+        // Space presses the control with the keyboard focus, as a click does.
+        if key.name == "space" { try checkIsNotSharedSpellingControl(server.keyWindow?.firstResponder as? NSView) }
         var flags = flags(of: modifiers)
         if holdsFunction { flags.insert(.function) }
         if ["up", "down", "left", "right"].contains(key.name) { flags.formUnion([.numericPad, .function]) }

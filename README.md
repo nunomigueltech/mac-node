@@ -165,7 +165,7 @@ Finally, as `paseo` on the VM: `mac-test doctor`.
 | `mac_results` | Summary, failures with file and line, failure screenshots, warnings (such as windows a UI test left open, or tests re-run after the display changed) |
 | `mac_cancel` | Stops a job |
 | `mac_gc` | The regular cleanup; `dry_run` defaults to true |
-| `ui_session_start`, `ui_session_end` | Start and end an interactive session. `target` `live`, first choice for Carrel Writer, is a live app: a hidden copy off the desktop (15 minutes idle, 2 hours at most); it alone takes `keyboard_navigation`, macOS's "Keyboard navigation" for that copy. `desktop` (alias `mac`) takes the Mac desktop and `ios` an iOS simulator (2 minutes idle, 20 minutes at most) |
+| `ui_session_start`, `ui_session_end` | Start and end an interactive session. `target` `live`, first choice for Carrel Writer, is a live app: a hidden copy off the desktop (15 minutes idle, 2 hours at most); it alone takes `keyboard_navigation`. `desktop` (alias `mac`) takes the Mac desktop and `ios` an iOS simulator (2 minutes idle, 20 minutes at most) |
 | `app_launch`, `app_terminate`, `app_reset` | Control the app in the session |
 | `screenshot`, `ui_tree`, `logs` | Look at the app (in a live app `ui_tree` marks the element with the keyboard focus) |
 | `tap`, `click`, `type_text`, `press_key`, `scroll`, `swipe`, `wait_for` | Act on the app |

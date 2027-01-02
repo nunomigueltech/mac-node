@@ -1,6 +1,6 @@
 import Foundation
-import XCDriverCore
 import UICore
+import XCDriverCore
 
 struct SessionStartRequest: Equatable {
     let target: SessionTarget
@@ -22,7 +22,9 @@ struct SessionQuery: Equatable {
 
 extension CommandParser {
     static func parseSessionStart(_ tokens: ArraySlice<String>) throws -> Command {
-        let spec = OptionSpec(valued: ["--target", "--app-job", "--device", "--driver", "--fixture", "--keyboard-navigation", "--client"])
+        let spec = OptionSpec(valued: [
+            "--target", "--app-job", "--device", "--driver", "--fixture", "--keyboard-navigation", "--client",
+        ])
         let arguments = try ParsedOptions(tokens, spec: spec, subcommand: "session-start", positionalCount: 0)
 
         let target = try arguments.requiredEnumCase(SessionTarget.self, "--target")
@@ -58,7 +60,8 @@ extension CommandParser {
             SessionStartRequest(
                 target: target, appJob: appJob, device: device,
                 driver: target == .mac ? requestedDriver ?? .xctest : nil, fixture: fixture,
-                isKeyboardNavigationOn: isKeyboardNavigationOn, client: try arguments.enumCase(ClientKind.self, "--client") ?? .agent))
+                isKeyboardNavigationOn: isKeyboardNavigationOn,
+                client: try arguments.enumCase(ClientKind.self, "--client") ?? .agent))
     }
 
     static func parseSession(_ tokens: ArraySlice<String>) throws -> Command {

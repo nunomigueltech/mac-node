@@ -216,7 +216,7 @@ extension CommandParser {
     }
 
     static func parseKeyboardNavigation(_ arguments: ParsedOptions) throws -> Bool? {
-        guard let text = try arguments.value("--keyboard-navigation") else { return nil }
+        guard let text = arguments.value("--keyboard-navigation") else { return nil }
         guard let isOn = Bool(text) else {
             throw CommandLineError.invalidInput(
                 "Invalid value \(text.debugDescription) for --keyboard-navigation: use true or false")

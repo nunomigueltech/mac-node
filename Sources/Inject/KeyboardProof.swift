@@ -14,8 +14,13 @@ enum KeyboardProof {
 
     /// Ends the process with what it found. Without the app's window it proves nothing.
     static func prove(in window: NSWindow?) {
-        guard let window else { return finish(.unproven) }
+        guard let window else {
+            say("PROVE keyboard skipped: no window")
+            return end(with: 93)
+        }
         guard NSApp.isFullKeyboardAccessEnabled else { return finish(.offInAppKit) }
+        // The test controls resize the window, and that must not replace the frame the app saved for it.
+        window.setFrameAutosaveName("")
         window.makeKey()
         tryAppKitButton(in: window) { reachesAppKitButton in
             guard reachesAppKitButton else { return finish(.noAppKitButton) }
@@ -27,8 +32,12 @@ enum KeyboardProof {
 
     private static func finish(_ problem: KeyboardNavigation.Problem?) {
         say(problem.map { "PROVE keyboard failed: \($0.rawValue)" } ?? "PROVE keyboard passed")
+        end(with: problem == nil ? 0 : 93)
+    }
+
+    private static func end(with status: Int32) {
         proofFinished = true
-        _exit(problem == nil ? 0 : 93)
+        _exit(status)
     }
 
     private static func tryAppKitButton(in window: NSWindow, _ done: @escaping (Bool) -> Void) {
@@ -41,7 +50,7 @@ enum KeyboardProof {
         window.contentView = content
         window.recalculateKeyViewLoop()
         window.makeFirstResponder(field)
-        pressTab(in: window)
+        pressTab()
         Server.shared.after(settleSeconds) { MainActor.assumeIsolated { done(window.firstResponder === button) } }
     }
 
@@ -53,7 +62,7 @@ enum KeyboardProof {
             MainActor.assumeIsolated {
                 guard let field = window.contentView.flatMap(findTextField) else { return done(false) }
                 window.makeFirstResponder(field)
-                pressTab(in: window)
+                pressTab()
             }
             Server.shared.after(settleSeconds) {
                 MainActor.assumeIsolated {
@@ -69,14 +78,10 @@ enum KeyboardProof {
         view as? NSTextField ?? view.subviews.lazy.compactMap(findTextField).first
     }
 
-    private static func pressTab(in window: NSWindow) {
-        for type in [NSEvent.EventType.keyDown, .keyUp] {
-            let event = NSEvent.keyEvent(
-                with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t",
-                isARepeat: false, keyCode: 48)
-            if let event { window.sendEvent(event) }
-        }
+    /// As `press_key tab` does.
+    private static func pressTab() {
+        let events = Server.shared.makeKeyEvents("\t", code: 48, modifiers: [], composesWithDeadKey: true)
+        events.forEach(Server.shared.post)
     }
 
     private struct ProofForm: View {

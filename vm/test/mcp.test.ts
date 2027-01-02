@@ -203,6 +203,15 @@ describe("mac-node-mcp server", () => {
     assert.match(await fs.readFile(sshWordsFile, "utf8"), /--keyboard-navigation.*true/);
   });
 
+  it("passesKeyboardNavigationOfALaunchToTheMac", async () => {
+    await setMacMode("unreachable");
+    await fs.writeFile(sshWordsFile, "");
+
+    await callTool("app_launch", { session_id: "20260101-000000-123456", keyboard_navigation: true });
+
+    assert.match(await fs.readFile(sshWordsFile, "utf8"), /launch.*--keyboard-navigation.*true/);
+  });
+
   it("rejects a build outside the allowed folders", async () => {
     const { isError, output } = await callTool("mac_build", { path: "/etc", platform: "macos" });
 

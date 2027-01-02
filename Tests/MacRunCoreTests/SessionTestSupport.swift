@@ -583,7 +583,8 @@ final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
     var onQuit: @Sendable () -> Void = {}
     /// Why the keyboard navigation proof fails, if it does.
     var keyboardNavigationFailure: String?
-    private(set) var keyboardNavigationProofs = 0
+    /// For each keyboard navigation proof, whether it was the one of the session's first start.
+    private(set) var keyboardNavigationProofs: [Bool] = []
     private(set) var launches: [LiveCopySettings] = []
     private(set) var preparedBundleIDs: [String] = []
     private(set) var startedCopies: [Copy] = []
@@ -610,9 +611,10 @@ final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
     }
 
     func proveKeyboardNavigation(
-        _ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void
+        _ app: SessionApp, files: SessionFiles, fixture: String?, isFirstStart: Bool, log: (String) -> Void,
+        isAbandoned: () -> Bool
     ) throws {
-        keyboardNavigationProofs += 1
+        keyboardNavigationProofs.append(isFirstStart)
         if let keyboardNavigationFailure { throw LiveCopyError(keyboardNavigationFailure) }
     }
 

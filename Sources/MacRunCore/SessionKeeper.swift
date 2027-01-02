@@ -178,9 +178,7 @@ struct SessionKeeper {
         session.status.note = proofs.note
         // A start that answers before the app is up carries the note too.
         try record(session, state: .starting, message: "Launching \(session.status.app.bundleID)")
-        try launchLiveCopy(
-            of: session, extraArguments: [], isFirstStart: true,
-            requestedKeyboardNavigation: session.request.isKeyboardNavigationOn)
+        try launchLiveCopy(of: session, extraArguments: [], isFirstStart: true, requestedKeyboardNavigation: nil)
         attempt("record the macOS of the proofs", session) { try liveCopies.recordPassedRelease() }
     }
 
@@ -191,29 +189,39 @@ struct SessionKeeper {
     private func launchLiveCopy(
         of session: RunningSession, extraArguments: [String], isFirstStart: Bool, requestedKeyboardNavigation: Bool?
     ) throws -> LiveData {
+        // Ends a later start in time for the `ui launch` caller to get its reason.
+        let deadline = now().addingTimeInterval(CopyWaits.windowSeconds + CopyWaits.exitSeconds)
+        let isAbandoned = { !isFirstStart && isEndAsked(of: session) }
         let keptStore = session.id.rawValue
         // Such a build prepares a fixture anew at each start, so a later start leaves the fixture out.
         let isInKeptStore = session.openDatabases.contains { $0.contains("/tmp/\(keptStore)/") }
         let files = store.files(for: session.id)
-        let isKeyboardNavigationOn = requestedKeyboardNavigation ?? files.readKeyboardNavigation()
+        let isKeyboardNavigationOn = requestedKeyboardNavigation ?? session.isKeyboardNavigationOn
         if isKeyboardNavigationOn {
             try liveCopies.proveKeyboardNavigation(
-                session.status.app, files: files, fixture: session.request.fixture, log: { log($0, session) })
+                session.status.app, files: files, fixture: session.request.fixture, isFirstStart: isFirstStart,
+                log: { log($0, session) }, isAbandoned: isAbandoned)
         }
         let settings = LiveCopySettings(
             arguments: CopyLaunch.arguments(
                 fixture: isInKeptStore ? nil : session.request.fixture, keptStore: keptStore, extra: extraArguments),
             emptiesPreferences: isFirstStart, systemAppearance: files.readSystemAppearance(),
             drawsMenuStandIns: session.drawsMenuStandIns, isKeyboardNavigationOn: isKeyboardNavigationOn)
-        let copy = try liveCopies.launch(
-            session.status.app, files: files, settings: settings, log: { log($0, session) },
-            isAbandoned: { !isFirstStart && isEndAsked(of: session) })
+        let isOutOfTime = { !isFirstStart && now() >= deadline }
+        let copy: any LiveCopyProcess
+        do {
+            copy = try liveCopies.launch(
+                session.status.app, files: files, settings: settings, log: { log($0, session) },
+                isAbandoned: { isAbandoned() || isOutOfTime() })
+        } catch where isKeyboardNavigationOn && isOutOfTime() {
+            throw LiveCopyError(KeyboardNavigation.slowStartMessage)
+        }
         let data: LiveData = !copy.openDatabases.isEmpty && copy.openDatabases == session.openDatabases ? .kept : .new
         session.liveCopy = copy
         session.openDatabases = copy.openDatabases
         session.status.app.pid = copy.processID
-        // Saved only now, so that a start that fails does not stick to the session.
-        try files.writeKeyboardNavigation(isOn: isKeyboardNavigationOn)
+        // Only now, so that a start that fails does not stick to the session.
+        session.isKeyboardNavigationOn = isKeyboardNavigationOn
         return data
     }
 
@@ -504,6 +512,9 @@ private final class RunningSession {
     var liveCopy: (any LiveCopyProcess)?
     /// What the proofs of a live app covered.
     var drawsMenuStandIns = false
+    /// What a live app's next start gets unless it says otherwise: what the request said, then what the last start
+    /// that succeeded had.
+    var isKeyboardNavigationOn: Bool
     /// Of the last start of a live app that succeeded.
     var openDatabases: [String] = []
     var answeredRequestID: String?
@@ -512,6 +523,7 @@ private final class RunningSession {
         self.id = id
         self.request = request
         self.status = status
+        isKeyboardNavigationOn = request.isKeyboardNavigationOn == true
     }
 }
 
