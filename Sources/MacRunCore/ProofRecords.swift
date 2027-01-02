@@ -51,6 +51,14 @@ struct ProofRecords {
     /// Empty when the menu proof passed, else what failed.
     private var menuProofFile: URL { directory.appending(path: "menu-proof-\(key)") }
 
+    private var keyboardMarker: URL { directory.appending(path: "keyboard-navigation-proven-\(key)") }
+
+    var isKeyboardNavigationProven: Bool { FileManager.default.fileExists(atPath: keyboardMarker.path) }
+
+    func recordKeyboardNavigationProof() throws {
+        try write("", to: keyboardMarker)
+    }
+
     var isWatchdogProven: Bool { FileManager.default.fileExists(atPath: watchdogMarker.path) }
 
     func recordWatchdogProof() throws {

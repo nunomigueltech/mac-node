@@ -488,11 +488,12 @@ final class SessionTestEnvironment: @unchecked Sendable {
 
     func createSession(
         target: SessionTarget, device: String? = nil, driver: SessionDriver = .macui, client: ClientKind = .agent,
-        app: SessionApp = sessionTestApp, fixture: String? = nil
+        app: SessionApp = sessionTestApp, fixture: String? = nil, isKeyboardNavigationOn: Bool? = nil
     ) throws -> SessionID {
         let request = SessionRequest(
             target: target, appJobID: "20261214-093000-a1b2c3", device: device,
-            driver: target == .mac ? driver : nil, fixture: fixture, client: client, submittedAt: clock.now)
+            driver: target == .mac ? driver : nil, fixture: fixture, isKeyboardNavigationOn: isKeyboardNavigationOn,
+            client: client, submittedAt: clock.now)
         return try store.create(request, app: app, now: clock.now)
     }
 
@@ -580,6 +581,9 @@ final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
     var launchFailure: @Sendable (Int) -> String? = { _ in nil }
     var onLaunch: @Sendable (Int) -> Void = { _ in }
     var onQuit: @Sendable () -> Void = {}
+    /// Why the keyboard navigation proof fails, if it does.
+    var keyboardNavigationFailure: String?
+    private(set) var keyboardNavigationProofs = 0
     private(set) var launches: [LiveCopySettings] = []
     private(set) var preparedBundleIDs: [String] = []
     private(set) var startedCopies: [Copy] = []
@@ -603,6 +607,13 @@ final class FakeLiveCopies: LiveCopyHosting, @unchecked Sendable {
 
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> ProofOutcome {
         proofOutcome
+    }
+
+    func proveKeyboardNavigation(
+        _ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void
+    ) throws {
+        keyboardNavigationProofs += 1
+        if let keyboardNavigationFailure { throw LiveCopyError(keyboardNavigationFailure) }
     }
 
     func launch(

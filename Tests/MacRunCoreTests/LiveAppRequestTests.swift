@@ -8,7 +8,7 @@ import XCDriverCore
 
 /// A live session whose keeper runs here: each request is written as the keeper sleeps, and answered at its next
 /// pass. After the last one the session is ended.
-private final class RequestingClient: @unchecked Sendable {
+final class RequestingClient: @unchecked Sendable {
     let environment: SessionTestEnvironment
     let id: SessionID
     private let changes: [LiveAppChange]
@@ -17,11 +17,12 @@ private final class RequestingClient: @unchecked Sendable {
     /// The stored pid at the time of each result.
     private(set) var processIDs: [Int32?] = []
 
-    init(_ changes: [LiveAppChange], fixture: String? = nil) throws {
+    init(_ changes: [LiveAppChange], fixture: String? = nil, isKeyboardNavigationOn: Bool? = nil) throws {
         environment = try SessionTestEnvironment()
         var app = sessionTestApp
         app.bundleID = LiveCopy.supportedBundleID
-        id = try environment.createSession(target: .live, app: app, fixture: fixture)
+        id = try environment.createSession(
+            target: .live, app: app, fixture: fixture, isKeyboardNavigationOn: isKeyboardNavigationOn)
         self.changes = changes
     }
 

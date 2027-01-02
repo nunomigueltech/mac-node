@@ -17,6 +17,8 @@ const sessionRules =
   "The session ends after 2 minutes without a call and always after 20 minutes (a live app: 15 minutes and 2 hours), so always call ui_session_end when you are done. Interactive sessions never count as passing tests: use mac_test for that. A call on a session that still waits in line fails with mac_busy naming its place, and keeps the place.";
 const screenshotNote = "Returns a fresh screenshot of the app.";
 const coordinateNote = "x and y are pixels of the latest screenshot.";
+const keyboardNavigationNote =
+  "Runs this copy with macOS's Keyboard navigation setting on, so that Tab and Shift-Tab also reach buttons and other controls; ui_tree marks the element with the focus (focused: true).";
 const iosOnly = "iOS simulator sessions only.";
 const macOnly = "macOS sessions only.";
 const liveOnly = "Target live only.";
@@ -94,11 +96,12 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
         device: z.string().optional().describe(`${iosOnly} Simulator model, e.g. "iPhone 17"; omit for the default.`),
         driver: z.enum(["xctest", "macui"]).optional().describe(`${macOnly} xctest (default) needs no privacy grants; macui needs macui's Accessibility and Screen Recording grants.`),
         fixture: z.string().optional().describe("Live app only. Name of the app's prepared data to start with; omit for an empty store."),
+        keyboard_navigation: z.boolean().optional().describe(`Live Mac app only. ${keyboardNavigationNote} Default false.`),
       }),
     },
     respondTo(
-      ({ target, app_job_id: appJobId, device, driver, fixture }) =>
-        startSession(node, { target, appJobId, device, driver, fixture }),
+      ({ target, app_job_id: appJobId, device, driver, fixture, keyboard_navigation: keyboardNavigation }) =>
+        startSession(node, { target, appJobId, device, driver, fixture, keyboardNavigation }),
       presentUiResult,
     ),
   );
@@ -113,8 +116,12 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
   );
 
   addTool("app_launch", `Launches the app in the session (restarting it if it is running), keeping its data. In a live app the data is kept only if the app build supports --kept-store: the result says data kept or new, and arguments must be --name or --name=value (for example --appearance=dark) and are not remembered. ${screenshotNote} ${sessionRules}`,
-    { arguments: z.array(z.string()).optional().describe("Launch arguments passed to the app.") },
-    ({ arguments: args }) => ({ action: "launch", options: { args } }));
+    {
+      arguments: z.array(z.string()).optional().describe("Launch arguments passed to the app."),
+      keyboard_navigation: z.boolean().optional().describe(`Live Mac app only. ${keyboardNavigationNote} Omit to keep what the session has.`),
+    },
+    ({ arguments: args, keyboard_navigation: keyboardNavigation }) =>
+      ({ action: "launch", options: { args, keyboardNavigation } }));
 
   addTool("app_terminate", `Quits the app in the session. ${screenshotNote} ${sessionRules}`,
     {}, () => ({ action: "terminate", options: {} }));
@@ -125,7 +132,7 @@ export function registerUiTools(server: McpServer, node: MacNode): void {
   addTool("screenshot", `Takes a screenshot of the app. Works on macOS and iOS sessions. ${sessionRules}`,
     {}, () => ({ action: "screenshot", options: {} }));
 
-  addTool("ui_tree", `Returns the app's accessibility tree (role, identifier, label, value, frame) as JSON, without a screenshot. Use identifiers and labels from it as targets. Works on macOS and iOS sessions. ${sessionRules}`,
+  addTool("ui_tree", `Returns the app's accessibility tree (role, identifier, label, value, frame; in a live app also focused: true on the element with the keyboard focus) as JSON, without a screenshot. Use identifiers and labels from it as targets. Works on macOS and iOS sessions. ${sessionRules}`,
     { max_depth: z.number().int().min(1).max(50).optional().describe("Limit the tree depth.") },
     ({ max_depth: maxDepth }) => ({ action: "tree", options: { maxDepth } }));
 

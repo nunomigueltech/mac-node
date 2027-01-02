@@ -10,7 +10,7 @@ enum LiveData: String, Codable, Sendable {
 }
 
 enum LiveAppChange: Codable, Sendable, Equatable {
-    case launch(arguments: [String])
+    case launch(arguments: [String], isKeyboardNavigationOn: Bool? = nil)
     case terminate
 
     var name: String {

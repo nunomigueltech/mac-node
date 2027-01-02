@@ -193,6 +193,40 @@ public struct NodeFacts: Equatable, Codable, Sendable {
     }
 }
 
+extension NodeFacts {
+    /// `roots` with the element that has the keyboard focus marked. `facts` has one entry for each of their nodes,
+    /// flattened. Of a focused element and a focused container of it, the element is the one marked. A window has
+    /// the focus when nothing in it does, so it is never marked.
+    public static func markFocus(in roots: [AccessibilityNode], facts: [NodeFacts]) -> [AccessibilityNode] {
+        let nodes = roots.flatMap { $0.flattened() }
+        let isFocusedElement = { facts[$0].focused && nodes[$0].role != "AXWindow" }
+        guard let focusedIndex = facts.indices.last(where: isFocusedElement) else { return roots }
+        var index = 0
+        func mark(_ node: AccessibilityNode) -> AccessibilityNode {
+            var marked = node
+            if index == focusedIndex { marked.focused = true }
+            index += 1
+            marked.children = node.children.map(mark)
+            return marked
+        }
+        return roots.map(mark)
+    }
+}
+
+/// macOS's "Keyboard navigation" (System Settings > Keyboard), which a live session can switch on for its copy alone.
+public enum KeyboardNavigation {
+    public static let environmentVariable = "HARNESS_KEYBOARD_NAVIGATION"
+
+    /// Why a copy that was to have it on does not. The harness writes these to a log the app writes to as well, so
+    /// `mac-run` takes only these words from it.
+    public enum Problem: String, CaseIterable, Sendable {
+        case offInAppKit = "AppKit does not report it as on"
+        case noAppKitButton = "Tab did not reach an AppKit button"
+        case noSwiftUIButton = "Tab did not reach a SwiftUI button"
+        case unproven = "its check did not finish"
+    }
+}
+
 /// `exitCode` is the exit code `macui` would give: 0 on success, 64, 65, 77, or 70 for a failure of the driver itself.
 public struct DriverResponse: Equatable, Codable, Sendable {
     public var id: String

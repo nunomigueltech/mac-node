@@ -1,4 +1,5 @@
 import Foundation
+import XCDriverCore
 
 extension MacRun {
     static let sessionPollSeconds: TimeInterval = 0.5
@@ -10,11 +11,12 @@ extension MacRun {
         try refuseWhileDraining()
         let app = try locateApp(of: start)
         if start.target == .live { try requireLiveSupport(for: app) }
+        if start.isKeyboardNavigationOn == true { try refuseKeyboardNavigationInLightCopy(of: start.appJob) }
         try makeDeadSessionSweeper().sweepAll()
 
         let request = SessionRequest(
             target: start.target, appJobID: start.appJob.rawValue, device: start.device, driver: start.driver,
-            fixture: start.fixture, client: start.client,
+            fixture: start.fixture, isKeyboardNavigationOn: start.isKeyboardNavigationOn, client: start.client,
             submittedAt: clock())
         let sessionApp = SessionApp(path: app.path, bundleID: app.bundleID, executableName: app.executableName)
         let id = try sessionStore.create(request, app: sessionApp, now: clock())
@@ -46,6 +48,13 @@ extension MacRun {
             throw CommandLineError.invalidInput(
                 "--target live supports only \(LiveCopy.supportedBundleID) and its trial builds "
                     + "(\(LiveCopy.supportedBundleID).trial.<name>), and this job built \(app.bundleID)")
+        }
+    }
+
+    /// A Mac Catalyst build runs as a light iPhone copy, whose keys do not move the focus.
+    func refuseKeyboardNavigationInLightCopy(of appJob: JobID) throws {
+        guard try jobStore.readRequest(appJob).platform != .macCatalyst else {
+            throw CommandLineError.invalidInput(KeyboardNavigation.lightCopyMessage)
         }
     }
 

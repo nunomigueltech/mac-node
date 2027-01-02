@@ -66,6 +66,9 @@ enum Commands {
             if let problem = OpenDatabase.findProblem(databases) {
                 return DriverResponse(id: request.id, exitCode: 70, message: problem)
             }
+            if environment[KeyboardNavigation.environmentVariable] != nil, !NSApp.isFullKeyboardAccessEnabled {
+                return DriverResponse(id: request.id, exitCode: 70, message: KeyboardNavigation.Problem.offInAppKit.rawValue)
+            }
             var response = ok()
             response.openDatabases = databases.map(\.path)
             return response
@@ -158,9 +161,11 @@ enum Commands {
                     }
                 case .tree(let maxDepth):
                     let elements = Elements.read()
+                    let facts = elements.facts()
+                    let roots = NodeFacts.markFocus(in: elements.roots, facts: facts)
                     var response = DriverResponse(
-                        id: request.id, window: pictureFrame, tree: elements.roots.map { $0.truncated(toDepth: maxDepth) })
-                    response.facts = elements.facts()
+                        id: request.id, window: pictureFrame, tree: roots.map { $0.truncated(toDepth: maxDepth) })
+                    response.facts = facts
                     answer(response)
                 case .press(let query):
                     try press(query, finish)

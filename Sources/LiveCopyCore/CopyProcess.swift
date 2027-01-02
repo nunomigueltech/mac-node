@@ -53,10 +53,12 @@ public struct CopyLaunch: Sendable {
     let drawsMenuStandIns: Bool
     /// The look the copy sees as the system's; nil leaves a copy as it starts, which is light.
     let systemAppearance: AppearanceMode?
+    let isKeyboardNavigationOn: Bool
 
     public init(
         executable: URL, arguments: [String], harness: URL, limitSeconds: Int, proof: String? = nil,
-        emptiesPreferences: Bool = false, drawsMenuStandIns: Bool = false, systemAppearance: AppearanceMode? = nil
+        emptiesPreferences: Bool = false, drawsMenuStandIns: Bool = false, systemAppearance: AppearanceMode? = nil,
+        isKeyboardNavigationOn: Bool = false
     ) {
         self.executable = executable
         self.arguments = arguments
@@ -66,6 +68,7 @@ public struct CopyLaunch: Sendable {
         self.emptiesPreferences = emptiesPreferences
         self.drawsMenuStandIns = drawsMenuStandIns
         self.systemAppearance = systemAppearance
+        self.isKeyboardNavigationOn = isKeyboardNavigationOn
     }
 
     // MARK: Arguments
@@ -179,6 +182,7 @@ public struct CopyLaunch: Sendable {
         if emptiesPreferences { environment.append("HARNESS_EMPTY_PREFERENCES=1") }
         if drawsMenuStandIns { environment.append("HARNESS_STAND_IN_MENUS=1") }
         if let systemAppearance { environment.append("HARNESS_APPEARANCE=\(systemAppearance.rawValue)") }
+        if isKeyboardNavigationOn { environment.append("\(KeyboardNavigation.environmentVariable)=1") }
         if let proof { environment.append("HARNESS_PROVE_VISIBLE=\(proof)") }
         do {
             let processID = try DetachedProcess.spawn(

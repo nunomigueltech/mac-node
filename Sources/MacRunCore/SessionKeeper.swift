@@ -178,25 +178,33 @@ struct SessionKeeper {
         session.status.note = proofs.note
         // A start that answers before the app is up carries the note too.
         try record(session, state: .starting, message: "Launching \(session.status.app.bundleID)")
-        try launchLiveCopy(of: session, extraArguments: [], isFirstStart: true)
+        try launchLiveCopy(
+            of: session, extraArguments: [], isFirstStart: true,
+            requestedKeyboardNavigation: session.request.isKeyboardNavigationOn)
         attempt("record the macOS of the proofs", session) { try liveCopies.recordPassedRelease() }
     }
 
     /// Starts a copy of the proven app and records what it opened. Returns whether it has the data of the copy
-    /// before it, which only a build that knows the kept store argument can.
+    /// before it, which only a build that knows the kept store argument can. Without `requestedKeyboardNavigation`
+    /// the copy gets what the one before it had.
     @discardableResult
     private func launchLiveCopy(
-        of session: RunningSession, extraArguments: [String], isFirstStart: Bool
+        of session: RunningSession, extraArguments: [String], isFirstStart: Bool, requestedKeyboardNavigation: Bool?
     ) throws -> LiveData {
         let keptStore = session.id.rawValue
         // Such a build prepares a fixture anew at each start, so a later start leaves the fixture out.
         let isInKeptStore = session.openDatabases.contains { $0.contains("/tmp/\(keptStore)/") }
         let files = store.files(for: session.id)
+        let isKeyboardNavigationOn = requestedKeyboardNavigation ?? files.readKeyboardNavigation()
+        if isKeyboardNavigationOn {
+            try liveCopies.proveKeyboardNavigation(
+                session.status.app, files: files, fixture: session.request.fixture, log: { log($0, session) })
+        }
         let settings = LiveCopySettings(
             arguments: CopyLaunch.arguments(
                 fixture: isInKeptStore ? nil : session.request.fixture, keptStore: keptStore, extra: extraArguments),
             emptiesPreferences: isFirstStart, systemAppearance: files.readSystemAppearance(),
-            drawsMenuStandIns: session.drawsMenuStandIns)
+            drawsMenuStandIns: session.drawsMenuStandIns, isKeyboardNavigationOn: isKeyboardNavigationOn)
         let copy = try liveCopies.launch(
             session.status.app, files: files, settings: settings, log: { log($0, session) },
             isAbandoned: { !isFirstStart && isEndAsked(of: session) })
@@ -204,6 +212,8 @@ struct SessionKeeper {
         session.liveCopy = copy
         session.openDatabases = copy.openDatabases
         session.status.app.pid = copy.processID
+        // Saved only now, so that a start that fails does not stick to the session.
+        try files.writeKeyboardNavigation(isOn: isKeyboardNavigationOn)
         return data
     }
 
@@ -295,20 +305,25 @@ struct SessionKeeper {
         switch request.change {
         case .terminate:
             result = LiveAppResult(id: request.id, note: quitLiveCopy(of: session))
-        case .launch(let arguments):
-            result = relaunchLiveCopy(of: session, request: request.id, arguments: arguments)
+        case .launch(let arguments, let isKeyboardNavigationOn):
+            result = relaunchLiveCopy(
+                of: session, request: request.id, arguments: arguments, isKeyboardNavigationOn: isKeyboardNavigationOn)
         }
         attempt("record the app's process", session) { try record(session, state: .active, message: "Active") }
         answer(result, of: session)
     }
 
     /// A start that fails leaves the session with no app, so that the next call can start it with other arguments.
-    private func relaunchLiveCopy(of session: RunningSession, request: String, arguments: [String]) -> LiveAppResult {
+    private func relaunchLiveCopy(
+        of session: RunningSession, request: String, arguments: [String], isKeyboardNavigationOn: Bool?
+    ) -> LiveAppResult {
         let quitNote = quitLiveCopy(of: session)
         let endingResult = LiveAppResult(id: request, error: LiveAppResult.sessionEndingError)
         guard !isEndAsked(of: session) else { return endingResult }
         do {
-            let data = try launchLiveCopy(of: session, extraArguments: arguments, isFirstStart: false)
+            let data = try launchLiveCopy(
+                of: session, extraArguments: arguments, isFirstStart: false,
+                requestedKeyboardNavigation: isKeyboardNavigationOn)
             let notes = [quitNote, data == .new ? LiveAppResult.newDataNote : nil].compactMap { $0 }
             return LiveAppResult(id: request, data: data, note: notes.isEmpty ? nil : notes.joined(separator: ". "))
         } catch {

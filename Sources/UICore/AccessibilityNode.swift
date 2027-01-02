@@ -82,6 +82,8 @@ public struct AccessibilityNode: Equatable, Codable, Sendable {
     public var value: String?
     public var frame: Frame
     public var enabled: Bool
+    /// True for the element with the keyboard focus; only a live app's tree says so.
+    public var focused: Bool?
     public var children: [AccessibilityNode]
 
     public init(

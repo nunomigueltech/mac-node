@@ -11,6 +11,7 @@ struct LiveCopySettings: Sendable {
     var systemAppearance: AppearanceMode?
     /// What the proofs covered: the harness draws its own menus.
     var drawsMenuStandIns = false
+    var isKeyboardNavigationOn = false
 }
 
 /// What a live session needs from the Mac to run the hidden copy of its app. Tests replace it so nothing starts.
@@ -21,6 +22,8 @@ protocol LiveCopyHosting: Sendable {
     /// Proves that the harness keeps this build invisible; throws when it is not proven. The proofs' files go to `files`.
     /// Failed menus do not throw: copies then draw stand-ins.
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> ProofOutcome
+    /// Proves that Tab reaches buttons in a copy with keyboard navigation on; throws when it does not.
+    func proveKeyboardNavigation(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws
     /// Starts a copy of a proven app and returns once it has a window. Once `isAbandoned` answers yes, the start
     /// fails.
     func launch(
@@ -164,6 +167,15 @@ struct LiveCopy {
         case unfinished(String)
     }
 
+    /// Why the log of the keyboard proof does not show that Tab reaches buttons, or nil when it does.
+    static func findKeyboardProofProblem(log: String, exitStatus: String) -> KeyboardNavigation.Problem? {
+        let lines = log.split(separator: "\n")
+        let prefix = "HARNESS PROVE keyboard "
+        if exitStatus == proofPassedExit, lines.contains(Substring(prefix + "passed")) { return nil }
+        return KeyboardNavigation.Problem.allCases.first { lines.contains(Substring(prefix + "failed: " + $0.rawValue)) }
+            ?? .unproven
+    }
+
     static let proofNoExit = "no exit"
     private static let proofOutOfMemoryExit = "exit 92"
     private static let proofPassedExit = "exit 0"
@@ -241,8 +253,28 @@ struct LiveCopyHost: LiveCopyHosting {
         _ app: SessionApp, files: SessionFiles, settings: LiveCopySettings, log: (String) -> Void,
         isAbandoned: () -> Bool
     ) throws -> any LiveCopyProcess {
-        try makeLaunch(app, settings: settings)
-            .startAndAwaitWindow(files: files.liveCopyFiles, log: log, isAbandoned: isAbandoned)
+        do {
+            return try makeLaunch(app, settings: settings)
+                .startAndAwaitWindow(files: files.liveCopyFiles, log: log, isAbandoned: isAbandoned)
+        } catch let error as LiveCopyError where error.description == KeyboardNavigation.Problem.offInAppKit.rawValue {
+            throw LiveCopyError(KeyboardNavigation.describeFailure(.offInAppKit, on: .current))
+        }
+    }
+
+    func proveKeyboardNavigation(
+        _ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void
+    ) throws {
+        let records = try readProofRecords(harness: harness(for: app))
+        guard !records.isKeyboardNavigationProven else { return }
+        // The menu hooks have nothing to do with it, so the proof leaves them out.
+        let result = try runProof(
+            "keyboard", app, files: files, fixture: fixture, drawsMenuStandIns: true, isKeyboardNavigationOn: true)
+        if let problem = LiveCopy.findKeyboardProofProblem(log: result.log, exitStatus: result.exitStatus) {
+            log("The keyboard navigation check failed (\(result.exitStatus)): \(CopyLaunch.tail(of: result.logFile))")
+            throw LiveCopyError(KeyboardNavigation.describeFailure(problem, on: records.macOS))
+        }
+        try records.recordKeyboardNavigationProof()
+        log("Proved that Tab reaches buttons with keyboard navigation on macOS \(records.macOS)")
     }
 
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> ProofOutcome {
@@ -275,7 +307,8 @@ struct LiveCopyHost: LiveCopyHosting {
             arguments: settings.arguments, harness: try harness(for: app),
             limitSeconds: Int(SessionLimits.Timeouts.of(.live).durationSeconds + Self.harnessLimitMarginSeconds),
             proof: proof, emptiesPreferences: settings.emptiesPreferences,
-            drawsMenuStandIns: settings.drawsMenuStandIns, systemAppearance: settings.systemAppearance)
+            drawsMenuStandIns: settings.drawsMenuStandIns, systemAppearance: settings.systemAppearance,
+            isKeyboardNavigationOn: settings.isKeyboardNavigationOn)
     }
 
     private func proveWatchdogOnce(
@@ -332,7 +365,8 @@ struct LiveCopyHost: LiveCopyHosting {
     }
 
     private func runProof(
-        _ mode: String, _ app: SessionApp, files: SessionFiles, fixture: String?, drawsMenuStandIns: Bool
+        _ mode: String, _ app: SessionApp, files: SessionFiles, fixture: String?, drawsMenuStandIns: Bool,
+        isKeyboardNavigationOn: Bool = false
     ) throws -> (log: String, logFile: URL, exitStatus: String) {
         let inFolder = { (name: String) in files.internalDirectory.appending(path: "proof-\(mode).\(name)") }
         let logFile = inFolder("log")
@@ -340,7 +374,7 @@ struct LiveCopyHost: LiveCopyHosting {
         // The proofs come first in a session, so no copy of it reads what an earlier session left.
         let settings = LiveCopySettings(
             arguments: CopyLaunch.arguments(fixture: fixture), emptiesPreferences: true,
-            drawsMenuStandIns: drawsMenuStandIns)
+            drawsMenuStandIns: drawsMenuStandIns, isKeyboardNavigationOn: isKeyboardNavigationOn)
         let launch = try makeLaunch(app, settings: settings, proof: mode)
         let copy = try launch.spawn(files: proofFiles)
         // The app's own window has to be up, so that a child window is tried on it.

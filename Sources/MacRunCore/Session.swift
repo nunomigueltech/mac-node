@@ -104,6 +104,8 @@ struct SessionRequest: Codable, Sendable, Equatable {
     var driver: SessionDriver?
     /// The prepared data a live session's app starts with; without one it starts with an empty store.
     var fixture: String? = nil
+    /// Whether a live session's app first starts with keyboard navigation on; without one it does not.
+    var isKeyboardNavigationOn: Bool? = nil
     var client: ClientKind
     var submittedAt: Date
 
@@ -113,6 +115,7 @@ struct SessionRequest: Codable, Sendable, Equatable {
         case device
         case driver
         case fixture
+        case isKeyboardNavigationOn = "is_keyboard_navigation_on"
         case client
         case submittedAt = "submitted_at"
     }

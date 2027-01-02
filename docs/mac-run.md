@@ -364,7 +364,7 @@ Output:
 - `device_set` (string): the device set directory the pool uses.
 - `goldens`: one entry per golden, iPhone first. `change` is `created` (it did not exist), `unchanged` (it already exists on the newest runtime) or `replaced` (it was on an older runtime and was deleted and created again).
 
-### `session-start --target mac|ios|live --app-job <job id> [--device D] [--driver xctest|macui] [--fixture <name>] [--client agent|ci]`
+### `session-start --target mac|ios|live --app-job <job id> [--device D] [--driver xctest|macui] [--fixture <name>] [--keyboard-navigation true|false] [--client agent|ci]`
 
 | Option | Required | Default | Constraint |
 | --- | --- | --- | --- |
@@ -373,6 +373,7 @@ Output:
 | `--device` | no | `iphone` | only with `--target ios` (65 otherwise); same values as `submit --device` |
 | `--driver` | no | `xctest` | `xctest` or `macui`; only with `--target mac` (65 otherwise). What carries out the session's UI actions (see [The XCTest driver](#the-xctest-driver)). `xctest` needs no privacy grant. `macui` is the fallback and needs macui's Accessibility and Screen Recording grants |
 | `--fixture` | no | empty store | only with `--target live` (65 otherwise): the name of the app's prepared data. A letter or digit, then letters, digits, `.`, `_`, `-` |
+| `--keyboard-navigation` | no | `false` | `true` or `false`. `true` needs `--target live` and a `macos` job (65 otherwise, also for a light iPhone copy): see [Keyboard navigation](#live-sessions) |
 | `--client` | no | `agent` | `agent` or `ci` |
 
 The app job must be terminal with outcome `passed`, or `tests_failed` for a test job of kind `unit`, `ui` or `all` (a failed test run still builds the app). A `package` test job builds no app and is refused. Its platform must match the target: `macos` for `mac`, `macos` or `mac-catalyst` for `live`, `ios-sim` for `ios`. Anything else is 65 with a message saying what is wrong. The app is the one the job's workspace last built (see UI sessions, The app); no app there is 65 `No app in <dir>; build it with mac_build first`.
@@ -447,7 +448,7 @@ Option values are validated before anything runs (the rules in Value rules). Pid
 
 | Action | Options | macOS | iOS | Screenshot |
 | --- | --- | --- | --- | --- |
-| `launch` | `[--arg A]...` | Terminates the app if it runs, starts it again with these arguments, in the same data home | `simctl launch --terminate-running-process` with the arguments | yes |
+| `launch` | `[--arg A]...`, live also `[--keyboard-navigation true\|false]` (`true` elsewhere is 65) | Terminates the app if it runs, starts it again with these arguments, in the same data home | `simctl launch --terminate-running-process` with the arguments | yes |
 | `terminate` | | Terminates the app | `simctl terminate` | yes (macOS: none, there is no window) |
 | `reset` | | Terminates the app, switches to a new, empty home directory, launches. It does not clear the container of a sandboxed app (see [The macOS data home](#the-macos-data-home)) | Erases the whole simulator copy (all its apps and settings), installs the app again, launches | yes |
 | `screenshot` | | Screenshot only | Screenshot only | yes |
@@ -477,7 +478,7 @@ Option values are validated before anything runs (the rules in Value rules). Pid
 - On macOS an action that needs the app to run (every target-bound one) fails with 65 `The app of this session is not running; launch it first` after `terminate`. `launch`, `terminate`, `reset`, `screenshot` and `logs` still work (a screenshot is then omitted).
 - Exit codes of the tools become mac-run's. XCTest driver: its exit codes 65 and 77 stay 65 and 77; every other code it sends, no answer in time and a broken connection are 70, with the driver's message and the advice to use `macui` (see [The XCTest driver](#the-xctest-driver)). `macui` 65 and 77 stay 65 and 77; a missing permission (macui 69) is 70 with macui's first line (which names the permission), `; ` and the owner step of session start (remove the old `macui` entries, add the `macui` beside `mac-run` again); every other macui failure is 70 with macui's message; AXe `elementNotFound` and `ambiguousElement` are 65, `busy` is 75, everything else is 70.
 
-Output: one object with `session_id`, `action` and the action's result. Interaction actions and `screenshot` add `screenshot`; `tree` adds `tree` (nodes `{role, subrole?, identifier?, label?, value?, frame: {x, y, width, height}, enabled, children}`), `coordinate_space` (`screenshot_pixels`) and `scale` (as in `screenshot`): every frame is in the pixels of the latest screenshot, the space `tap`, `scroll` and `swipe` take, so the centre of a frame can be tapped as it is (macOS: relative to the capture area, times `scale`; iOS: screen points times `scale`); macOS `tree` is refused (77) when the app has no window on screen; `logs` adds `logs` (string) and `truncated` (bool: more output is waiting). A live `launch` adds `data` (`kept` or `new`); a live `launch` or `terminate` adds `note` (string) when the app had to be killed. A live session's `screenshot` adds `cursor` (string), the shape of the [cursor in the picture](#the-cursor-in-pictures).
+Output: one object with `session_id`, `action` and the action's result. Interaction actions and `screenshot` add `screenshot`; `tree` adds `tree` (nodes `{role, subrole?, identifier?, label?, value?, frame: {x, y, width, height}, enabled, focused?, children}`; `focused` is `true` on the one element with the keyboard focus and absent elsewhere. Only a live app's tree has it (not a desktop or iOS session; not checked in a light iPhone copy); when the focus is on something the tree does not list, no node has it), `coordinate_space` (`screenshot_pixels`) and `scale` (as in `screenshot`): every frame is in the pixels of the latest screenshot, the space `tap`, `scroll` and `swipe` take, so the centre of a frame can be tapped as it is (macOS: relative to the capture area, times `scale`; iOS: screen points times `scale`); macOS `tree` is refused (77) when the app has no window on screen; `logs` adds `logs` (string) and `truncated` (bool: more output is waiting). A live `launch` adds `data` (`kept` or `new`); a live `launch` or `terminate` adds `note` (string) when the app had to be killed. A live session's `screenshot` adds `cursor` (string), the shape of the [cursor in the picture](#the-cursor-in-pictures).
 
 ```json
 {
@@ -767,6 +768,7 @@ A live session (`--target live`) drives a hidden copy of the macOS Debug app of 
 - **Window size.** `window-resize` sets the size of the main window, title bar included, within the limits that hold when a user resizes it, and keeps its top left corner. A size the window does not reach within 10 points is 65 naming the size reached, and the window keeps that size. Height is limited by the Mac's screen; width is not. A window that is not resizable, in full screen or behind an open modal dialog is 65; leave full screen or answer the dialog first. A new session opens at the app's default size.
 - **No window.** After `cmd` `w` closes the window, `screenshot` and the actions that draw say so and name the Window menu (for Carrel Writer `menu-select` `Window`, `Carrel Writer`); `tree` is 77 `<bundle id> has no window on screen; if it was closed, reopen it from the Window menu`.
 - **Logs.** `logs` returns what the copy wrote to standard output and standard error, its `Logger` lines included, without the harness's own lines. It works also after `terminate`.
+- **Keyboard navigation.** `--keyboard-navigation true` runs the copy with macOS's "Keyboard navigation" (System Settings > Keyboard) on, so that Tab and Shift-Tab also reach buttons and other controls. Only that copy is changed: the harness answers its read of the setting, and the Mac's setting is not touched. Without it the copy reads the Mac's real setting. An app reads the setting once, as it starts, so a change takes a restart: `launch --keyboard-navigation true|false` restarts with that value, and a `launch` without it keeps the session's value, also after `terminate` or a crash. A value is kept only once the app started with it. Each start with it on checks that AppKit reports it as on. Once for each harness build and macOS build, the first such start also launches a proof copy that checks that Tab reaches an AppKit button and a SwiftUI button (`<root>/live/keyboard-navigation-proven-<sha256>-<macOS build>`; only a pass is recorded). A failed check fails the start (`start_failed`, or 65 for `launch`, which leaves the session with no app) with `Keyboard navigation could not be turned on in this live app: <what failed>. The likely cause is a macOS change (this Mac runs macOS <version>) ...`. Sessions that do not ask for it run neither check. Refused on the desktop, on iOS and in a light iPhone copy.
 - **Proofs at start.** Each start first launches the copy once to prove that the harness keeps this build invisible: windows of unknown classes are refused, and the app's own window is on screen but transparent. Once for each harness build and macOS build, another launch proves that the harness ends a copy that shows a window (a 40x40 red window flashes once at the bottom left of the screen); the marker is `<root>/live/watchdog-proven-<sha256 of the harness>-<macOS build>`. A failed watchdog or block proof is `start_failed`, no copy starts, and the message says when macOS differs from the one the proofs last passed on. Once for each as well, a menu proof checks that every private part the menus need is there and draws a test menu with a submenu, in each way of placing it, with none of its windows on screen; a hang ends at the proof's 60 s limit. Its result is `<root>/live/menu-proof-<sha256>-<macOS build>`: empty when it passed, else a fixed kind of failure and the names of the parts (never the log's own words). Only an empty record draws AppKit's menus. A failed menu proof stops nothing: copies draw stand-ins. A proof that could not run (no window, out of memory, ended before it presented) is not recorded and is tried again at the next start, and a failure never replaces a pass. Until the menu proof has passed, the watchdog and block proofs run without the menu hooks; after a pass the block proof runs again with them. `<root>/live/last-passed-macos` holds the macOS that all proofs last passed on, written once a copy has started or a `hidden-ui` job has its verdict, so a change is not forgotten by a start that fails. The session's `note` (in the JSON of `session`) says once that macOS changed and the checks passed, and at every start that menus are stand-ins and why; a `hidden-ui` job puts the same text in its `warnings`. Two copies that start at once may both prove; each file is written whole.
 - **Pipe.** A `ui` call writes one JSON line to a FIFO that is the copy's standard input and reads the reply from the file that is its standard output. A copy that does not answer in 20 s, or has exited, is 70.
 - **Memory.** A copy that holds more than 1 GB ends with exit 92. The call that was on its way, and the session's end message, say that its memory ran out, how much it held and what holds less; a `hidden-ui` test fails with the same words.
@@ -919,7 +921,7 @@ The session's state records the app's path, bundle identifier, executable and, o
   sessions/<session-id>/
     request.json  state.json  log.txt  session.lock  action.lock
     keeper.pid  activity  end-requested  logs-cursor  push.json
-    appearance     (live sessions)
+    appearance  keyboard-navigation     (live sessions)
   workspaces/<workspace-id>/
     src/  DerivedData/  results/<job-id>/  meta.json  .job.lock
   locks/
@@ -927,7 +929,8 @@ The session's state records the app's path, bundle identifier, executable and, o
     live-slot-1.lock ... live-slot-4.lock
     package-slot-1.lock  package-slot-2.lock
     uitest-slot-1.lock ... uitest-slot-4.lock  uitest-slot-wanted.lock
-  live/          (watchdog-proven-<sha256>-<build>, menu-proof-<sha256>-<build>, last-passed-macos; see Live sessions)
+  live/          (watchdog-proven-<sha256>-<build>, menu-proof-<sha256>-<build>,
+                 keyboard-navigation-proven-<sha256>-<build>, last-passed-macos; see Live sessions)
   packages/
     xcode/  swiftpm/
   drain          (exists only while draining)
@@ -958,13 +961,14 @@ An open of a file on the build volume can fail with a permission error although 
 
 - `request.json`, `status.json`, `log.txt` are created by submit; `result.json` when the job ends (by the runner, or by `cancel` when no runner is left); `runner.pid` (the runner's process id) by submit; `runner.lock` is held (flock) by the live runner; `cancel-requested` is an empty marker.
 - `sessions/<id>/` files (`gc` deletes the directory of a session that ended more than 14 days ago, and the folder of a job likewise: see `gc`):
-  - `request.json`: `{target, app_job_id, device?, fixture?, client, submitted_at}`, written at creation.
+  - `request.json`: `{target, app_job_id, device?, fixture?, is_keyboard_navigation_on?, client, submitted_at}`, written at creation.
   - `state.json`: the `session` output without `session_id` and `last_activity_at`; written by the keeper and by `ui` actions that change the app (its pid, the home generation).
   - `log.txt`: the keeper's own lines and its output. It never contains typed text or payloads.
   - `session.lock`: flock held by the live keeper, with the holder JSON; its liveness. `action.lock`: held by one `ui` call at a time and by the keeper during teardown. `keeper.pid`: the keeper's process id.
   - `activity`: empty; its modification time is the last activity. `end-requested`: empty marker written by `session-end`.
   - `logs-cursor`: see Logs. `push.json`: exists only during a `push` call.
   - `appearance`: live sessions only; the look last asked for with `appearance`, plain text `light` or `dark`.
+  - `keyboard-navigation`: live sessions only; whether the app last started with keyboard navigation on, plain text `true` or `false`.
   - `app-request.json`, `app-result.json`: live sessions only; the last `launch` or `terminate` asked of the keeper and its answer (see Live sessions, Quit and start again).
   - Not here but in the session's internal folder under the stage root (see The session's internal folder): `app-output.log` (see Logs), `home-<n>/` (macOS app data homes), `screen.png` (the latest screenshot before JPEG encoding), `type.txt` (exists only during a `type` call) and `app/<Name>.app` (the macOS app copy).
 - `locks/*.lock` carry the holder JSON while held; lock files are never deleted.

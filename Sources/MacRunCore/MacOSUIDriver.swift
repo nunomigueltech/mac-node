@@ -23,7 +23,7 @@ struct MacOSUIDriver: UIDriver {
 
     mutating func perform(_ operation: UIOperation) throws -> UIResult {
         switch operation {
-        case .launch(let arguments): try restartApp(arguments: arguments)
+        case .launch(let arguments, _): try restartApp(arguments: arguments)
         case .terminate: try stopApp()
         case .reset: try resetApp()
         case .screenshot: break
