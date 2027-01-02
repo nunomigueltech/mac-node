@@ -28,6 +28,7 @@ export interface StartSessionRequest {
   device?: string;
   driver?: SessionDriver;
   fixture?: string;
+  keyboardNavigation?: boolean;
 }
 
 /** The session state after a start, with the first screenshot when the session became active in time. */

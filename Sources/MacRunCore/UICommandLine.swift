@@ -35,7 +35,7 @@ enum SwipeMotion: Equatable {
 
 /// One validated `ui` action with everything it needs.
 enum UIOperation: Equatable {
-    case launch(arguments: [String])
+    case launch(arguments: [String], isKeyboardNavigationOn: Bool? = nil)
     case terminate
     case reset
     case screenshot
@@ -110,7 +110,7 @@ enum UIAction: String, CaseIterable {
 
     var optionSpec: OptionSpec {
         switch self {
-        case .launch: OptionSpec(valued: ["--arg"], repeatable: ["--arg"])
+        case .launch: OptionSpec(valued: ["--arg", "--keyboard-navigation"], repeatable: ["--arg"])
         case .terminate, .reset, .screenshot, .audit: OptionSpec()
         case .tree: OptionSpec(valued: ["--max-depth"])
         case .logs: OptionSpec(valued: ["--max-bytes"])
@@ -167,7 +167,10 @@ extension CommandParser {
 
     private static func parseOperation(_ action: UIAction, _ arguments: ParsedOptions) throws -> UIOperation {
         switch action {
-        case .launch: return .launch(arguments: try parseLaunchArguments(arguments))
+        case .launch:
+            return .launch(
+                arguments: try parseLaunchArguments(arguments),
+                isKeyboardNavigationOn: try parseKeyboardNavigation(arguments))
         case .terminate: return .terminate
         case .reset: return .reset
         case .screenshot: return .screenshot
@@ -210,6 +213,15 @@ extension CommandParser {
         case .device: return .device(try arguments.requiredEnumCase(DeviceButton.self, "--action"))
         case .appearance: return .appearance(try arguments.requiredEnumCase(AppearanceMode.self, "--mode"))
         }
+    }
+
+    static func parseKeyboardNavigation(_ arguments: ParsedOptions) throws -> Bool? {
+        guard let text = arguments.value("--keyboard-navigation") else { return nil }
+        guard let isOn = Bool(text) else {
+            throw CommandLineError.invalidInput(
+                "Invalid value \(text.debugDescription) for --keyboard-navigation: use true or false")
+        }
+        return isOn
     }
 
     // MARK: Targets

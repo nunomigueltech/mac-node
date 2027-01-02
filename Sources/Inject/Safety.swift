@@ -621,6 +621,9 @@ func proveGuard(_ mode: String) {
             let own = NSApp.windows.first { $0.isVisible && listed($0) } ?? NSApp.windows.first { $0.isVisible }
             say("PROVE \(mode) showing at utc=\(Date().ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true)))")
             if mode == "menu" { RealMenu.prove(over: own.flatMap { listed($0) ? $0 : nil }) }
+            #if !CATALYST
+                if mode == "keyboard" { return KeyboardProof.prove(in: own.flatMap { listed($0) ? $0 : nil }) }
+            #endif
             var proofs: [NSWindow] = []
             if mode == "block" {
                 let panel = make(UnknownProofPanel.self), child = make(UnknownProofWindow.self)

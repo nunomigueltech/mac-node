@@ -252,6 +252,7 @@ export interface UiOptions {
   action?: string;
   mode?: string;
   args?: string[];
+  keyboardNavigation?: boolean;
   maxDepth?: number;
   maxBytes?: number;
 }
@@ -526,12 +527,13 @@ export function createMacRunClient(run: RunMacRun) {
       );
     },
 
-    sessionStart({ target, appJobId, device, driver, fixture }: {
+    sessionStart({ target, appJobId, device, driver, fixture, keyboardNavigation }: {
       target: RequestedTarget;
       appJobId: string;
       device?: string;
       driver?: SessionDriver;
       fixture?: string;
+      keyboardNavigation?: boolean;
     }) {
       const args = ["--target", toWireTarget(target), "--app-job", appJobId];
       if (device !== undefined) {
@@ -542,6 +544,9 @@ export function createMacRunClient(run: RunMacRun) {
       }
       if (fixture !== undefined) {
         args.push("--fixture", fixture);
+      }
+      if (keyboardNavigation !== undefined) {
+        args.push("--keyboard-navigation", String(keyboardNavigation));
       }
       return call<SessionStartResult>("session-start", args, sessionStartTimeoutMs).then(fromWireTarget);
     },

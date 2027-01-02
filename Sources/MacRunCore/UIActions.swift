@@ -130,8 +130,13 @@ extension MacRun {
             var driver = MacOSUIDriver(
                 appControl: appControl, files: session.files, commands: commands, status: session.status)
             switch request.operation {
-            case .launch(let arguments):
-                return try changeLiveApp(.launch(arguments: arguments), for: request, with: driver, in: session)
+            case .launch(let arguments, let isKeyboardNavigationOn):
+                if isKeyboardNavigationOn == true, let appJob = JobID(validating: session.request.appJobID) {
+                    try refuseKeyboardNavigationInLightCopy(of: appJob)
+                }
+                return try changeLiveApp(
+                    .launch(arguments: arguments, isKeyboardNavigationOn: isKeyboardNavigationOn),
+                    for: request, with: driver, in: session)
             case .terminate: return try changeLiveApp(.terminate, for: request, with: driver, in: session)
             case .logs: break
             default:
@@ -151,7 +156,7 @@ extension MacRun {
     private func changeLiveApp(
         _ change: LiveAppChange, for request: UIRequest, with driver: MacOSUIDriver, in session: ActiveSession
     ) throws -> UIOutput {
-        if case .launch(let arguments) = change {
+        if case .launch(let arguments, _) = change {
             do {
                 try CopyLaunch.checkLaunchArguments(arguments)
             } catch {
@@ -173,6 +178,9 @@ extension MacRun {
     }
 
     private func requireSupported(_ request: UIRequest, on target: SessionTarget) throws {
+        if case .launch(_, true?) = request.operation, target != .live {
+            throw CommandLineError.invalidInput(KeyboardNavigation.liveOnlyMessage)
+        }
         guard !request.operation.isSupported(on: target) else { return }
         if target == .live {
             throw CommandLineError.invalidInput(

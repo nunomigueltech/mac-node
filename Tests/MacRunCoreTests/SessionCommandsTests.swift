@@ -287,6 +287,17 @@ struct SessionStartCommandTests {
         #expect(try fixture.environment.store.readStoredStatus(id).app.path.contains("Debug-iphonesimulator"))
     }
 
+    @Test func refusesKeyboardNavigationForALightCopy() throws {
+        let fixture = try SessionCommandFixture()
+        let job = try fixture.makeJob(platform: .macCatalyst)
+
+        let error = fixture.failure(
+            ["session-start", "--target", "live", "--app-job", job.rawValue, "--keyboard-navigation", "true"])
+
+        #expect(error?.exitCode == 65)
+        #expect(fixture.recorder.launched.isEmpty)
+    }
+
     @Test(arguments: [JobOutcome.passed, .testsFailed])
     func acceptsATestJobThatPassedOrWhoseTestsFailed(outcome: JobOutcome) throws {
         let fixture = try SessionCommandFixture()

@@ -24,7 +24,7 @@ struct IOSUIDriver: UIDriver {
 
     mutating func perform(_ operation: UIOperation) throws -> UIResult {
         switch operation {
-        case .launch(let arguments): try launchApp(arguments: arguments)
+        case .launch(let arguments, _): try launchApp(arguments: arguments)
         case .terminate: try simctl(["terminate", simulator.udid, status.app.bundleID])
         case .reset: try resetApp()
         case .screenshot: break

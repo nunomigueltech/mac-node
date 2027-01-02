@@ -24,6 +24,7 @@ Where to look:
 |---|---|
 | `guard` (watchdog) | No copy starts: `The harness watchdog did not end a visible window`. |
 | `block` | No copy starts: `No copy started, because the harness is not proven to hide this build: <problem>`. |
+| `keyboard` | Only for a session that asks for keyboard navigation: its start, or its `app_launch`, fails with `Keyboard navigation could not be turned on in this live app: ...`. Other sessions run as before. |
 | `menu` | Copies start and draw stand-ins. Every session start says which parts failed. A later harness build or macOS build tries again. |
 
 A menu proof counts as failed only when it began to present its test menu and did not pass, or a part is missing. One that could not run (the app had no window, out of memory, it ended before it presented) is not recorded: that start draws stand-ins and says so, and the next start tries again. Until a menu proof has passed, the watchdog and block proofs run without the menu hooks; after a pass the block proof runs again with them.
@@ -91,6 +92,15 @@ A live app built from iOS code is a Mac Catalyst app. The harness is macOS code 
 | Part | What it does | If it breaks | Fallback |
 |---|---|---|---|
 | `+[NSAppearance _setSystemAppearanceTestingOverride:]` (1 light, 2 dark) | The look that one copy sees as the system's, for `set_appearance` | `This macOS cannot set the look of a live app: NSAppearance has no ...` | None; the rest of the session works |
+
+### Keyboard navigation (`InjectBoot/keyboard_navigation.c`, `KeyboardProof.swift`)
+
+| Part | What it does | If it breaks | Fallback |
+|---|---|---|---|
+| `CFPreferencesCopyValue` (public), interposed for the key `AppleKeyboardUIMode`, answered 2. HIToolbox's `_IsFullTabbingEnabled` reads it once per process, for `-[NSApplication isFullKeyboardAccessEnabled]` and `-[NSWindow _allowsAnyValidResponder]` | Keyboard navigation on in one copy alone | `... AppKit does not report it as on` | None; sessions without the option run as before |
+| SwiftUI's own reading of the setting (its path is not traced) | Tab reaches SwiftUI buttons | `... Tab did not reach a SwiftUI button` | The same |
+
+Never call HIToolbox `_SetFullTabbingEnabled`: it writes the setting for the whole user. Swizzling `isFullKeyboardAccessEnabled` and the launch argument `-AppleKeyboardUIMode 2` change nothing.
 
 ### Menus (`Safety.swift`, `RealMenu.swift`)
 
