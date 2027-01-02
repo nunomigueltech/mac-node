@@ -1,6 +1,7 @@
 import AppKit
 import ObjectiveC
 import UICore
+import XCDriverCore
 
 // Apple's own audit engine, the private AccessibilityAudit.framework, set up to audit the process it runs in. Every
 // class, method and constant it needs is looked up before an audit; one that macOS no longer has ends the audit with
@@ -41,7 +42,13 @@ enum AuditCapture {
         }
         let pixels = CGRect(x: rect.minX - frame.minX, y: frame.maxY - rect.maxY, width: rect.width, height: rect.height)
             .applying(CGAffineTransform(scaleX: scale, y: scale)).integral
-        guard let part = picture.cropping(to: pixels),
+            .intersection(CGRect(x: 0, y: 0, width: picture.width, height: picture.height))
+        // Of text that barely reaches into a window, only a few rows are inside the picture.
+        guard !pixels.isEmpty,
+            let rows = ContrastCheck.chooseRows(
+                shownIn: Int(pixels.minY)..<Int(pixels.maxY), pictureHeight: picture.height),
+            let part = picture.cropping(
+                to: CGRect(x: Int(pixels.minX), y: rows.lowerBound, width: Int(pixels.width), height: rows.count)),
             let png = NSBitmapImageRep(cgImage: part).representation(using: .png, properties: [:])
         else {
             unanswered.append("\(rect): it cannot be cut out of the picture")
