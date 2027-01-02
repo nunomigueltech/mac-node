@@ -128,8 +128,9 @@ struct KeyboardNavigationProofTests {
         sessionApp.path = app.path
         sessionApp.executableName = "App"
 
-        try host.proveKeyboardNavigation(
+        let didRunProof = try host.proveKeyboardNavigation(
             sessionApp, files: files, fixture: nil, isFirstStart: isFirstStart, log: { _ in }, isAbandoned: { false })
+        #expect(didRunProof)
 
         let expected = isFirstStart ? "empties=1\n" : "empties=\n"
         #expect(try String(contentsOf: seen, encoding: .utf8) == expected)
@@ -183,5 +184,61 @@ struct KeyboardNavigationSessionTests {
         #expect(client.results.first?.error?.contains(failure) == true)
         #expect(client.results.last?.error == nil)
         #expect(client.copies.launches.map(\.isKeyboardNavigationOn) == [false, false])
+    }
+
+    @Test(arguments: [false, true])
+    func saysThatTheProofLeftTooLittleTimeOnlyWhenOneRan(isProven: Bool) throws {
+        let client = try RequestingClient([.launch(arguments: [], isKeyboardNavigationOn: true)])
+        client.copies.isKeyboardNavigationProven = isProven
+        let clock = client.environment.clock
+        client.copies.onLaunch = { number in
+            if number == 2 { clock.advance(by: CopyWaits.exitSeconds + CopyWaits.windowSeconds) }
+        }
+
+        client.runKeeper()
+
+        let error = try #require(client.results.first?.error)
+        #expect(error.contains(KeyboardNavigation.slowStartMessage) == !isProven)
+        #expect(error.contains("was given up") == isProven)
+    }
+
+    @Test func keepsTheReasonOfAStartThatFailedByItselfAfterTheDeadline() throws {
+        let client = try RequestingClient([.launch(arguments: [], isKeyboardNavigationOn: true)])
+        let clock = client.environment.clock
+        client.copies.onLaunch = { number in
+            if number == 2 { clock.advance(by: CopyWaits.exitSeconds + CopyWaits.windowSeconds) }
+        }
+        client.copies.launchFailure = { $0 == 2 ? "The hidden copy exited" : nil }
+
+        client.runKeeper()
+
+        #expect(client.results.first?.error?.contains("The hidden copy exited") == true)
+    }
+
+    @Test func countsTheQuitInTheTimeOfALaterStart() throws {
+        let client = try RequestingClient([.launch(arguments: [])])
+        let clock = client.environment.clock
+        client.copies.onQuit = { clock.advance(by: CopyWaits.exitSeconds) }
+        client.copies.onLaunch = { number in
+            if number == 2 { clock.advance(by: CopyWaits.windowSeconds) }
+        }
+
+        client.runKeeper()
+
+        #expect(client.results.first?.error?.contains("was given up") == true)
+    }
+
+    @Test func startsNoAppWhenTheSessionIsEndedDuringTheProof() throws {
+        let client = try RequestingClient([.launch(arguments: [], isKeyboardNavigationOn: true)])
+        let store = client.environment.store
+        let id = client.id
+        client.copies.onKeyboardNavigationProof = { try! store.requestEnd(id) }
+
+        client.runKeeper()
+
+        // The keeper ends before the client looks again, so the answer is read where it was left.
+        let result = try ContractJSON.read(LiveAppResult.self, from: store.files(for: id).liveAppResult)
+        #expect(result.error == LiveAppResult.sessionEndingError)
+        #expect(client.copies.launches.count == 1)
     }
 }

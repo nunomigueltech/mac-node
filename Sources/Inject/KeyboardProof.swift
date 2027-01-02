@@ -10,6 +10,9 @@ import XCDriverCore
 @MainActor
 enum KeyboardProof {
     private static let settleSeconds: TimeInterval = 0.5
+    /// How long after Tab the focus may take to arrive, so that a busy main thread is not taken for a macOS change.
+    nonisolated private static let focusWaitSeconds: TimeInterval = 5
+    private static let focusPollSeconds: TimeInterval = 0.05
     nonisolated private static let buttonIdentifier = "harness.keyboard-proof"
 
     /// Ends the process with what it found. Without the app's window it proves nothing.
@@ -51,7 +54,7 @@ enum KeyboardProof {
         window.recalculateKeyViewLoop()
         window.makeFirstResponder(field)
         pressTab()
-        Server.shared.after(settleSeconds) { MainActor.assumeIsolated { done(window.firstResponder === button) } }
+        awaitFocus({ window.firstResponder === button }, done)
     }
 
     /// Reads the focus as `ui_tree` does.
@@ -63,13 +66,27 @@ enum KeyboardProof {
                 guard let field = window.contentView.flatMap(findTextField) else { return done(false) }
                 window.makeFirstResponder(field)
                 pressTab()
+                awaitFocus(isSwiftUIButtonFocused, done)
             }
-            Server.shared.after(settleSeconds) {
-                MainActor.assumeIsolated {
-                    let elements = Elements.read()
-                    let nodes = elements.roots.flatMap { $0.flattened() }
-                    done(zip(nodes, elements.facts()).contains { $0.identifier == buttonIdentifier && $1.focused })
-                }
+        }
+    }
+
+    private static func isSwiftUIButtonFocused() -> Bool {
+        let elements = Elements.read()
+        let nodes = elements.roots.flatMap { $0.flattened() }
+        return zip(nodes, elements.facts()).contains { $0.identifier == buttonIdentifier && $1.focused }
+    }
+
+    /// Calls `done` with true once the focus is there, and with false when it is not there in time.
+    private static func awaitFocus(
+        _ hasFocus: @escaping @MainActor () -> Bool, remainingSeconds: TimeInterval = focusWaitSeconds,
+        _ done: @escaping (Bool) -> Void
+    ) {
+        Server.shared.after(focusPollSeconds) {
+            MainActor.assumeIsolated {
+                if hasFocus() { return done(true) }
+                guard remainingSeconds > 0 else { return done(false) }
+                awaitFocus(hasFocus, remainingSeconds: remainingSeconds - focusPollSeconds, done)
             }
         }
     }

@@ -25,10 +25,11 @@ protocol LiveCopyHosting: Sendable {
     /// Proves that Tab reaches buttons in a copy with keyboard navigation on; throws when it does not, or when that
     /// could not be checked. Only at the session's first start does the proof empty the copy's preferences; later it
     /// keeps them and has less time, because a caller waits. Once `isAbandoned` answers yes, the proof ends.
+    /// Returns whether a proof ran: a recorded pass needs none.
     func proveKeyboardNavigation(
         _ app: SessionApp, files: SessionFiles, fixture: String?, isFirstStart: Bool, log: (String) -> Void,
         isAbandoned: () -> Bool
-    ) throws
+    ) throws -> Bool
     /// Starts a copy of a proven app and returns once it has a window. Once `isAbandoned` answers yes, the start
     /// fails.
     func launch(
@@ -290,9 +291,9 @@ struct LiveCopyHost: LiveCopyHosting {
     func proveKeyboardNavigation(
         _ app: SessionApp, files: SessionFiles, fixture: String?, isFirstStart: Bool, log: (String) -> Void,
         isAbandoned: () -> Bool
-    ) throws {
+    ) throws -> Bool {
         let records = try readProofRecords(harness: harness(for: app))
-        guard !records.isKeyboardNavigationProven else { return }
+        guard !records.isKeyboardNavigationProven else { return false }
         // The menu hooks have nothing to do with it, so the proof leaves them out.
         let result = try runProof(
             "keyboard", app, files: files, fixture: fixture, drawsMenuStandIns: true, isKeyboardNavigationOn: true,
@@ -310,6 +311,7 @@ struct LiveCopyHost: LiveCopyHosting {
         }
         try records.recordKeyboardNavigationProof()
         log("Proved that Tab reaches buttons with keyboard navigation on macOS \(records.macOS)")
+        return true
     }
 
     func prove(_ app: SessionApp, files: SessionFiles, fixture: String?, log: (String) -> Void) throws -> ProofOutcome {
